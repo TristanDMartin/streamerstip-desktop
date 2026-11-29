@@ -1678,3 +1678,135 @@ textarea:focus,
 .capture-board button {
   margin: 8px 8px 0 0;
 }
+
+.library-view {
+  max-width: 1180px;
+}
+
+.library-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.library-toolbar .search {
+  max-width: 280px;
+  margin: 0;
+}
+
+.library-toolbar label,
+.folder-move {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.library-toolbar select,
+.folder-move select {
+  height: 36px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--glass-border-soft);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--white);
+  padding: 0 10px;
+}
+
+.library-body {
+  display: grid;
+  grid-template-columns: minmax(180px, 220px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.library-tree {
+  min-height: 280px;
+}
+
+.folder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.folder-list button {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.folder-list button.active,
+.folder-list button:hover {
+  background: var(--glass-fill-soft);
+  color: var(--white);
+}
+
+.folder-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.folder-row .text-button {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.library-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.library-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 180px;
+}
+
+.library-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: start;
+}
+
+.library-missing {
+  color: var(--red);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.library-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+@media (max-width: 720px) {
+  .library-body {
+    grid-template-columns: 1fr;
+  }
+}

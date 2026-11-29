@@ -4,6 +4,8 @@ Phase 0 through Phase 6 of Tippy Desktop: a local Tauri shell for creating a pro
 
 This repository is the isolated desktop app. It does not change the StreamersTip website or the Flutter app.
 
+Agent and phase status live in `AGENTS.md` and `ROADMAP.md`. Start there before changing code. Product recon is `PRODUCT_SPEC.md`; current truth is `PROGRESS.md`.
+
 ## What this build includes
 
 - Tauri 2, React, TypeScript, and a Rust service layer

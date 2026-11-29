@@ -38,16 +38,18 @@ import type { AppMeta, JobListItem, Project, ProjectCard, TimelineEdit } from ".
 import { CaptureView } from "./views/CaptureView";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { HomeView } from "./views/HomeView";
+import { LibraryView } from "./views/LibraryView";
 import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
 
-type PlaceholderId = "review" | "planner" | "analytics" | "library" | "brand";
+type PlaceholderId = "review" | "planner" | "analytics" | "brand";
 
 type Route =
   | { name: "home" }
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "capture" }
+  | { name: "library" }
   | { name: "placeholder"; id: PlaceholderId };
 
 const NAV = [
@@ -58,7 +60,7 @@ const NAV = [
   { id: "review", label: "Review", icon: IconReview, kind: "placeholder" },
   { id: "planner", label: "Planner", icon: IconPlanner, kind: "placeholder" },
   { id: "analytics", label: "Analytics", icon: IconAnalytics, kind: "placeholder" },
-  { id: "library", label: "Library", icon: IconLibrary, kind: "placeholder" },
+  { id: "library", label: "Library", icon: IconLibrary, kind: "route" },
   { id: "brand", label: "Brand Kit", icon: IconBrand, kind: "placeholder" },
 ] as const;
 
@@ -295,6 +297,7 @@ export function App() {
               (item.id === "projects" &&
                 (route.name === "projects" || route.name === "project")) ||
               (item.id === "capture" && route.name === "capture") ||
+              (item.id === "library" && route.name === "library") ||
               (route.name === "placeholder" && route.id === item.id);
             return (
               <button
@@ -323,6 +326,9 @@ export function App() {
                   }
                   if (item.id === "capture") {
                     setRoute({ name: "capture" });
+                  }
+                  if (item.id === "library") {
+                    setRoute({ name: "library" });
                   }
                   if (item.kind === "placeholder") {
                     setRoute({ name: "placeholder", id: item.id });
@@ -371,6 +377,12 @@ export function App() {
               projects={projects}
               onCreate={handleCreate}
               onOpen={(id) => void handleOpen(id)}
+            />
+          ) : null}
+          {route.name === "library" ? (
+            <LibraryView
+              projectId={project?.projectId ?? null}
+              projectMedia={project?.media ?? []}
             />
           ) : null}
           {route.name === "placeholder" ? (

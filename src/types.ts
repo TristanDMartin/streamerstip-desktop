@@ -306,3 +306,39 @@ export interface TippyReply {
   message: string;
   hits: TippyHit[];
 }
+
+export type LibraryItemKind = "original" | "export" | "generated" | string;
+
+export interface LibraryFolder {
+  id: string;
+  parentId: string | null;
+  name: string;
+  createdAt: string;
+}
+
+export interface LibraryItem {
+  id: string;
+  kind: LibraryItemKind;
+  title: string;
+  sourcePath: string;
+  projectId: string | null;
+  mediaId: string | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  favorite: boolean;
+  trashedAt: string | null;
+  createdAt: string;
+  missing: boolean;
+}
+
+export interface LibraryMembership {
+  folderId: string;
+  itemId: string;
+}
+
+export interface LibraryCatalog {
+  folders: LibraryFolder[];
+  items: LibraryItem[];
+  memberships: LibraryMembership[];
+}

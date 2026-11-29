@@ -8,6 +8,7 @@ mod flags;
 mod http_framing;
 mod jobs;
 mod keychain;
+mod library;
 mod log;
 mod media;
 mod obs_local;
@@ -34,6 +35,7 @@ use crate::account::LocalAccount;
 use crate::ai::TippyReply;
 use crate::flags::FeatureFlags;
 use crate::media::EngineStatus;
+use crate::library::{LibraryFolder, LibrarySnapshot};
 use crate::project::Project;
 use crate::service::{AppState, Workspace};
 
@@ -304,6 +306,115 @@ fn sidecar_wait(id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
+    service::list_library(state.inner()).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn create_folder(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<LibraryFolder, String> {
+    service::create_library_folder(state.inner(), parent_id.as_deref(), &name)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn rename_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    name: String,
+) -> Result<LibraryFolder, String> {
+    service::rename_library_folder(state.inner(), &folder_id, &name).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn move_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    parent_id: Option<String>,
+) -> Result<LibraryFolder, String> {
+    service::move_library_folder(state.inner(), &folder_id, parent_id.as_deref())
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_folder(state: State<'_, AppState>, folder_id: String) -> Result<LibrarySnapshot, String> {
+    service::delete_library_folder(state.inner(), &folder_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn add_item_to_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    item_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::add_library_item_to_folder(state.inner(), &folder_id, &item_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn remove_item_from_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    item_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::remove_library_item_from_folder(state.inner(), &folder_id, &item_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn favorite_item(
+    state: State<'_, AppState>,
+    item_id: String,
+    favorite: bool,
+) -> Result<LibrarySnapshot, String> {
+    service::favorite_library_item(state.inner(), &item_id, favorite).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn trash_item(state: State<'_, AppState>, item_id: String) -> Result<LibrarySnapshot, String> {
+    service::trash_library_item(state.inner(), &item_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn restore_item(state: State<'_, AppState>, item_id: String) -> Result<LibrarySnapshot, String> {
+    service::restore_library_item(state.inner(), &item_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn permanently_delete_item(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::permanently_delete_library_item(state.inner(), &item_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn relink_item(
+    state: State<'_, AppState>,
+    item_id: String,
+    source_path: String,
+) -> Result<LibrarySnapshot, String> {
+    service::relink_library_item(state.inner(), &item_id, &source_path)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn search_library(state: State<'_, AppState>, query: String) -> Result<LibrarySnapshot, String> {
+    service::search_library(state.inner(), &query).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn index_project_media(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::index_project_media(state.inner(), &project_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn host_resources() -> resources::HostResources {
     resources::read_host_metrics()
 }
@@ -402,6 +513,20 @@ pub fn run() {
             sidecar_start,
             sidecar_cancel,
             sidecar_wait,
+            list_library,
+            create_folder,
+            rename_folder,
+            move_folder,
+            delete_folder,
+            add_item_to_folder,
+            remove_item_from_folder,
+            favorite_item,
+            trash_item,
+            restore_item,
+            permanently_delete_item,
+            relink_item,
+            search_library,
+            index_project_media,
             host_resources,
             log_resource_decision
         ])

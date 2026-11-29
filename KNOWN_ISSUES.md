@@ -1,0 +1,36 @@
+# Known issues
+
+Production **NO-GO**. Unsigned. Real OBS not proven. Identity contract missing. Cloud publish refused.
+
+## Placeholders
+
+Nav destinations that are empty: **Review**, **Planner**, **Analytics**, **Brand Kit**. Library is no longer a placeholder.
+
+## Trash / recordings
+
+There was no trash before Phase 01. Original source recordings still cannot be permanently deleted. Folder delete never removes source files. There is still no OS trash integration.
+
+## Models not in this repo
+
+No **SigLIP**, **Qwen**, **OCR**, or **Director**. Local Moment Scout is transcript heuristics. Whisper.cpp is **optional**; without `whisper-cli` and a ggml model, transcription fails closed and the rest of import continues.
+
+## OBS
+
+Capture is implemented against a mock WebSocket in Vitest. **Real OBS was not run in CI or in this agent.** Hardware test is **BLOCKED** until the streaming-PC runbook in `docs/WINDOWS_BUILD_AND_DEVICE_TEST.md` / `docs/TEST_REPORT.md` is filled by a human. Chat replay and VOD intelligence flags stay off.
+
+## Rust toolchain
+
+Tauri 2.12 crates need rustc **1.90+**. Some dependency graphs need **edition 2024**, which needs **Rust 1.91**. Default rustup on this agent was `1.83.0`. The green run used `RUSTUP_TOOLCHAIN=1.91.0` / `cargo +1.91.0`. `npm run check` without 1.91 on PATH is not the same result. Do not treat an old-cargo compile error as a product failure.
+
+`Cargo.toml` `rust-version` is still `1.77.2` and is not enough.
+
+## Builds
+
+Unsigned Mac / Windows / Linux packages exist as a workflow (PR 7). Apple/Windows certificates are not in this project. Do not buy one for a spike.
+
+## Other
+
+- `apt` `fuse3` / `xdg-desktop-portal` configure failures on some agents do not block `cargo test`.
+- Preview needs `gstreamer1.0-libav` on Ubuntu for mpeg4/aac in WebKit.
+- Account label remains “Waiting for the shared StreamersTip identity contract.”
+- `desktopAutoReframe` is false; face tracking is refused under Local First.

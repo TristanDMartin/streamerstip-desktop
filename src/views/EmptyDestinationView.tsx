@@ -11,10 +11,6 @@ const COPY: Record<string, { title: string; lede: string }> = {
     title: "Analytics",
     lede: "Performance insights will appear here without crowding the creative loop.",
   },
-  library: {
-    title: "Library",
-    lede: "Saved clips and media will live in this quiet shelf when ready.",
-  },
   brand: {
     title: "Brand Kit",
     lede: "Brand colors, fonts, and assets will sit here once connected.",

@@ -1,0 +1,137 @@
+import type { LibraryFolder, LibraryItem, LibraryMembership } from "../types";
+
+export type LibrarySort = "name" | "date";
+export type LibraryFilter = "all" | "unfiled" | "trash" | string;
+
+export function normalizeSourcePath(path: string): string {
+  return path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+export function uniqueBySourcePath(items: LibraryItem[]): LibraryItem[] {
+  const seen = new Set<string>();
+  const unique: LibraryItem[] = [];
+  for (const item of items) {
+    const key = normalizeSourcePath(item.sourcePath);
+    if (!key || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
+export function activeItems(items: LibraryItem[]): LibraryItem[] {
+  return items.filter((item) => !item.trashedAt);
+}
+
+export function trashedItems(items: LibraryItem[]): LibraryItem[] {
+  return items.filter((item) => Boolean(item.trashedAt));
+}
+
+export function itemIdsInFolder(
+  memberships: LibraryMembership[],
+  folderId: string,
+): Set<string> {
+  return new Set(
+    memberships
+      .filter((membership) => membership.folderId === folderId)
+      .map((membership) => membership.itemId),
+  );
+}
+
+export function filedItemIds(memberships: LibraryMembership[]): Set<string> {
+  return new Set(memberships.map((membership) => membership.itemId));
+}
+
+export function visibleLibraryItems(
+  items: LibraryItem[],
+  memberships: LibraryMembership[],
+  filter: LibraryFilter,
+): LibraryItem[] {
+  if (filter === "trash") {
+    return trashedItems(items);
+  }
+  const live = activeItems(items);
+  if (filter === "all") {
+    return live;
+  }
+  if (filter === "unfiled") {
+    const filed = filedItemIds(memberships);
+    return live.filter((item) => !filed.has(item.id));
+  }
+  const inFolder = itemIdsInFolder(memberships, filter);
+  return live.filter((item) => inFolder.has(item.id));
+}
+
+export function sortLibraryItems(
+  items: LibraryItem[],
+  sort: LibrarySort,
+): LibraryItem[] {
+  const copy = [...items];
+  copy.sort((left, right) => {
+    if (left.favorite !== right.favorite) {
+      return left.favorite ? -1 : 1;
+    }
+    if (sort === "name") {
+      return left.title.localeCompare(right.title) || left.id.localeCompare(right.id);
+    }
+    return right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id);
+  });
+  return copy;
+}
+
+export function matchesLibraryQuery(item: LibraryItem, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) {
+    return true;
+  }
+  return (
+    item.title.toLowerCase().includes(needle) ||
+    item.sourcePath.toLowerCase().includes(needle) ||
+    item.kind.toLowerCase().includes(needle)
+  );
+}
+
+export function childFolders(
+  folders: LibraryFolder[],
+  parentId: string | null,
+): LibraryFolder[] {
+  return folders
+    .filter((folder) => (folder.parentId ?? null) === parentId)
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+export function folderAncestors(
+  folders: LibraryFolder[],
+  folderId: string,
+): string[] {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const chain: string[] = [];
+  let current = byId.get(folderId);
+  let guard = 0;
+  while (current && guard < folders.length + 2) {
+    chain.push(current.id);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+    guard += 1;
+  }
+  return chain;
+}
+
+export function canMoveFolder(
+  folders: LibraryFolder[],
+  folderId: string,
+  parentId: string | null,
+): boolean {
+  if (!parentId) {
+    return true;
+  }
+  if (parentId === folderId) {
+    return false;
+  }
+  return !folderAncestors(folders, parentId).includes(folderId);
+}
+
+export function isOriginalLibraryItem(item: LibraryItem): boolean {
+  return item.kind === "original";
+}

@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   AppMeta,
+  LibraryCatalog,
+  LibraryFolder,
   Project,
   TimelineEdit,
   TippyEvent,
@@ -101,6 +103,86 @@ export function onTippyEvent(
 export interface ObsChatSignal {
   idempotencyKey?: string;
   phrase?: string;
+}
+
+export function listLibrary(): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("list_library");
+}
+
+export function createFolder(
+  name: string,
+  parentId?: string | null,
+): Promise<LibraryFolder> {
+  return invoke<LibraryFolder>("create_folder", {
+    name,
+    parentId: parentId ?? null,
+  });
+}
+
+export function renameFolder(folderId: string, name: string): Promise<LibraryFolder> {
+  return invoke<LibraryFolder>("rename_folder", { folderId, name });
+}
+
+export function moveFolder(
+  folderId: string,
+  parentId?: string | null,
+): Promise<LibraryFolder> {
+  return invoke<LibraryFolder>("move_folder", {
+    folderId,
+    parentId: parentId ?? null,
+  });
+}
+
+export function deleteFolder(folderId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("delete_folder", { folderId });
+}
+
+export function addItemToFolder(
+  folderId: string,
+  itemId: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("add_item_to_folder", { folderId, itemId });
+}
+
+export function removeItemFromFolder(
+  folderId: string,
+  itemId: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("remove_item_from_folder", { folderId, itemId });
+}
+
+export function favoriteItem(
+  itemId: string,
+  favorite: boolean,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("favorite_item", { itemId, favorite });
+}
+
+export function trashItem(itemId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("trash_item", { itemId });
+}
+
+export function restoreItem(itemId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("restore_item", { itemId });
+}
+
+export function permanentlyDeleteItem(itemId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("permanently_delete_item", { itemId });
+}
+
+export function relinkItem(
+  itemId: string,
+  sourcePath: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("relink_item", { itemId, sourcePath });
+}
+
+export function searchLibrary(query: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("search_library", { query });
+}
+
+export function indexProjectMedia(projectId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("index_project_media", { projectId });
 }
 
 export function onObsChatCapture(

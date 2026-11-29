@@ -12,6 +12,7 @@ use crate::editor::TimelineEdit;
 use crate::error::{DesktopError, DesktopResult};
 use crate::flags::{self, FeatureFlags};
 use crate::jobs::JobState;
+use crate::library::{LibrarySnapshot, LibraryStore};
 use crate::log::log_line;
 use crate::media::{waveform_peaks, EngineStatus, MediaEngine, ProbeInfo};
 use crate::project::{
@@ -26,6 +27,7 @@ use crate::speech::SpeechEngine;
 
 pub struct AppState {
     pub store: Mutex<ProjectStore>,
+    pub library: Mutex<LibraryStore>,
     pub engine: Box<dyn MediaEngine>,
     pub meter: Mutex<CostMeter>,
     pub flags: FeatureFlags,
@@ -45,6 +47,7 @@ impl AppState {
     ) -> DesktopResult<Self> {
         std::fs::create_dir_all(&root)?;
         let store = ProjectStore::new(root.clone())?;
+        let library = LibraryStore::open(&root)?;
         let account = account::load_or_create(&root.join("account.json"))?;
         let flags = flags::load_or_create(&root.join("flags.json"))?;
         let meter = CostMeter::open(root.join("cost-meter.json"))?;
@@ -72,6 +75,7 @@ impl AppState {
         log_line(&log_path, "info", &speech.status());
         Ok(Self {
             store: Mutex::new(store),
+            library: Mutex::new(library),
             engine,
             meter: Mutex::new(meter),
             flags,
@@ -255,6 +259,9 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     record_version(&mut project, "Imported video");
     Orchestrator.enqueue(&mut project, &media_id, &crate::runtime::plan_import());
     store.save_project(&project, true)?;
+    let project_id = project.project_id.clone();
+    drop(store);
+    let _ = index_project_media(state, &project_id);
     log_line(
         &state.log_path,
         "info",
@@ -312,6 +319,9 @@ pub fn export_video(state: &AppState, project_id: &str, media_id: &str) -> Deskt
     }
     Orchestrator.enqueue(&mut project, media_id, &crate::runtime::plan_export());
     store.save_project(&project, true)?;
+    let project_id = project.project_id.clone();
+    drop(store);
+    let _ = index_project_media(state, &project_id);
     Ok(project)
 }
 
@@ -547,6 +557,7 @@ pub fn run_pending(
             publish(state, project_id, &claimed.job_id, on_update);
         }
     }
+    let _ = index_project_media(state, project_id);
     Ok(())
 }
 
@@ -1272,6 +1283,117 @@ fn trim_message(message: &str) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {
+    let store = lock(&state.store);
+    let mut library = lock(&state.library);
+    crate::library::index_all(&store, &mut library)
+}
+
+pub fn create_library_folder(
+    state: &AppState,
+    parent_id: Option<&str>,
+    name: &str,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).create_folder(parent_id, name)
+}
+
+pub fn rename_library_folder(
+    state: &AppState,
+    folder_id: &str,
+    name: &str,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).rename_folder(folder_id, name)
+}
+
+pub fn move_library_folder(
+    state: &AppState,
+    folder_id: &str,
+    parent_id: Option<&str>,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).move_folder(folder_id, parent_id)
+}
+
+pub fn delete_library_folder(state: &AppState, folder_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.delete_folder(folder_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn add_library_item_to_folder(
+    state: &AppState,
+    folder_id: &str,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.add_item_to_folder(folder_id, item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn remove_library_item_from_folder(
+    state: &AppState,
+    folder_id: &str,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.remove_item_from_folder(folder_id, item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn favorite_library_item(
+    state: &AppState,
+    item_id: &str,
+    favorite: bool,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.favorite_item(item_id, favorite)?;
+    Ok(library.snapshot())
+}
+
+pub fn trash_library_item(state: &AppState, item_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.trash_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn restore_library_item(state: &AppState, item_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.restore_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn permanently_delete_library_item(
+    state: &AppState,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.permanently_delete_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn relink_library_item(
+    state: &AppState,
+    item_id: &str,
+    source_path: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.relink_item(item_id, source_path)?;
+    Ok(library.snapshot())
+}
+
+pub fn search_library(state: &AppState, query: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    let items = library.search(query);
+    let mut snapshot = library.snapshot();
+    snapshot.items = items;
+    Ok(snapshot)
+}
+
+pub fn index_project_media(state: &AppState, project_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let store = lock(&state.store);
+    let mut library = lock(&state.library);
+    crate::library::index_project(&store, &mut library, project_id)
 }
 
 pub fn enqueue_plan(project: &mut Project, media_id: &str, nodes: &[TaskNode]) -> Vec<String> {
