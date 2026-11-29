@@ -1341,6 +1341,16 @@ pub fn remove_library_item_from_folder(
     Ok(library.snapshot())
 }
 
+pub fn rename_library_item(
+    state: &AppState,
+    item_id: &str,
+    title: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.rename_item(item_id, title)?;
+    Ok(library.snapshot())
+}
+
 pub fn favorite_library_item(
     state: &AppState,
     item_id: &str,

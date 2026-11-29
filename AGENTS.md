@@ -47,6 +47,8 @@ npm run tauri dev
 
 `npm run check` is `typecheck` + Vitest + `cargo test --manifest-path src-tauri/Cargo.toml`. Cargo needs Rust 1.91 (see `KNOWN_ISSUES.md`). If `rustc -V` is older, run `RUSTUP_TOOLCHAIN=1.91.0 npm run check`. Optional: `TIPPY_DATA_DIR` for project and library JSON.
 
+Optional VOD sidecar checkout: set **`TIPPY_STREAMERSTIP_REACT_ROOT`** to the `streamerstipReact` clone (example Windows: `D:\streamerstipReact`). Same value can live in `flags.json` as `streamerstipReactRoot`. Requires `desktopVodIntelligence` true for spawn.
+
 ## Start here
 
 `ROADMAP.md`, `TASKS.md`, `PROGRESS.md`. Product intent is `PRODUCT_SPEC.md`. Decisions are `DECISIONS.md`. Validation is `ACCEPTANCE_TESTS.md`.

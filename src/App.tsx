@@ -35,6 +35,9 @@ import {
 } from "./components/Icons";
 import { TIPPY_NOT_CONNECTED } from "./components/TippyRail";
 import type { AppMeta, JobListItem, Project, ProjectCard, TimelineEdit } from "./types";
+import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
+import { SHELL_NAV } from "./lib/nav";
+import type { LibraryFilter } from "./lib/library";
 import { CaptureView } from "./views/CaptureView";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { HomeView } from "./views/HomeView";
@@ -42,27 +45,39 @@ import { LibraryView } from "./views/LibraryView";
 import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
 
-type PlaceholderId = "review" | "planner" | "analytics" | "brand";
-
 type Route =
   | { name: "home" }
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "capture" }
-  | { name: "library" }
-  | { name: "placeholder"; id: PlaceholderId };
+  | { name: "library"; filter: LibraryFilter }
+  | { name: "placeholder"; id: PlaceholderDestinationId };
 
-const NAV = [
-  { id: "home", label: "Home", icon: IconHome, kind: "route" },
-  { id: "projects", label: "Projects", icon: IconProjects, kind: "route" },
-  { id: "capture", label: "Capture", icon: IconCapture, kind: "route" },
-  { id: "create", label: "Create", icon: IconPlus, kind: "route" },
-  { id: "review", label: "Review", icon: IconReview, kind: "placeholder" },
-  { id: "planner", label: "Planner", icon: IconPlanner, kind: "placeholder" },
-  { id: "analytics", label: "Analytics", icon: IconAnalytics, kind: "placeholder" },
-  { id: "library", label: "Library", icon: IconLibrary, kind: "route" },
-  { id: "brand", label: "Brand Kit", icon: IconBrand, kind: "placeholder" },
-] as const;
+function libraryFilterFromNav(filter: LibraryNavFilter): LibraryFilter {
+  if (filter === "folders") {
+    return "all";
+  }
+  return filter;
+}
+
+const NAV_ICONS = {
+  overview: IconHome,
+  projects: IconProjects,
+  capture: IconCapture,
+  create: IconPlus,
+  "all-videos": IconLibrary,
+  "my-folders": IconLibrary,
+  favorites: IconLibrary,
+  trash: IconLibrary,
+  "ai-highlights": IconReview,
+  "video-editor": IconProjects,
+  "processing-jobs": IconPlanner,
+  recordings: IconCapture,
+  review: IconReview,
+  planner: IconPlanner,
+  analytics: IconAnalytics,
+  brand: IconBrand,
+} as const;
 
 export function App() {
   const [route, setRoute] = useState<Route>({ name: "home" });
@@ -289,16 +304,21 @@ export function App() {
           </div>
         </header>
         <nav className="nav" aria-label="Primary">
-          {NAV.map((item) => {
-            const Icon = item.icon;
+          {SHELL_NAV.map((item) => {
+            const Icon = NAV_ICONS[item.id as keyof typeof NAV_ICONS] ?? IconLibrary;
             const isCreate = item.id === "create";
+            const target = item.target;
             const active =
-              (item.id === "home" && route.name === "home" && !isCreate) ||
+              (item.id === "overview" && route.name === "home" && !isCreate) ||
               (item.id === "projects" &&
                 (route.name === "projects" || route.name === "project")) ||
               (item.id === "capture" && route.name === "capture") ||
-              (item.id === "library" && route.name === "library") ||
-              (route.name === "placeholder" && route.id === item.id);
+              (target.kind === "library" &&
+                route.name === "library" &&
+                route.filter === libraryFilterFromNav(target.filter)) ||
+              (route.name === "placeholder" &&
+                target.kind === "placeholder" &&
+                route.id === target.id);
             return (
               <button
                 key={item.id}
@@ -311,9 +331,9 @@ export function App() {
                   .filter(Boolean)
                   .join(" ")}
                 title={item.label}
-                data-testid={`nav-${item.id}`}
+                data-testid={`nav-${item.testId}`}
                 onClick={() => {
-                  if (item.id === "home" || item.id === "create") {
+                  if (target.kind === "home" || item.id === "create") {
                     setRoute({ name: "home" });
                   }
                   if (item.id === "create") {
@@ -321,17 +341,20 @@ export function App() {
                       document.getElementById("project-name")?.focus();
                     }, 0);
                   }
-                  if (item.id === "projects") {
+                  if (target.kind === "projects") {
                     setRoute({ name: "projects" });
                   }
-                  if (item.id === "capture") {
+                  if (target.kind === "capture") {
                     setRoute({ name: "capture" });
                   }
-                  if (item.id === "library") {
-                    setRoute({ name: "library" });
+                  if (target.kind === "library") {
+                    setRoute({
+                      name: "library",
+                      filter: libraryFilterFromNav(target.filter),
+                    });
                   }
-                  if (item.kind === "placeholder") {
-                    setRoute({ name: "placeholder", id: item.id });
+                  if (target.kind === "placeholder") {
+                    setRoute({ name: "placeholder", id: target.id });
                   }
                 }}
               >
@@ -370,6 +393,7 @@ export function App() {
               deviceId={meta?.account.ownerId ?? "this-pc"}
               chatEnabled={meta?.flags.desktopChatReplay ?? false}
               vodEnabled={meta?.flags.desktopVodIntelligence ?? false}
+              vodScannerCli={meta?.vodScannerCli ?? ""}
             />
           ) : null}
           {route.name === "projects" ? (
@@ -383,6 +407,7 @@ export function App() {
             <LibraryView
               projectId={project?.projectId ?? null}
               projectMedia={project?.media ?? []}
+              initialFilter={route.filter}
             />
           ) : null}
           {route.name === "placeholder" ? (

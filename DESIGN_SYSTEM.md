@@ -32,6 +32,10 @@ Phase 02+ may move cyan/purple toward `#4897D2` / `#9248D2`. Do not add a third 
 
 Top bar: StreamersTip wordmark, Tippy Desktop, search, account. Left nav. Main workspace. Job bar. Panels use `.panel` / `.home-widget` glass. Library uses the same `.panel` cards and `.ghost` / `.primary` buttons.
 
+## Nav mapping (prototype → founder)
+
+`src/lib/nav.ts` is the shared map. The shell still routes to the same Tauri views: **Overview** is the Home route (`data-testid="nav-home"`). **All Videos**, **My Folders**, **Favorites**, and **Trash** open **Library** with different filters (not new stores). **AI Highlights**, **Video Editor**, **Processing Jobs**, and **Recordings** use honest empty destinations until their phases land. Home, Projects, and Capture stay available.
+
 ## Copy
 
 Calm, factual. No hype. Empty states say what is missing. Errors stay in `.banner`.

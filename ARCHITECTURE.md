@@ -25,6 +25,19 @@ Clip-path and consent fixtures are **vendored** in `contracts/` (`tippy.contract
 
 Not in this repo. Sidecar is `services/tippy-vod-scanner` on `streamerstipReact`. Desktop may spawn it only when `desktopVodIntelligence` is true (default **false**). Rust `sidecar.rs` starts `node` + an absolute `cli.ts` path. Cancel is `sidecar_cancel`. Publish stays refused.
 
+Root path: `TIPPY_STREAMERSTIP_REACT_ROOT` or `flags.json` → `streamerstipReactRoot`. See `docs/INTEGRATION_COMPATIBILITY.md`.
+
+## Integration compatibility (summary)
+
+| Area | Verdict |
+| --- | --- |
+| Contract fixtures | PASS |
+| VOD sidecar (flag + path) | PASS |
+| Director via `edit` | PASS (React repo) |
+| Rust Shorts 9:16 | PARTIAL (center crop) |
+| SigLIP / Qwen / OCR | NOT in desktop |
+| Editorial tiers in Library | NOT yet |
+
 ## Storage
 
 No SQLite today.

@@ -31,6 +31,7 @@ interface CaptureViewProps {
   deviceId: string;
   chatEnabled: boolean;
   vodEnabled: boolean;
+  vodScannerCli?: string;
 }
 
 const idleObservation: ObsObservation = {
@@ -41,7 +42,12 @@ const idleObservation: ObsObservation = {
   laggedFrames: null,
 };
 
-export function CaptureView({ deviceId, chatEnabled, vodEnabled }: CaptureViewProps) {
+export function CaptureView({
+  deviceId,
+  chatEnabled,
+  vodEnabled,
+  vodScannerCli = "",
+}: CaptureViewProps) {
   const app = useMemo(
     () => new TippyApp({ deviceId, hostname: "this-pc" }),
     [deviceId],
@@ -401,6 +407,7 @@ export function CaptureView({ deviceId, chatEnabled, vodEnabled }: CaptureViewPr
       </section>
       <VodPanel
         enabled={vodEnabled}
+        defaultScannerCli={vodScannerCli}
         ownerId={deviceId}
         mode={mode}
         activity={activity}

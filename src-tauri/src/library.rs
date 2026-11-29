@@ -8,7 +8,11 @@ use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
 use crate::project::{new_id, now_iso, Project, ProjectStore};
 
-pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
+pub const LIBRARY_SCHEMA_VERSION: u32 = 2;
+pub const ASPECT_HORIZONTAL: &str = "horizontal";
+pub const ASPECT_VERTICAL: &str = "vertical";
+pub const ASPECT_SQUARE: &str = "square";
+pub const ASPECT_UNKNOWN: &str = "unknown";
 pub const KIND_ORIGINAL: &str = "original";
 pub const KIND_EXPORT: &str = "export";
 pub const KIND_GENERATED: &str = "generated";
@@ -47,6 +51,28 @@ pub struct LibraryItem {
     pub created_at: String,
     #[serde(default)]
     pub missing: bool,
+    #[serde(default = "default_aspect")]
+    pub aspect: String,
+}
+
+fn default_aspect() -> String {
+    ASPECT_UNKNOWN.into()
+}
+
+pub fn aspect_from_dimensions(width: Option<u32>, height: Option<u32>) -> String {
+    match (width, height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            let ratio = w as f64 / h as f64;
+            if (ratio - 1.0).abs() < 0.08 {
+                ASPECT_SQUARE.into()
+            } else if w > h {
+                ASPECT_HORIZONTAL.into()
+            } else {
+                ASPECT_VERTICAL.into()
+            }
+        }
+        _ => ASPECT_UNKNOWN.into(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -95,7 +121,17 @@ impl LibraryStore {
         let path = root.join("library.json");
         let catalog = if path.exists() {
             let bytes = fs::read(&path)?;
-            serde_json::from_slice(&bytes).unwrap_or_else(|_| LibraryCatalog::default())
+            let mut catalog: LibraryCatalog =
+                serde_json::from_slice(&bytes).unwrap_or_else(|_| LibraryCatalog::default());
+            if catalog.schema_version < LIBRARY_SCHEMA_VERSION {
+                catalog.schema_version = LIBRARY_SCHEMA_VERSION;
+            }
+            for item in &mut catalog.items {
+                if item.aspect == ASPECT_UNKNOWN {
+                    item.aspect = aspect_from_dimensions(item.width, item.height);
+                }
+            }
+            catalog
         } else {
             let catalog = LibraryCatalog::default();
             write_json(&path, &catalog)?;
@@ -106,6 +142,7 @@ impl LibraryStore {
 
     pub fn snapshot(&mut self) -> LibrarySnapshot {
         self.refresh_missing();
+        self.refresh_aspects();
         LibrarySnapshot {
             folders: self.catalog.folders.clone(),
             items: self.catalog.items.clone(),
@@ -212,6 +249,15 @@ impl LibraryStore {
             .retain(|membership| !(membership.folder_id == folder_id && membership.item_id == item_id));
         self.persist()?;
         Ok(())
+    }
+
+    pub fn rename_item(&mut self, item_id: &str, title: &str) -> DesktopResult<LibraryItem> {
+        let title = require_name(title)?;
+        let item = self.item_mut(item_id)?;
+        item.title = title;
+        let cloned = item.clone();
+        self.persist()?;
+        Ok(self.with_missing(cloned))
     }
 
     pub fn favorite_item(&mut self, item_id: &str, favorite: bool) -> DesktopResult<LibraryItem> {
@@ -377,6 +423,10 @@ impl LibraryStore {
             if existing.duration_ms.is_none() {
                 existing.duration_ms = duration_ms;
             }
+            if width.is_some() || height.is_some() {
+                existing.aspect =
+                    aspect_from_dimensions(existing.width.or(width), existing.height.or(height));
+            }
             if is_original_kind(&existing.kind) {
                 return;
             }
@@ -399,6 +449,7 @@ impl LibraryStore {
             trashed_at: None,
             created_at: now_iso(),
             missing: !Path::new(source_path).is_file(),
+            aspect: aspect_from_dimensions(width, height),
         });
     }
 
@@ -410,6 +461,19 @@ impl LibraryStore {
     fn refresh_missing(&mut self) {
         for item in &mut self.catalog.items {
             item.missing = !Path::new(&item.source_path).is_file();
+        }
+    }
+
+    fn refresh_aspects(&mut self) {
+        for item in &mut self.catalog.items {
+            if item.aspect == ASPECT_UNKNOWN {
+                let next = aspect_from_dimensions(item.width, item.height);
+                if next != ASPECT_UNKNOWN {
+                    item.aspect = next;
+                }
+            } else if item.width.is_some() && item.height.is_some() {
+                item.aspect = aspect_from_dimensions(item.width, item.height);
+            }
         }
     }
 
@@ -773,6 +837,7 @@ mod tests {
             trashed_at: None,
             created_at: now_iso(),
             missing: false,
+            aspect: ASPECT_UNKNOWN.into(),
         });
         store.persist().unwrap();
         let first_id = store.catalog.items[0].id.clone();
@@ -823,6 +888,35 @@ mod tests {
         assert!(err.to_string().contains("cannot be moved"));
         store.move_folder(&child.id, None).unwrap();
         assert_eq!(store.catalog.folders[1].parent_id, None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn aspect_follows_probe_dimensions() {
+        assert_eq!(aspect_from_dimensions(Some(1920), Some(1080)), ASPECT_HORIZONTAL);
+        assert_eq!(aspect_from_dimensions(Some(1080), Some(1920)), ASPECT_VERTICAL);
+        assert_eq!(aspect_from_dimensions(Some(1080), Some(1080)), ASPECT_SQUARE);
+        assert_eq!(aspect_from_dimensions(None, Some(1080)), ASPECT_UNKNOWN);
+    }
+
+    #[test]
+    fn library_item_can_be_renamed() {
+        let (dir, mut store) = store();
+        let source = write_video(&dir, "named.mp4");
+        store.upsert_path(
+            KIND_ORIGINAL,
+            "old title",
+            &source.display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        store.persist().unwrap();
+        let item_id = store.catalog.items[0].id.clone();
+        let renamed = store.rename_item(&item_id, "Friday stream").unwrap();
+        assert_eq!(renamed.title, "Friday stream");
         let _ = fs::remove_dir_all(dir);
     }
 

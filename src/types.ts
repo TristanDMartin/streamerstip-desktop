@@ -273,6 +273,7 @@ export interface FeatureFlags {
   desktopOperatorMode: boolean;
   desktopChatReplay: boolean;
   desktopVodIntelligence: boolean;
+  streamerstipReactRoot?: string | null;
 }
 
 export interface AppMeta {
@@ -282,6 +283,8 @@ export interface AppMeta {
   flags: FeatureFlags;
   dataDir: string;
   previewOrigin: string;
+  streamerstipReactRoot?: string | null;
+  vodScannerCli?: string | null;
 }
 
 export interface TippyEvent {
@@ -308,6 +311,7 @@ export interface TippyReply {
 }
 
 export type LibraryItemKind = "original" | "export" | "generated" | string;
+export type LibraryAspect = "horizontal" | "vertical" | "square" | "unknown";
 
 export interface LibraryFolder {
   id: string;
@@ -330,6 +334,7 @@ export interface LibraryItem {
   trashedAt: string | null;
   createdAt: string;
   missing: boolean;
+  aspect?: LibraryAspect;
 }
 
 export interface LibraryMembership {

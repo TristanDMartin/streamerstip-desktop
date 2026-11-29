@@ -21,6 +21,23 @@ function isBenchmarkCategory(value: string): value is BenchmarkCategory {
   return (BENCHMARK_CATEGORIES as readonly string[]).includes(value)
 }
 
+const SCANNER_CLI_SUFFIX = 'services/tippy-vod-scanner/src/cli.ts'
+
+export function resolveScannerCli(streamerstipReactRoot?: string | null): string {
+  const root = streamerstipReactRoot?.trim()
+  if (!root) return ''
+  const normalized = root.replace(/[/\\]+$/, '')
+  const sep = normalized.includes('\\') ? '\\' : '/'
+  return `${normalized}${sep}${SCANNER_CLI_SUFFIX.replace(/\//g, sep)}`
+}
+
+export function resolveStreamerstipReactRootFromEnv(
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {},
+): string {
+  const fromEnv = env.TIPPY_STREAMERSTIP_REACT_ROOT?.trim()
+  return fromEnv ?? ''
+}
+
 export interface SidecarPaths {
   nodePath: string
   scannerCli: string

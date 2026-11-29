@@ -1,4 +1,5 @@
-import { DragEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { DragEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   addItemToFolder,
@@ -12,16 +13,19 @@ import {
   pickVideo,
   relinkItem,
   renameFolder,
+  renameLibraryItem,
   restoreItem,
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
 import {
+  ASPECT_FILTERS,
   canMoveFolder,
   childFolders,
   dropActionForPayload,
   folderDropTargetId,
   isOriginalLibraryItem,
+  isVideoFile,
   libraryDragData,
   LIBRARY_DRAG_MIME,
   matchesLibraryQuery,
@@ -38,6 +42,7 @@ const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
 interface LibraryViewProps {
   projectId?: string | null;
   projectMedia?: MediaAsset[];
+  initialFilter?: LibraryFilter;
 }
 
 function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragData> {
@@ -50,15 +55,21 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) {
+export function LibraryView({ projectId, projectMedia = [], initialFilter = "all" }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<LibrarySort>("date");
-  const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [filter, setFilter] = useState<LibraryFilter>(initialFilter);
   const [notice, setNotice] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const rangeAnchor = useRef<number | null>(null);
+
+  useEffect(() => {
+    setFilter(initialFilter);
+  }, [initialFilter]);
 
   const refresh = useCallback(async () => {
     const next = await listLibrary();
@@ -104,6 +115,99 @@ export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) 
     const matched = visible.filter((item) => matchesLibraryQuery(item, query));
     return sortLibraryItems(matched, sort);
   }, [catalog.items, catalog.memberships, filter, query, sort]);
+
+  function toggleSelect(
+    event: MouseEvent,
+    index: number,
+    itemId: string,
+  ) {
+  const extend = event.shiftKey;
+  const toggle = event.metaKey || event.ctrlKey;
+    if (extend && rangeAnchor.current !== null) {
+      const start = Math.min(rangeAnchor.current, index);
+      const end = Math.max(rangeAnchor.current, index);
+      const rangeIds = items.slice(start, end + 1).map((row) => row.id);
+      setSelectedIds((current) => {
+        const next = toggle ? new Set(current) : new Set<string>();
+        for (const id of rangeIds) {
+          next.add(id);
+        }
+        return next;
+      });
+      return;
+    }
+    if (toggle) {
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        if (next.has(itemId)) {
+          next.delete(itemId);
+        } else {
+          next.add(itemId);
+        }
+        return next;
+      });
+      rangeAnchor.current = index;
+      return;
+    }
+    setSelectedIds(new Set([itemId]));
+    rangeAnchor.current = index;
+  }
+
+  function selectAllVisible() {
+    setSelectedIds(new Set(items.map((item) => item.id)));
+  }
+
+  function clearSelection() {
+    setSelectedIds(new Set());
+    rangeAnchor.current = null;
+  }
+
+  async function bulkFavorite(favorite: boolean) {
+    const ids = [...selectedIds];
+    if (ids.length === 0) {
+      return;
+    }
+    await run(async () => {
+      let snapshot: LibraryCatalog | undefined;
+      for (const id of ids) {
+        snapshot = await favoriteItem(id, favorite);
+      }
+      return snapshot;
+    });
+    clearSelection();
+  }
+
+  async function bulkTrash() {
+    const ids = [...selectedIds];
+    if (ids.length === 0) {
+      return;
+    }
+    await run(async () => {
+      let snapshot: LibraryCatalog | undefined;
+      for (const id of ids) {
+        snapshot = await trashItem(id);
+      }
+      return snapshot;
+    });
+    clearSelection();
+  }
+
+  async function bulkAddToFolder() {
+    const folder = selectedFolder ?? catalog.folders[0];
+    if (!folder || selectedIds.size === 0) {
+      setError("Select items and open a folder filter, or create a folder first.");
+      return;
+    }
+    await run(async () => {
+      let snapshot: LibraryCatalog | undefined;
+      for (const id of selectedIds) {
+        snapshot = await addItemToFolder(folder.id, id);
+      }
+      return snapshot;
+    });
+    setNotice(`Added ${selectedIds.size} item(s) to ${folder.name}. Files were not copied.`);
+    clearSelection();
+  }
 
   async function handleCreateFolder() {
     const name = window.prompt(
@@ -246,6 +350,51 @@ export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) 
             <option value="name">Name</option>
           </select>
         </label>
+        <label>
+          View
+          <select
+            value={filter}
+            onChange={(event) => setFilter(event.target.value as LibraryFilter)}
+            aria-label="Library filter"
+            data-testid="library-filter"
+          >
+            <option value="all">All media</option>
+            <option value="favorites">Favorites</option>
+            <option value="unfiled">Unfiled</option>
+            <option value="trash">Trash</option>
+            {ASPECT_FILTERS.map((aspect) => (
+              <option key={aspect} value={aspect}>
+                {aspect === "horizontal"
+                  ? "Horizontal videos"
+                  : aspect === "vertical"
+                    ? "Vertical videos"
+                    : "Square videos"}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="ghost" onClick={selectAllVisible} data-testid="library-select-all">
+          Select all
+        </button>
+        {selectedIds.size > 0 ? (
+          <>
+            <span className="notice" data-testid="library-selection-count">
+              {selectedIds.size} selected
+            </span>
+            <button type="button" className="ghost" onClick={() => void bulkFavorite(true)}>
+              Favorite
+            </button>
+            <button type="button" className="ghost" onClick={() => void bulkTrash()}>
+              Trash
+            </button>
+            <button type="button" className="ghost" onClick={() => void bulkAddToFolder()}>
+              Add to folder
+            </button>
+            <button type="button" className="ghost" onClick={clearSelection}>
+              Clear
+            </button>
+          </>
+        ) : null}
         <button type="button" className="ghost" onClick={() => void handleCreateFolder()}>
           New folder
         </button>
@@ -289,10 +438,21 @@ export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) 
             </div>
           ) : (
             <ul className="library-grid" data-testid="library-grid">
-              {items.map((item) => (
+              {items.map((item, index) => (
                 <LibraryCard
                   key={item.id}
                   item={item}
+                  selected={selectedIds.has(item.id)}
+                  onSelect={(event) => toggleSelect(event, index, item.id)}
+                  onRename={() =>
+                    void run(async () => {
+                      const title = window.prompt("Rename media", item.title);
+                      if (!title || title.trim() === item.title) {
+                        return;
+                      }
+                      return renameLibraryItem(item.id, title);
+                    })
+                  }
                   onFavorite={() =>
                     void run(() => favoriteItem(item.id, !item.favorite))
                   }
@@ -539,6 +699,9 @@ function FolderNode({
 
 function LibraryCard({
   item,
+  selected,
+  onSelect,
+  onRename,
   onFavorite,
   onTrash,
   onRestore,
@@ -547,6 +710,9 @@ function LibraryCard({
   onCopyPath,
 }: {
   item: LibraryItem;
+  selected: boolean;
+  onSelect: (event: MouseEvent) => void;
+  onRename: () => void;
   onFavorite: () => void;
   onTrash: () => void;
   onRestore: () => void;
@@ -557,11 +723,22 @@ function LibraryCard({
   const trashed = Boolean(item.trashedAt);
   const sizeLabel =
     item.width && item.height ? `${item.width}×${item.height}` : item.kind;
+  const portrait = item.aspect === "vertical";
+  const canPreview = !item.missing && isVideoFile(item.sourcePath);
+  const previewSrc = canPreview ? convertFileSrc(item.sourcePath) : "";
   return (
     <li
-      className="panel library-card"
+      className={[
+        "panel",
+        "library-card",
+        portrait ? "portrait" : "",
+        selected ? "library-card-selected" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       data-testid={`library-item-${item.id}`}
       draggable={!trashed}
+      onClick={onSelect}
       onDragStart={(event) => {
         if (trashed) {
           event.preventDefault();
@@ -572,6 +749,19 @@ function LibraryCard({
         event.dataTransfer.effectAllowed = "move";
       }}
     >
+      {canPreview ? (
+        <video
+          className="library-preview"
+          src={previewSrc}
+          controls
+          preload="metadata"
+          muted
+          playsInline
+          width={item.width ?? undefined}
+          height={item.height ?? undefined}
+          onClick={(event) => event.stopPropagation()}
+        />
+      ) : null}
       <div className="library-card-head">
         <strong>{item.title}</strong>
         {item.missing ? (
@@ -589,29 +779,81 @@ function LibraryCard({
         {` · ${formatWhen(item.createdAt)}`}
       </p>
       <div className="library-card-actions">
-        <button type="button" className="ghost" onClick={onFavorite}>
+        <button
+          type="button"
+          className="ghost"
+          onClick={(event) => {
+            event.stopPropagation();
+            onRename();
+          }}
+        >
+          Rename
+        </button>
+        <button
+          type="button"
+          className="ghost"
+          onClick={(event) => {
+            event.stopPropagation();
+            onFavorite();
+          }}
+        >
           {item.favorite ? "Unfavorite" : "Favorite"}
         </button>
         {trashed ? (
-          <button type="button" className="ghost" onClick={onRestore}>
+          <button
+            type="button"
+            className="ghost"
+            onClick={(event) => {
+              event.stopPropagation();
+              onRestore();
+            }}
+          >
             Restore
           </button>
         ) : (
-          <button type="button" className="ghost" onClick={onTrash}>
+          <button
+            type="button"
+            className="ghost"
+            onClick={(event) => {
+              event.stopPropagation();
+              onTrash();
+            }}
+          >
             Trash
           </button>
         )}
         {item.missing ? (
-          <button type="button" className="ghost" onClick={onRelink}>
+          <button
+            type="button"
+            className="ghost"
+            onClick={(event) => {
+              event.stopPropagation();
+              onRelink();
+            }}
+          >
             Relink
           </button>
         ) : (
-          <button type="button" className="ghost" onClick={onCopyPath}>
+          <button
+            type="button"
+            className="ghost"
+            onClick={(event) => {
+              event.stopPropagation();
+              onCopyPath();
+            }}
+          >
             Copy path
           </button>
         )}
         {trashed ? (
-          <button type="button" className="ghost" onClick={onDeleteForever}>
+          <button
+            type="button"
+            className="ghost"
+            onClick={(event) => {
+              event.stopPropagation();
+              onDeleteForever();
+            }}
+          >
             Delete forever
           </button>
         ) : null}

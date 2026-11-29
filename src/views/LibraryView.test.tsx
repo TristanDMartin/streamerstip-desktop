@@ -1,6 +1,10 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: (path: string) => `asset://${path}`,
+}));
+
 vi.mock("../api", () => ({
   listLibrary: vi.fn(async () => ({ folders: [], items: [], memberships: [] })),
   searchLibrary: vi.fn(async () => ({ folders: [], items: [], memberships: [] })),
@@ -16,6 +20,7 @@ vi.mock("../api", () => ({
   pickVideo: vi.fn(),
   relinkItem: vi.fn(),
   indexProjectMedia: vi.fn(),
+  renameLibraryItem: vi.fn(),
 }));
 
 import { listLibrary } from "../api";

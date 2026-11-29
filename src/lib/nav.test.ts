@@ -1,0 +1,24 @@
+import { describe, expect, it } from "vitest";
+
+import { FOUNDER_NAV, founderNavById } from "./nav";
+
+describe("founder nav map", () => {
+  it("keeps Overview on the home test id", () => {
+    const overview = founderNavById("overview");
+    expect(overview?.label).toBe("Overview");
+    expect(overview?.testId).toBe("home");
+    expect(overview?.target).toEqual({ kind: "home" });
+  });
+
+  it("routes library smart views without new destinations", () => {
+    const favorites = founderNavById("favorites");
+    expect(favorites?.target).toEqual({ kind: "library", filter: "favorites" });
+    const trash = founderNavById("trash");
+    expect(trash?.target).toEqual({ kind: "library", filter: "trash" });
+  });
+
+  it("lists every founder row once", () => {
+    const ids = FOUNDER_NAV.map((item) => item.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});

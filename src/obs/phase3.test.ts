@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import { createLocalEditGrant } from './captureContracts'
 import { planObsReplayGrant } from './mediaHandoff'
 import { decideDesktopProcessing, type ObsObservation } from './scheduler'
-import { planAuthorize, planEdit, planReplayManifest, planScan } from './sidecarPlan'
+import { planAuthorize, planEdit, planReplayManifest, planScan, resolveScannerCli } from './sidecarPlan'
 import type { SidecarRun as PlannedRun } from './sidecarPlan'
 import { VodDesk } from './vodDesk'
 
@@ -232,4 +232,15 @@ test('a checked OBS replay becomes a manifest only after the creator picks a cat
   const rightsOnly = planReplayManifest({ grant, category: 'loud_reaction', durationSec: 30 })
   assert.equal(rightsOnly.ok, false)
   assert.equal(tooLong.ok, false)
+})
+
+test('resolveScannerCli builds an absolute cli path from the react root', () => {
+  assert.equal(
+    resolveScannerCli('D:\\streamerstipReact'),
+    'D:\\streamerstipReact\\services\\tippy-vod-scanner\\src\\cli.ts',
+  )
+  assert.equal(
+    resolveScannerCli('/opt/streamerstipReact'),
+    '/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts',
+  )
 })

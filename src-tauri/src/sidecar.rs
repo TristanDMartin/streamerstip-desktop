@@ -69,6 +69,14 @@ fn is_node(program: &str) -> bool {
     absolute && (program.ends_with("/node") || program.ends_with("\\node.exe") || program.ends_with("/node.exe"))
 }
 
+/// Optional override for the `streamerstipReact` checkout path (VOD scanner lives there).
+pub fn streamerstip_react_root_from_env() -> Option<String> {
+    std::env::var("TIPPY_STREAMERSTIP_REACT_ROOT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 fn is_scanner_cli(path: &str) -> bool {
     let absolute = path.starts_with('/') || (path.len() > 2 && path.as_bytes()[1] == b':');
     absolute && path.replace('\\', "/").ends_with("services/tippy-vod-scanner/src/cli.ts")

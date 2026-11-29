@@ -1792,6 +1792,31 @@ textarea:focus,
   min-height: 180px;
 }
 
+.library-card.portrait {
+  grid-row: span 2;
+  aspect-ratio: 9 / 16;
+  max-width: 240px;
+}
+
+.library-card-selected {
+  outline: 1px solid rgba(0, 242, 254, 0.55);
+  box-shadow: 0 0 0 1px rgba(0, 242, 254, 0.2);
+}
+
+.library-preview {
+  width: 100%;
+  max-height: 200px;
+  border-radius: 12px;
+  background: #000;
+  object-fit: contain;
+}
+
+.library-card.portrait .library-preview {
+  max-height: none;
+  flex: 1;
+  object-fit: cover;
+}
+
 .library-card-head {
   display: flex;
   justify-content: space-between;

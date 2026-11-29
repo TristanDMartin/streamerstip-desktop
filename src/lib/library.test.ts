@@ -30,6 +30,7 @@ function item(partial: Partial<LibraryItem> & Pick<LibraryItem, "id" | "sourcePa
     trashedAt: null,
     createdAt: "2026-11-29T00:00:00.000Z",
     missing: false,
+    aspect: "unknown",
     ...partial,
   };
 }
@@ -102,6 +103,31 @@ describe("library helpers", () => {
     ];
     expect(canMoveFolder(folders, "root", "child")).toBe(false);
     expect(canMoveFolder(folders, "child", null)).toBe(true);
+  });
+
+  it("filters favorites and aspect smart views", () => {
+    const starred = item({
+      id: "star",
+      sourcePath: "/tmp/star.mp4",
+      favorite: true,
+      aspect: "horizontal",
+      width: 1920,
+      height: 1080,
+    });
+    const vertical = item({
+      id: "vert",
+      sourcePath: "/tmp/vert.mp4",
+      aspect: "vertical",
+      width: 1080,
+      height: 1920,
+    });
+    const memberships: LibraryMembership[] = [];
+    expect(visibleLibraryItems([starred, vertical], memberships, "favorites").map((r) => r.id)).toEqual([
+      "star",
+    ]);
+    expect(visibleLibraryItems([starred, vertical], memberships, "vertical").map((r) => r.id)).toEqual([
+      "vert",
+    ]);
   });
 
   it("encodes drag payloads and drop-target ids", () => {

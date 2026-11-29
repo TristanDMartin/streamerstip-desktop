@@ -35,19 +35,28 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Vitest helpers + LibraryView smoke
 - [x] Nested folder move (command + parent selector); cycle refused in Rust
 - [x] Drag-and-drop items onto folders and folders onto folders (no file copy)
+- [x] Multi-select, bulk favorite/trash/add-to-folder
+- [x] `rename_library_item` + card UI
+- [x] Favorites filter in toolbar
+- [x] Read-only HTML5 video preview on cards when file exists
+- [x] `docs/INTEGRATION_COMPATIBILITY.md` + react root env
+- [x] `scripts/windows/phase-01-library-acceptance.ps1`
 - [ ] Runtime library pass in `tauri dev` with a real recording
 - [ ] Phase 01 accepted — **do not check**
 
 ## Phase 02 — Professional application interface
 
 - [x] Comfort-glass shell exists — incomplete infra
-- [ ] Founder nav (not Home / Projects / Capture plus Review / Planner / Analytics / Brand placeholders)
-- [ ] Do not remove Home / Projects / Capture until this phase
+- [x] Founder nav labels (`src/lib/nav.ts`; Overview, All Videos, Favorites, Trash, honest placeholders)
+- [x] Home / Projects / Capture still routed (not removed)
+- [ ] Phase 02 accepted — **do not check**
 
 ## Phase 03 — Video libraries and playback
 
-- [ ] Dimension-driven Vertical / Horizontal libraries
-- [ ] Portrait gallery
+- [x] `aspect` on library items from probe width/height
+- [x] Horizontal / Vertical / Square smart views (toolbar + nav where wired)
+- [x] Portrait gallery CSS (`.library-card.portrait`)
+- [ ] Phase 03 accepted — **do not check**
 
 ## Phase 04 — Professional timeline editor
 

@@ -1,15 +1,15 @@
 # Progress
 
-Date: 29 Nov 2026. Branch `cursor/phase-00-library-1364` off `cursor/obs-replay-prototype-a23e` (`aa3dff3`).
+Date: 29 Nov 2026. Branch `cursor/integration-phase01-03-b363` off `cursor/phase-00-library-1364` (`cd8e8b6`).
 
 Founder phase numbers only. Do not remap.
 
 | Phase | Name | Status |
 | --- | --- | --- |
 | 00 | Project consolidation / documentation | **accepted** (10 recon files) |
-| 01 | Professional media management | **in_progress** (`library.json` + `LibraryView` + drag-drop; not accepted) |
-| 02 | Professional application interface | `not_started` (comfort-glass exists; nav is not the founder nav) |
-| 03 | Video libraries and playback | `not_started` |
+| 01 | Professional media management | **in_progress** (multi-select, rename, playback, favorites filter, Windows script pending acceptance) |
+| 02 | Professional application interface | **in_progress** (founder nav labels + `src/lib/nav.ts`; Home/Projects/Capture kept) |
+| 03 | Video libraries and playback | **in_progress** (aspect tags, smart views, portrait cards; HTML5 preview) |
 | 04 | Professional timeline editor | `not_started` (thin editor exists) |
 | 05 | Professional editing tools | `not_started` |
 | 06 | Intelligent Director and export | `not_started` (Shorts export exists; no Director renderer) |
@@ -26,16 +26,20 @@ Product phases **01–13: 0 accepted**. 06A extra, not accepted.
 
 ## This slice
 
-- Founder phase map restored in ROADMAP / TASKS / PROGRESS / PRODUCT_SPEC / ACCEPTANCE_TESTS
-- HTML5 drag-and-drop: items onto folders (`add_item_to_folder`), folders onto folders (`move_folder`). No file copy. Cycle errors surface in the UI
+- `docs/INTEGRATION_COMPATIBILITY.md` + architecture/decision matrix; `TIPPY_STREAMERSTIP_REACT_ROOT` / `streamerstipReactRoot`
+- Phase 01: multi-select, `rename_library_item`, favorites filter, read-only `<video>` preview
+- Phase 02: founder nav via `src/lib/nav.ts` (Overview, All Videos, Favorites, Trash, empty destinations)
+- Phase 03: `aspect` on `LibraryItem`, horizontal/vertical/square filters, `.library-card.portrait`
+- `scripts/windows/phase-01-library-acceptance.ps1`
 
 ## Validation
 
 | Command | Result |
 | --- | --- |
 | `npm run typecheck` | pass |
-| `npm test` | 18 files, **65** tests, pass (drag payload + drop-target ids) |
-| `cargo +1.91.0 test --locked --manifest-path src-tauri/Cargo.toml --lib` | **76** passed, 0 failed (no Rust change this slice) |
+| `npm test` | 19 files, **70** tests, pass |
+| `RUSTUP_TOOLCHAIN=1.91.0 cargo test --manifest-path src-tauri/Cargo.toml --lib` | **78** passed (library rename/aspect + sidecar/flags) |
+| Windows acceptance script | **pending** operator run |
 | `tauri dev` / real OBS | not run |
 
 ## Still true

@@ -26,6 +26,17 @@ Distinguish **unit** (CI / `npm test` / `cargo test`) from **runtime** (human on
 
 Existing OBS/media scripts: `docs/TEST_REPORT.md`.
 
+## Windows — Phase 01 library
+
+Script: `scripts/windows/phase-01-library-acceptance.ps1`
+
+- Sets isolated `TIPPY_DATA_DIR`, runs `cargo test library --manifest-path src-tauri/Cargo.toml`
+- Manual UI section: PASS / FAIL / BLOCKED lines for folders, DnD, multi-select, rename, playback, trash rules, relink, persistence, export indexing
+- Launch: `npm run tauri dev` from the worktree
+- VOD smoke: **BLOCKED** unless `desktopVodIntelligence` and `TIPPY_STREAMERSTIP_REACT_ROOT`; do not run `cli.ts preflight` on founder media from the script (placeholder only)
+
+Integration matrix: `docs/INTEGRATION_COMPATIBILITY.md`.
+
 ## Phase 06A visual matrix (not started)
 
 Founder Phase 06A sits immediately after Phase 06 (Intelligent Director and export). It is not a remapped Shorts phase. Run when auto-reframe exists. Record pass/fail per row. Do not mark 06A accepted without this.

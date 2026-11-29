@@ -1,7 +1,25 @@
 import type { LibraryFolder, LibraryItem, LibraryMembership } from "../types";
 
 export type LibrarySort = "name" | "date";
-export type LibraryFilter = "all" | "unfiled" | "trash" | string;
+export type LibraryFilter =
+  | "all"
+  | "unfiled"
+  | "trash"
+  | "favorites"
+  | "horizontal"
+  | "vertical"
+  | "square"
+  | string;
+
+export const ASPECT_FILTERS = ["horizontal", "vertical", "square"] as const;
+
+export function isVideoFile(path: string): boolean {
+  return /\.(mp4|mov|mkv|webm|m4v)$/i.test(path.trim());
+}
+
+export function itemAspect(item: LibraryItem): string {
+  return item.aspect ?? "unknown";
+}
 
 export function normalizeSourcePath(path: string): string {
   return path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -53,6 +71,12 @@ export function visibleLibraryItems(
     return trashedItems(items);
   }
   const live = activeItems(items);
+  if (filter === "favorites") {
+    return live.filter((item) => item.favorite);
+  }
+  if (filter === "horizontal" || filter === "vertical" || filter === "square") {
+    return live.filter((item) => itemAspect(item) === filter);
+  }
   if (filter === "all") {
     return live;
   }

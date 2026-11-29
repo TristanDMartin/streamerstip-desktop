@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { createLocalEditGrant } from "../obs/captureContracts";
 import { VOD_STEPS } from "../obs/mediaHandoff";
@@ -8,6 +8,7 @@ import { VodDesk, type SidecarRunner } from "../obs/vodDesk";
 
 interface VodPanelProps {
   enabled: boolean;
+  defaultScannerCli?: string;
   ownerId: string;
   mode: ProcessingMode;
   activity: ObsObservation;
@@ -28,6 +29,7 @@ const EMPTY_ACTIVITY: ObsObservation = {
 
 export function VodPanel({
   enabled,
+  defaultScannerCli = "",
   ownerId,
   mode,
   activity,
@@ -44,7 +46,12 @@ export function VodPanel({
   });
   const [folder, setFolder] = useState("");
   const [files, setFiles] = useState("");
-  const [cli, setCli] = useState("");
+  const [cli, setCli] = useState(defaultScannerCli);
+  useEffect(() => {
+    if (defaultScannerCli.trim()) {
+      setCli(defaultScannerCli);
+    }
+  }, [defaultScannerCli]);
   const [workDir, setWorkDir] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [progress, setProgress] = useState("Idle.");

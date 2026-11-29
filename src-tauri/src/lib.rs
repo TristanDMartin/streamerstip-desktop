@@ -48,6 +48,8 @@ struct AppMeta {
     flags: FeatureFlags,
     data_dir: String,
     preview_origin: String,
+    streamerstip_react_root: Option<String>,
+    vod_scanner_cli: Option<String>,
 }
 
 #[tauri::command]
@@ -59,6 +61,14 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         .root()
         .display()
         .to_string();
+    let react_root = flags::resolved_streamerstip_react_root(&state.flags);
+    let vod_scanner_cli = react_root.as_ref().map(|root| {
+        let normalized = root.trim_end_matches(['/', '\\']);
+        let sep = if root.contains('\\') { '\\' } else { '/' };
+        format!(
+            "{normalized}{sep}services{sep}tippy-vod-scanner{sep}src{sep}cli.ts"
+        )
+    });
     AppMeta {
         schema_version: project::APP_SCHEMA_VERSION,
         engine: state.engine_status(),
@@ -66,6 +76,8 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         flags: state.flags.clone(),
         data_dir,
         preview_origin: state.preview_origin.clone(),
+        streamerstip_react_root: react_root,
+        vod_scanner_cli,
     }
 }
 
@@ -365,6 +377,15 @@ fn remove_item_from_folder(
 }
 
 #[tauri::command]
+fn rename_library_item(
+    state: State<'_, AppState>,
+    item_id: String,
+    title: String,
+) -> Result<LibrarySnapshot, String> {
+    service::rename_library_item(state.inner(), &item_id, &title).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn favorite_item(
     state: State<'_, AppState>,
     item_id: String,
@@ -520,6 +541,7 @@ pub fn run() {
             delete_folder,
             add_item_to_folder,
             remove_item_from_folder,
+            rename_library_item,
             favorite_item,
             trash_item,
             restore_item,

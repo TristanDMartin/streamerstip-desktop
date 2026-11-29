@@ -151,6 +151,13 @@ export function removeItemFromFolder(
   return invoke<LibraryCatalog>("remove_item_from_folder", { folderId, itemId });
 }
 
+export function renameLibraryItem(
+  itemId: string,
+  title: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("rename_library_item", { itemId, title });
+}
+
 export function favoriteItem(
   itemId: string,
   favorite: boolean,

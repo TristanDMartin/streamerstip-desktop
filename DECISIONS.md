@@ -24,6 +24,18 @@ Interfaces exist (`src-tauri/src/ai.rs`). They do not call a network. Whisper is
 
 `desktopVodIntelligence` / `desktop_vod_intelligence` defaults false. Scanner CLI is not in this repo. Do not spawn it in CI.
 
+## React repo path
+
+`TIPPY_STREAMERSTIP_REACT_ROOT` (env) or `streamerstipReactRoot` in `flags.json` resolves `…/services/tippy-vod-scanner/src/cli.ts`. Canonical scanner branch: `cursor/tippy-vod-scanner-fcb2` on streamerstipReact (`b0e60ac5`). Remote `codex/tippy-vod-integration` on desktop does not exist (404).
+
+## Single renderer rule
+
+Phase 06/06A export must use tippy-media (sidecar/shared package). Do not extend Rust FFmpeg as a second Director. In-shell Shorts/Scout stay Rust today (PARTIAL vertical).
+
+## Compatibility matrix
+
+See `docs/INTEGRATION_COMPATIBILITY.md` and the table in `ARCHITECTURE.md`.
+
 ## Storage
 
 JSON project store + `library.json`. No SQLite in this phase. Atomic writes follow `src-tauri/src/atomic.rs`.
