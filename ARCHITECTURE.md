@@ -52,4 +52,4 @@ Media engine: system FFmpeg, `mpeg4` + native `aac`, not `libx264`, not a vendor
 
 ## UI shell
 
-Comfort-glass in `src/styles.css`. Nav today: Home, Projects, Capture, Create, Review, Planner, Analytics, Library, Brand Kit. Library is a real view. Review / Planner / Analytics / Brand Kit are empty destinations. Phase 02 may add Overview / AI Highlights; do not rip out Home / Projects / Capture until that phase.
+Comfort-glass in `src/styles.css`. Nav today: Home, Projects, Capture, Create, Review, Planner, Analytics, Library, Brand Kit. Library is a real view. Review / Planner / Analytics / Brand Kit are empty destinations. Founder Phase 02 is Professional application interface — not started; do not rip out Home / Projects / Capture until that phase.

@@ -3,8 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   activeItems,
   canMoveFolder,
+  dropActionForPayload,
+  folderDropTargetId,
+  libraryDragData,
+  LIBRARY_ROOT_DROP_ID,
   matchesLibraryQuery,
   normalizeSourcePath,
+  parseLibraryDragData,
+  resolveFolderDropTarget,
   sortLibraryItems,
   uniqueBySourcePath,
   visibleLibraryItems,
@@ -96,5 +102,31 @@ describe("library helpers", () => {
     ];
     expect(canMoveFolder(folders, "root", "child")).toBe(false);
     expect(canMoveFolder(folders, "child", null)).toBe(true);
+  });
+
+  it("encodes drag payloads and drop-target ids", () => {
+    expect(parseLibraryDragData(libraryDragData("item", "lib_1"))).toEqual({
+      kind: "item",
+      id: "lib_1",
+    });
+    expect(parseLibraryDragData(libraryDragData("folder", "fold_1"))).toEqual({
+      kind: "folder",
+      id: "fold_1",
+    });
+    expect(parseLibraryDragData("nope")).toBeNull();
+    expect(folderDropTargetId("fold_1")).toBe("drop-folder-fold_1");
+    expect(folderDropTargetId(null)).toBe(LIBRARY_ROOT_DROP_ID);
+    expect(resolveFolderDropTarget("drop-folder-fold_1")).toBe("fold_1");
+    expect(resolveFolderDropTarget(LIBRARY_ROOT_DROP_ID)).toBeNull();
+    expect(
+      dropActionForPayload({ kind: "item", id: "lib_1" }, "fold_1"),
+    ).toEqual({ action: "add-item", folderId: "fold_1" });
+    expect(
+      dropActionForPayload({ kind: "folder", id: "fold_1" }, null),
+    ).toEqual({ action: "move-folder", folderId: null });
+    expect(
+      dropActionForPayload({ kind: "folder", id: "fold_1" }, "fold_1").action,
+    ).toBe("reject");
+    expect(dropActionForPayload({ kind: "item", id: "lib_1" }, null).action).toBe("reject");
   });
 });

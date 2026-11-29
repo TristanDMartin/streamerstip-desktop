@@ -1757,6 +1757,19 @@ textarea:focus,
   align-items: center;
 }
 
+.library-drop-target,
+.folder-list button.library-drop-target,
+.folder-row.library-drop-target {
+  background: rgba(0, 242, 254, 0.12);
+  outline: 1px solid rgba(0, 242, 254, 0.45);
+  color: var(--white);
+}
+
+.library-card[draggable="true"],
+.folder-row[draggable="true"] {
+  cursor: grab;
+}
+
 .folder-row .text-button {
   height: 28px;
   padding: 0 8px;

@@ -135,3 +135,67 @@ export function canMoveFolder(
 export function isOriginalLibraryItem(item: LibraryItem): boolean {
   return item.kind === "original";
 }
+
+export const LIBRARY_DRAG_MIME = "application/x-tippy-library";
+export const LIBRARY_ROOT_DROP_ID = "drop-folder-root";
+
+export type LibraryDragKind = "item" | "folder";
+
+export interface LibraryDragPayload {
+  kind: LibraryDragKind;
+  id: string;
+}
+
+export function libraryDragData(kind: LibraryDragKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
+export function parseLibraryDragData(raw: string | null | undefined): LibraryDragPayload | null {
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("item:")) {
+    const id = trimmed.slice("item:".length);
+    return id ? { kind: "item", id } : null;
+  }
+  if (trimmed.startsWith("folder:")) {
+    const id = trimmed.slice("folder:".length);
+    return id ? { kind: "folder", id } : null;
+  }
+  return null;
+}
+
+export function folderDropTargetId(folderId: string | null): string {
+  return folderId ? `drop-folder-${folderId}` : LIBRARY_ROOT_DROP_ID;
+}
+
+export function resolveFolderDropTarget(targetId: string | null | undefined): string | null | undefined {
+  if (!targetId) {
+    return undefined;
+  }
+  if (targetId === LIBRARY_ROOT_DROP_ID) {
+    return null;
+  }
+  if (targetId.startsWith("drop-folder-")) {
+    const id = targetId.slice("drop-folder-".length);
+    return id || undefined;
+  }
+  return undefined;
+}
+
+export function dropActionForPayload(
+  payload: LibraryDragPayload,
+  targetFolderId: string | null,
+): { action: "add-item" | "move-folder"; folderId: string | null } | { action: "reject"; reason: string } {
+  if (payload.kind === "item") {
+    if (!targetFolderId) {
+      return { action: "reject", reason: "Drop a clip onto a folder. Files are not copied." };
+    }
+    return { action: "add-item", folderId: targetFolderId };
+  }
+  if (targetFolderId === payload.id) {
+    return { action: "reject", reason: "A folder cannot be moved into itself or one of its children." };
+  }
+  return { action: "move-folder", folderId: targetFolderId };
+}

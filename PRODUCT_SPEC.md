@@ -32,7 +32,7 @@ OBS on this PC only (`127.0.0.1`). Replay buffer save. No Twitch clip download. 
 
 ### Edit and Shorts
 
-A real editor is still Phase 04. The thin timeline is not that phase. Shorts today: trim, silence removal, center crop, captions. Face-aware reframing is refused while Local First and `desktopAutoReframe` is false.
+A real editor is still founder Phase 04 (Professional timeline editor). The thin timeline is not that phase. Phase 05 (Professional editing tools) is captions / layout / audio inspector — incomplete. Phase 06 is Intelligent Director and export: Shorts export exists; there is no Director renderer in this repo. Face-aware reframing is refused while Local First and `desktopAutoReframe` is false.
 
 ### AI
 
@@ -42,9 +42,13 @@ Scout and transcript run locally. Whisper.cpp is optional; import continues with
 
 One local owner id in `account.json`. Label: waiting for the shared StreamersTip identity contract. No desktop OAuth. Mux/Firebase plans exist as refused stubs.
 
+## Founder phases
+
+Exact numbers are in `ROADMAP.md`. Do not remap them (Director is 06, OBS is 10, processing/OCR is 08). Phase 00 is documentation. Phase 01 is professional media management (this library). 06A sits immediately after 06.
+
 ## Phase 06A — Professional vertical composition and intelligent auto-reframing
 
-After Phase 06 (Shorts pipeline). Not started.
+Immediately after founder Phase 06 (Intelligent Director and export). Not started.
 
 Required, when that phase is in scope:
 

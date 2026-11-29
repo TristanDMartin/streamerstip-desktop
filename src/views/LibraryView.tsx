@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { DragEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   addItemToFolder,
@@ -19,8 +19,13 @@ import { formatDuration, formatWhen } from "../lib/format";
 import {
   canMoveFolder,
   childFolders,
+  dropActionForPayload,
+  folderDropTargetId,
   isOriginalLibraryItem,
+  libraryDragData,
+  LIBRARY_DRAG_MIME,
   matchesLibraryQuery,
+  parseLibraryDragData,
   sortLibraryItems,
   visibleLibraryItems,
   type LibraryFilter,
@@ -35,6 +40,16 @@ interface LibraryViewProps {
   projectMedia?: MediaAsset[];
 }
 
+function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragData> {
+  const transfer = event.dataTransfer;
+  if (!transfer) {
+    return null;
+  }
+  return parseLibraryDragData(
+    transfer.getData(LIBRARY_DRAG_MIME) || transfer.getData("text/plain"),
+  );
+}
+
 export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -43,6 +58,7 @@ export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) 
   const [sort, setSort] = useState<LibrarySort>("date");
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [notice, setNotice] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const next = await listLibrary();
@@ -160,6 +176,41 @@ export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) 
     });
   }
 
+  function handleDropOnFolder(event: DragEvent, targetFolderId: string | null) {
+    event.preventDefault();
+    setDropTarget(null);
+    const payload = readDragPayload(event);
+    if (!payload) {
+      return;
+    }
+    const plan = dropActionForPayload(payload, targetFolderId);
+    if (plan.action === "reject") {
+      setError(plan.reason);
+      return;
+    }
+    if (plan.action === "add-item") {
+      const folderId = plan.folderId;
+      if (!folderId) {
+        setError("Drop a clip onto a folder. Files are not copied.");
+        return;
+      }
+      void run(() => addItemToFolder(folderId, payload.id));
+      setNotice("Added to folder. The source file was not copied.");
+      return;
+    }
+    if (!canMoveFolder(folders, payload.id, plan.folderId)) {
+      setError("A folder cannot be moved into itself or one of its children.");
+      return;
+    }
+    void run(async () => {
+      try {
+        await moveFolder(payload.id, plan.folderId);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
+  }
+
   return (
     <section className="workspace library-view" data-testid="library-view">
       <header className="page-head">
@@ -217,10 +268,13 @@ export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) 
           <FolderList
             folders={folders}
             filter={filter}
+            dropTarget={dropTarget}
             onSelect={setFilter}
             onRename={(folder) => void handleRenameFolder(folder)}
             onMove={(folder, parentId) => void handleMoveFolder(folder, parentId)}
             onDelete={(folder) => void handleDeleteFolder(folder)}
+            onDropTarget={setDropTarget}
+            onDropFolder={handleDropOnFolder}
           />
         </aside>
         <div className="library-main">
@@ -284,25 +338,50 @@ export function LibraryView({ projectId, projectMedia = [] }: LibraryViewProps) 
 function FolderList({
   folders,
   filter,
+  dropTarget,
   onSelect,
   onRename,
   onMove,
   onDelete,
+  onDropTarget,
+  onDropFolder,
 }: {
   folders: LibraryFolder[];
   filter: LibraryFilter;
+  dropTarget: string | null;
   onSelect: (filter: LibraryFilter) => void;
   onRename: (folder: LibraryFolder) => void;
   onMove: (folder: LibraryFolder, parentId: string | null) => void;
   onDelete: (folder: LibraryFolder) => void;
+  onDropTarget: (id: string | null) => void;
+  onDropFolder: (event: DragEvent, folderId: string | null) => void;
 }) {
+  const rootId = folderDropTargetId(null);
   return (
     <ul className="folder-list">
       <li>
         <button
           type="button"
-          className={filter === "all" ? "active" : ""}
+          className={[
+            filter === "all" ? "active" : "",
+            dropTarget === rootId ? "library-drop-target" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          data-testid={rootId}
+          data-drop-target={rootId}
           onClick={() => onSelect("all")}
+          onDragOver={(event) => {
+            event.preventDefault();
+            onDropTarget(rootId);
+          }}
+          onDragLeave={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node)) {
+              return;
+            }
+            onDropTarget(null);
+          }}
+          onDrop={(event) => onDropFolder(event, null)}
         >
           All media
         </button>
@@ -333,10 +412,13 @@ function FolderList({
           folders={folders}
           depth={0}
           filter={filter}
+          dropTarget={dropTarget}
           onSelect={onSelect}
           onRename={onRename}
           onMove={onMove}
           onDelete={onDelete}
+          onDropTarget={onDropTarget}
+          onDropFolder={onDropFolder}
         />
       ))}
     </ul>
@@ -348,27 +430,58 @@ function FolderNode({
   folders,
   depth,
   filter,
+  dropTarget,
   onSelect,
   onRename,
   onMove,
   onDelete,
+  onDropTarget,
+  onDropFolder,
 }: {
   folder: LibraryFolder;
   folders: LibraryFolder[];
   depth: number;
   filter: LibraryFilter;
+  dropTarget: string | null;
   onSelect: (filter: LibraryFilter) => void;
   onRename: (folder: LibraryFolder) => void;
   onMove: (folder: LibraryFolder, parentId: string | null) => void;
   onDelete: (folder: LibraryFolder) => void;
+  onDropTarget: (id: string | null) => void;
+  onDropFolder: (event: DragEvent, folderId: string | null) => void;
 }) {
   const children = childFolders(folders, folder.id);
   const moveTargets = folders.filter((candidate) =>
     canMoveFolder(folders, folder.id, candidate.id),
   );
+  const targetId = folderDropTargetId(folder.id);
+  const activeDrop = dropTarget === targetId;
   return (
     <li style={{ paddingLeft: depth === 0 ? 0 : 12 }}>
-      <div className="folder-row">
+      <div
+        className={["folder-row", activeDrop ? "library-drop-target" : ""].filter(Boolean).join(" ")}
+        data-testid={targetId}
+        data-drop-target={targetId}
+        draggable
+        onDragStart={(event) => {
+          event.dataTransfer.setData(LIBRARY_DRAG_MIME, libraryDragData("folder", folder.id));
+          event.dataTransfer.setData("text/plain", libraryDragData("folder", folder.id));
+          event.dataTransfer.effectAllowed = "move";
+        }}
+        onDragOver={(event) => {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          onDropTarget(targetId);
+        }}
+        onDragLeave={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget as Node)) {
+            return;
+          }
+          onDropTarget(null);
+        }}
+        onDrop={(event) => onDropFolder(event, folder.id)}
+        onDragEnd={() => onDropTarget(null)}
+      >
         <button
           type="button"
           className={filter === folder.id ? "active" : ""}
@@ -409,10 +522,13 @@ function FolderNode({
               folders={folders}
               depth={depth + 1}
               filter={filter}
+              dropTarget={dropTarget}
               onSelect={onSelect}
               onRename={onRename}
               onMove={onMove}
               onDelete={onDelete}
+              onDropTarget={onDropTarget}
+              onDropFolder={onDropFolder}
             />
           ))}
         </ul>
@@ -442,7 +558,20 @@ function LibraryCard({
   const sizeLabel =
     item.width && item.height ? `${item.width}×${item.height}` : item.kind;
   return (
-    <li className="panel library-card" data-testid={`library-item-${item.id}`}>
+    <li
+      className="panel library-card"
+      data-testid={`library-item-${item.id}`}
+      draggable={!trashed}
+      onDragStart={(event) => {
+        if (trashed) {
+          event.preventDefault();
+          return;
+        }
+        event.dataTransfer.setData(LIBRARY_DRAG_MIME, libraryDragData("item", item.id));
+        event.dataTransfer.setData("text/plain", libraryDragData("item", item.id));
+        event.dataTransfer.effectAllowed = "move";
+      }}
+    >
       <div className="library-card-head">
         <strong>{item.title}</strong>
         {item.missing ? (

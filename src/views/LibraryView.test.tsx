@@ -18,11 +18,14 @@ vi.mock("../api", () => ({
   indexProjectMedia: vi.fn(),
 }));
 
+import { listLibrary } from "../api";
 import { LibraryView } from "./LibraryView";
+import { folderDropTargetId } from "../lib/library";
 
 describe("LibraryView", () => {
   afterEach(() => {
     cleanup();
+    vi.mocked(listLibrary).mockResolvedValue({ folders: [], items: [], memberships: [] });
   });
 
   it("renders the library destination instead of a placeholder", async () => {
@@ -32,5 +35,36 @@ describe("LibraryView", () => {
     expect(await screen.findByTestId("library-empty")).toBeTruthy();
     expect(screen.getByTestId("library-search")).toBeTruthy();
     expect(screen.getByTestId("library-trash")).toBeTruthy();
+    expect(screen.getByTestId(folderDropTargetId(null))).toBeTruthy();
+  });
+
+  it("exposes folder drop-target ids for drag-and-drop", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [
+        { id: "fold_1", parentId: null, name: "Clips", createdAt: "2026-11-29T00:00:00.000Z" },
+      ],
+      items: [
+        {
+          id: "lib_1",
+          kind: "original",
+          title: "vod.mp4",
+          sourcePath: "/tmp/vod.mp4",
+          projectId: null,
+          mediaId: null,
+          width: null,
+          height: null,
+          durationMs: null,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-11-29T00:00:00.000Z",
+          missing: false,
+        },
+      ],
+      memberships: [],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByTestId(folderDropTargetId("fold_1"))).toBeTruthy();
+    expect(screen.getByTestId(folderDropTargetId(null))).toBeTruthy();
+    expect(screen.getByTestId("library-item-lib_1")).toBeTruthy();
   });
 });

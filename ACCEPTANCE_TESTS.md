@@ -28,7 +28,7 @@ Existing OBS/media scripts: `docs/TEST_REPORT.md`.
 
 ## Phase 06A visual matrix (not started)
 
-Run when auto-reframe exists. Record pass/fail per row. Do not mark 06A accepted without this.
+Founder Phase 06A sits immediately after Phase 06 (Intelligent Director and export). It is not a remapped Shorts phase. Run when auto-reframe exists. Record pass/fail per row. Do not mark 06A accepted without this.
 
 | Fixture | Expect |
 | --- | --- |
