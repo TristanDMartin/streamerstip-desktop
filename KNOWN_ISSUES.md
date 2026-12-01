@@ -35,4 +35,4 @@ Unsigned Mac / Windows / Linux packages exist as a workflow (PR 7). Apple/Window
 - Account label remains “Waiting for the shared StreamersTip identity contract.”
 - `desktopAutoReframe` is false; face tracking is refused under Local First.
 
-The Windows integration workstation now has Rust and Cargo 1.100.1. The Visual Studio Build Tools installer returned 1602. Cargo still fails because link.exe is missing. Complete the C++ workload and Windows SDK from scripts/windows/setup-dev.ps1 in an elevated PowerShell session before native acceptance.
+The Windows integration workstation has Rust/Cargo 1.100.1, MSVC 14.44.35207 and Windows SDK 10.0.26100.0. Native Tauri debug build and launch passed. Explorer drag-and-drop and theme switching passed on synthetic media. Real gameplay acceptance remains open.

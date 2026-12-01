@@ -15,10 +15,6 @@ const COPY: Record<string, { title: string; lede: string }> = {
     title: "Brand Kit",
     lede: "Brand colors, fonts, and assets will sit here once connected.",
   },
-  "ai-highlights": {
-    title: "AI Highlights",
-    lede: "Moment Scout shortlists live in projects today. A dedicated highlights workspace is not wired yet.",
-  },
   "video-editor": {
     title: "Video Editor",
     lede: "The thin project timeline exists. A full founder editor shell is not wired yet.",

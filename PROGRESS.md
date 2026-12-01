@@ -59,3 +59,23 @@ Windows Tauri acceptance, scanner encounter ingestion into the product library, 
 The upstream integration branch was checked again at 0b8c7ff. The local branch preserves 37e10b6 and the scanner checkout remains at abe7b2ef. A completed scanner job now populates the Tauri catalog with canonical highlight records and source-backed editorial previews. Explicit horizontal and vertical actions call the existing Director worker, and the app probes and indexes completed exports.
 
 Rust and Cargo 1.100.1 are installed. The Visual Studio Build Tools installer exited 1602 and cargo test fails before compiling the app because link.exe is missing. The reusable Windows preflight is in scripts/windows/setup-dev.ps1. Native acceptance and Phase 04 remain open.
+
+## Windows desktop validation
+
+Visual Studio C++ Build Tools installed successfully. Preflight verified MSVC 14.44.35207, SDK 10.0.26100.0, WebView2, Rust/Cargo 1.100.1, FFmpeg and ffprobe. The primary Tauri debug executable built and launched from d9b760f with the local runtime fixes.
+
+An isolated library with synthetic videos verified folder creation, nesting, rename and membership changes through native IPC. Trash and restore passed, and permanent deletion rejected an original whose SHA-256 remained unchanged. Folder and catalog changes persisted across restarts. The WebView played both orientations, decoded their generated thumbnails and showed the correct orientation filters. Windows Browse selected and imported a synthetic clip from the project screen. The cached scanner fixture displayed its review explanation on a library card. The existing Director rendered and indexed both orientations. The designated AI Highlights navigation still opens a placeholder.
+
+The live run exposed two defects. Audio-dependent stages failed on media with no audio stream. A fresh silent import completed all eight stages after the fix. The scanner encounter could not play from the separate media drive. Per-file scope for indexed media fixed playback of the same fixture after rebuild.
+
+Phases 01-03 remain open for operator acceptance with gameplay, Explorer drag-and-drop, themes and the outstanding creator-facing workflows. Phase 04 remains gated. Release remains NO-GO. No external API spending.
+
+## Product consolidation
+
+AI Highlights opens a scanner-backed workspace in the existing Tauri shell using the shared catalog, card design and Director commands. It offers classification filters and searches titles and scanner explanations. The product name is Tippy Studio in the header and app title. The legacy interface remains available pending parity. The checklist in TASKS.md tracks evidence, editing, processing, feedback and installation.
+
+Windows debug build and launch passed. The cached synthetic encounter rendered in the new workspace with its review explanation, classification filtering and source playback. Typecheck passed, along with 74 frontend and 79 Rust tests. Release remains NO-GO.
+
+## Windows acceptance follow-up
+
+The Tauri debug build imported a synthetic MP4 dropped directly from Explorer and reopened its project after restart. Light mode persisted after restart and switching back to dark applied immediately. Real gameplay acceptance is tracked separately.

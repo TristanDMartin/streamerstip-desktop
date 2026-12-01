@@ -17,6 +17,10 @@ describe("founder nav map", () => {
     expect(trash?.target).toEqual({ kind: "library", filter: "trash" });
   });
 
+  it("opens AI Highlights as a dedicated destination", () => {
+    expect(founderNavById("ai-highlights")?.target).toEqual({ kind: "highlights" });
+  });
+
   it("lists every founder row once", () => {
     const ids = FOUNDER_NAV.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);

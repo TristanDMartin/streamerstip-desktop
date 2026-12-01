@@ -356,8 +356,18 @@ async fn director_export_encounter(
 }
 
 #[tauri::command]
-fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
-    service::list_library(state.inner()).map_err(|err| err.to_string())
+fn list_library(app: AppHandle, state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
+    let snapshot = service::list_library(state.inner()).map_err(|err| err.to_string())?;
+    let scope = app.asset_protocol_scope();
+    for item in snapshot.items.iter().filter(|item| !item.missing && item.trashed_at.is_none()) {
+        for path in std::iter::once(item.source_path.as_str()).chain(item.thumbnail_path.as_deref()) {
+            let path = std::path::Path::new(path);
+            if path.is_absolute() && path.is_file() {
+                scope.allow_file(path).map_err(|err| err.to_string())?;
+            }
+        }
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]

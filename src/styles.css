@@ -1848,3 +1848,32 @@ textarea:focus,
     grid-template-columns: 1fr;
   }
 }
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --obsidian: #f4eff2;
+  --white: #241c29;
+  --muted: #5e5365;
+  --cyan: #006579;
+  --red: #a72c47;
+  --green: #176749;
+  --glass-fill: rgba(255, 255, 255, 0.62);
+  --glass-fill-strong: rgba(255, 255, 255, 0.86);
+  --glass-fill-soft: rgba(68, 35, 85, 0.07);
+  --glass-border: rgba(68, 35, 85, 0.22);
+  --glass-border-soft: rgba(68, 35, 85, 0.14);
+  --glass-highlight: rgba(68, 35, 85, 0.1);
+  --shadow-soft: 0 22px 60px rgba(53, 32, 61, 0.12);
+  --shadow-panel: 0 16px 40px rgba(53, 32, 61, 0.1);
+}
+
+[data-theme="light"] .app-atmosphere {
+  background:
+    radial-gradient(ellipse at 10% 100%, #ffdcca, transparent 55%),
+    radial-gradient(ellipse at 85% 15%, #e8d9f8, transparent 55%),
+    var(--obsidian);
+}
+
+[data-theme="light"] .app-atmosphere::after {
+  opacity: 0.25;
+}

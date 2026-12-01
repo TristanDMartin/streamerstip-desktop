@@ -44,6 +44,7 @@ interface LibraryViewProps {
   projectId?: string | null;
   projectMedia?: MediaAsset[];
   initialFilter?: LibraryFilter;
+  highlights?: boolean;
 }
 
 function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragData> {
@@ -56,13 +57,14 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [], initialFilter = "all" }: LibraryViewProps) {
+export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<LibrarySort>("date");
   const [filter, setFilter] = useState<LibraryFilter>(initialFilter);
+  const [classificationFilter, setClassificationFilter] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -113,9 +115,16 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
   const selectedFolder = folders.find((folder) => folder.id === filter) ?? null;
   const items = useMemo(() => {
     const visible = visibleLibraryItems(catalog.items, catalog.memberships, filter);
-    const matched = visible.filter((item) => matchesLibraryQuery(item, query));
+    const matched = visible.filter((item) => {
+      if (!highlights) return matchesLibraryQuery(item, query);
+      if (!item.encounter) return false;
+      const classification = highlightClassification(item.encounter);
+      if (classificationFilter && classification !== classificationFilter) return false;
+      const details = [classification, item.encounter.reason, item.encounter.editorial?.explanation, item.encounter.editorial?.factual];
+      return matchesLibraryQuery(item, query) || details.some((value) => value?.toLowerCase().includes(query.trim().toLowerCase()));
+    });
     return sortLibraryItems(matched, sort);
-  }, [catalog.items, catalog.memberships, filter, query, sort]);
+  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
 
   function toggleSelect(
     event: MouseEvent,
@@ -317,13 +326,15 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
   }
 
   return (
-    <section className="workspace library-view" data-testid="library-view">
+    <section className="workspace library-view" data-testid={highlights ? "ai-highlights-view" : "library-view"}>
       <header className="page-head">
-        <p className="eyebrow">Library</p>
-        <h1>Media library</h1>
-        <p className="lede">
-          Folders are labels. Original recordings stay where they are. Trash is recoverable.
-        </p>
+        {!highlights && <p className="eyebrow">Library</p>}
+        <h1>{highlights ? "AI Highlights" : "Media library"}</h1>
+        {!highlights && (
+          <p className="lede">
+            Folders are labels. Original recordings stay where they are. Trash is recoverable.
+          </p>
+        )}
       </header>
       {error ? (
         <p className="banner" data-testid="library-error">
@@ -336,8 +347,8 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
           className="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search titles and paths"
-          aria-label="Search library"
+          placeholder={highlights ? "Search highlights" : "Search titles and paths"}
+          aria-label={highlights ? "Search highlights" : "Search library"}
           data-testid="library-search"
         />
         <label>
@@ -351,6 +362,17 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
             <option value="name">Name</option>
           </select>
         </label>
+        {highlights ? (
+          <label>
+            Classification
+            <select value={classificationFilter} onChange={(event) => setClassificationFilter(event.target.value)}>
+              <option value="">All classifications</option>
+              {["Top Highlight", "Potential Highlight", "Needs Review", "Rejected"].map((label) => (
+                <option key={label}>{label}</option>
+              ))}
+            </select>
+          </label>
+        ) : <>
         <label>
           View
           <select
@@ -407,14 +429,15 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
         >
           Add open project media
         </button>
+        </>}
       </div>
       {status === "loading" ? (
         <p className="notice" data-testid="library-loading">
-          Loading library…
+          {highlights ? "Loading highlights…" : "Loading library…"}
         </p>
       ) : null}
-      <div className="library-body">
-        <aside className="panel library-tree" aria-label="Folders">
+      <div className={highlights ? "library-highlights-body" : "library-body"}>
+        {!highlights && <aside className="panel library-tree" aria-label="Folders">
           <FolderList
             folders={folders}
             filter={filter}
@@ -426,15 +449,15 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
             onDropTarget={setDropTarget}
             onDropFolder={handleDropOnFolder}
           />
-        </aside>
+        </aside>}
         <div className="library-main">
           {status === "ready" && items.length === 0 ? (
             <div className="panel empty-destination" data-testid="library-empty">
-              <p className="eyebrow">Empty</p>
-              <h2>{filter === "trash" ? "Trash is empty" : "No media in this folder"}</h2>
+              <h2>{highlights ? "No highlights to show" : filter === "trash" ? "Trash is empty" : "No media in this folder"}</h2>
               <p className="lede">
-                Import a video into a project, then index it here. Adding to a folder does not copy
-                the file.
+                {highlights
+                  ? query || classificationFilter ? "Try a different search or classification." : "Process a recording in Capture to see its highlights here."
+                  : "Import a video into a project, then index it here. Adding to a folder does not copy the file."}
               </p>
             </div>
           ) : (
@@ -699,6 +722,12 @@ function FolderNode({
   );
 }
 
+function highlightClassification(encounter: NonNullable<LibraryItem["encounter"]>): string {
+  if (encounter.outcome === "recommended") return "Top Highlight";
+  if (encounter.outcome === "false-positive") return "Rejected";
+  return encounter.editorial?.tier === "potential-highlight" ? "Potential Highlight" : "Needs Review";
+}
+
 function LibraryCard({
   onExport,
   item,
@@ -744,9 +773,6 @@ function LibraryCard({
   const encounter = item.encounter;
   const versions = encounter?.editorial?.versions ?? [];
   const range = versions.find((version) => version.id === versionId) ?? encounter;
-  const classification = encounter?.outcome === "recommended" ? "Top Highlight"
-    : encounter?.outcome === "false-positive" ? "Rejected"
-    : encounter?.editorial?.tier === "potential-highlight" ? "Potential Highlight" : "Needs Review";
   return (
     <li
       className={[
@@ -801,7 +827,7 @@ function LibraryCard({
       </div>
       {encounter && (
         <div onClick={(event) => event.stopPropagation()}>
-          <p><strong>{classification}</strong> · {encounter.startSec.toFixed(2)}–{encounter.endSec.toFixed(2)} s</p>
+          <p><strong>{highlightClassification(encounter)}</strong> · {encounter.startSec.toFixed(2)}–{encounter.endSec.toFixed(2)} s</p>
           <p>{encounter.editorial?.explanation ?? encounter.reason}</p>
           {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
           {canPreview && !trashed && encounter.outcome !== "false-positive" && (
@@ -817,7 +843,7 @@ function LibraryCard({
             </div>
           )}
           {versions.map((version) => (
-            <button key={version.id} type="button" className="secondary" onClick={() => {
+            <button key={version.id} type="button" className="secondary" aria-pressed={version.id === versionId} onClick={() => {
               setVersionId(version.id);
               if (video.current && Number.isFinite(video.current.duration)) {
                 video.current.pause();

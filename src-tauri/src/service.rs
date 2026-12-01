@@ -676,6 +676,10 @@ fn execute(
             Ok(Execution::Proxy(output))
         }
         "extract_audio" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Audio { path: None, peaks: Vec::new() });
+            }
             let output = folder.join("audio.wav");
             state
                 .engine
@@ -684,7 +688,7 @@ fn execute(
             let peaks = waveform_peaks(&output, 96).map_err(|err| err.to_string())?;
             report(1.0);
             Ok(Execution::Audio {
-                path: output,
+                path: Some(output),
                 peaks,
             })
         }
@@ -719,6 +723,10 @@ fn execute(
             Ok(Execution::Scenes(stored))
         }
         "detect_silence" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Silences(Vec::new()));
+            }
             let audio = stored_path(state, project_id, &claimed.media_id, true)?;
             let silences = state
                 .engine
@@ -728,6 +736,10 @@ fn execute(
             Ok(Execution::Silences(silences))
         }
         "transcribe_media" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Transcript(Vec::new()));
+            }
             let speech_wav = folder.join("speech.wav");
             state
                 .engine
@@ -864,7 +876,7 @@ fn execute(
 enum Execution {
     Probe(ProbeInfo),
     Proxy(PathBuf),
-    Audio { path: PathBuf, peaks: Vec<f32> },
+    Audio { path: Option<PathBuf>, peaks: Vec<f32> },
     Thumbnail(PathBuf),
     Scenes(Vec<crate::media::SceneSpan>),
     Silences(Vec<crate::media::SilenceSpan>),
@@ -1122,7 +1134,7 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 .iter_mut()
                 .find(|item| item.media_id == media_id)
             {
-                media.audio_path = Some(path.display().to_string());
+                media.audio_path = path.map(|path| path.display().to_string());
                 media.waveform = peaks;
             }
         }

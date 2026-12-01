@@ -91,8 +91,9 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Partial Phase 08 reliability accepted from the isolated scanner branch at `abe7b2ef`. A synthetic desktop fixture exercised interruption at frame extraction, resume, process-level duplicate rejection, completed reuse, library population, and theme persistence.
 - [x] Primary Tauri VOD panel can request the existing local scanner job at the configured checkout, with a selected audio track. The bridge keeps stage progress and cancellation available while processing.
 - [x] Completed scanner manifests update canonical encounter records, source previews, editorial versions and available posters in the primary catalog. Explicit Director exports use the existing worker and probe dimensions before indexing.
-- [ ] Windows Tauri execution of the scanner-to-library and Director integration. Rust is installed; the MSVC linker and SDK installation is pending.
-- [ ] Native Browse submission, Explorer drag-and-drop, and cancellation/recovery at each expensive stage.
+- [x] Windows Tauri debug build and execution. The completed synthetic scanner cache produced a library encounter with its review explanation, and the existing Director rendered and indexed both orientations.
+- [x] Native Windows Browse imported a synthetic video from the project screen.
+- [ ] Cancellation/recovery at each expensive stage.
 - [ ] Phase 08 accepted.
 
 ## Phase 09 — Gameplay and editorial intelligence quality
@@ -122,3 +123,17 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [ ] Competitive validation
 - [ ] Beta
 - [ ] Release GO — currently **NO-GO**
+
+## Tippy VOD feature parity
+
+- [x] Canonical scanner result classifications, explanations, source previews and Director export actions share the Tauri media catalog.
+- [x] Dedicated AI Highlights workspace uses the existing desktop cards and accepts existing Quick Cut, Social Cut and Full Moment versions when the scanner supplies them.
+- [ ] Evidence timeline and timestamped signals from the scanner.
+- [ ] Expand Start, Expand End, and manual boundary edits persist and follow the clip into Director and the editor.
+- [ ] Creator feedback actions from the legacy review surface use the canonical feedback store.
+- [ ] Unified Processing Jobs view exposes scanner stage progress, cancel, interruption recovery and Resume Last Recording. Capture already has scanner progress and cancellation.
+- [ ] Edit captions against a scanner highlight in the existing editor and export the result. Current Director controls include a caption toggle.
+- [x] Native Explorer drop, both themes, and light theme persistence verified in Windows with synthetic media.
+- [ ] Operator acceptance with real gameplay.
+- [ ] Professionally composed webcam, gameplay and captions in vertical exports. See Phase 06A.
+- [ ] One standalone installation and migration validation before legacy deprecation. See Phase 12.

@@ -1,3 +1,4 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -20,6 +21,7 @@ import {
   submitTippy,
   undoShortChange,
 } from "./api";
+import { isVideoFile } from "./lib/library";
 import { JobBar } from "./components/JobBar";
 import {
   IconAnalytics,
@@ -50,6 +52,7 @@ type Route =
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "capture" }
+  | { name: "highlights" }
   | { name: "library"; filter: LibraryFilter }
   | { name: "placeholder"; id: PlaceholderDestinationId };
 
@@ -80,6 +83,8 @@ const NAV_ICONS = {
 } as const;
 
 export function App() {
+  const [theme, setTheme] = useState(() => localStorage.getItem("tippy-theme") === "light" ? "light" : "dark");
+  const importingDrop = useRef(false);
   const [route, setRoute] = useState<Route>({ name: "home" });
   const [meta, setMeta] = useState<AppMeta | null>(null);
   const [projects, setProjects] = useState<ProjectCard[]>([]);
@@ -196,6 +201,48 @@ export function App() {
     }
   }
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("tippy-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    let mounted = true;
+    const subscription = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (!mounted || payload.type !== "drop" || importingDrop.current) return;
+      const paths = [...new Set(payload.paths.filter(isVideoFile))];
+      if (!paths.length) {
+        setError("Drop a supported video file to import.");
+        return;
+      }
+      importingDrop.current = true;
+      setError(null);
+      void (async () => {
+        const previous = routeRef.current;
+        const name = paths[0].split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
+        const projectId = previous.name === "project" ? previous.projectId : (await createProject(name)).projectId;
+        for (const path of paths) await importVideo(projectId, path);
+        if (previous.name === "project") {
+          await refreshOpenProject(projectId);
+        } else if (routeRef.current === previous) {
+          const opened = await openProject(projectId);
+          if (routeRef.current === previous) {
+            setProject(opened);
+            setRoute({ name: "project", projectId });
+          }
+        }
+      })().catch((err: unknown) => setError(String(err))).finally(() => {
+        importingDrop.current = false;
+        void refreshWorkspace().catch((err: unknown) => setError(String(err)));
+      });
+    });
+    void subscription.catch((err: unknown) => { if (mounted) setError(String(err)); });
+    return () => {
+      mounted = false;
+      void subscription.then((unlisten) => unlisten(), () => undefined);
+    };
+  }, [refreshOpenProject, refreshWorkspace]);
+
   async function handleImport() {
     if (!project) {
       return;
@@ -296,9 +343,13 @@ export function App() {
         <header className="topbar">
           <div className="brand-lockup">
             <span className="wordmark">StreamersTip</span>
-            <span className="product-name">Tippy Desktop</span>
+            <span className="product-name">Tippy Studio</span>
           </div>
           <input className="search" placeholder="Search" disabled aria-label="Search" />
+          <button type="button" className="ghost" aria-label="Light theme" aria-pressed={theme === "light"}
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
           <div className="avatar" title={accountLabel} aria-label={accountLabel}>
             <IconUser />
           </div>
@@ -313,6 +364,7 @@ export function App() {
               (item.id === "projects" &&
                 (route.name === "projects" || route.name === "project")) ||
               (item.id === "capture" && route.name === "capture") ||
+              (target.kind === "highlights" && route.name === "highlights") ||
               (target.kind === "library" &&
                 route.name === "library" &&
                 route.filter === libraryFilterFromNav(target.filter)) ||
@@ -346,6 +398,9 @@ export function App() {
                   }
                   if (target.kind === "capture") {
                     setRoute({ name: "capture" });
+                  }
+                  if (target.kind === "highlights") {
+                    setRoute({ name: "highlights" });
                   }
                   if (target.kind === "library") {
                     setRoute({
@@ -403,6 +458,7 @@ export function App() {
               onOpen={(id) => void handleOpen(id)}
             />
           ) : null}
+          {route.name === "highlights" ? <LibraryView highlights /> : null}
           {route.name === "library" ? (
             <LibraryView
               projectId={project?.projectId ?? null}

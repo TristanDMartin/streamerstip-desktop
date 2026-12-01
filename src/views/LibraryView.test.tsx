@@ -92,8 +92,14 @@ describe("LibraryView", () => {
         },
       }],
     });
-    render(<LibraryView />);
+    render(<LibraryView highlights />);
+    expect(screen.getByRole("heading", { name: "AI Highlights" })).toBeTruthy();
     expect(await screen.findByText(/Potential Highlight/)).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "Folders" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Classification"), { target: { value: "Rejected" } });
+    expect(screen.getByText("No highlights to show")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Classification"), { target: { value: "Potential Highlight" } });
+    expect(screen.getByText("Unconfirmed")).toBeTruthy();
     expect(document.querySelector("video")?.getAttribute("poster")).toBe("asset:///tmp/frame.jpg");
     fireEvent.click(screen.getByRole("button", { name: "Quick Cut" }));
     fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
