@@ -102,6 +102,7 @@ export interface EditorState {
   overlayStartMs: number;
   overlayEndMs: number;
   history: unknown[];
+  redo?: unknown[];
 }
 
 export interface TimelineEdit {

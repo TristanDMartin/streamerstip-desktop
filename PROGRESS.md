@@ -79,3 +79,7 @@ Windows debug build and launch passed. The cached synthetic encounter rendered i
 ## Windows acceptance follow-up
 
 The Tauri debug build imported a synthetic MP4 dropped directly from Explorer and reopened its project after restart. Light mode persisted after restart and switching back to dark applied immediately. Real gameplay acceptance is tracked separately.
+
+## Phase 04 timeline editing
+
+The existing editor now shows source thumbnails and audio waveform with scrubbing and millisecond timecodes. Trim controls include draggable ranges, Set In/Out and Expand Start/End. On Windows the Explorer-imported synthetic project showed a decoded source thumbnail and waveform. Set In at 600 ms, undo, redo and Save Version passed. The edit survived restart and the recording SHA-256 remained unchanged. Typecheck, 74 frontend tests, 79 Rust tests and the native debug build passed. Edited sequence playback and export, AI Highlights evidence and professional vertical composition remain open.

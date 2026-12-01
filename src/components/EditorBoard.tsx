@@ -1,3 +1,5 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { Waveform } from "./Waveform";
 import { useEffect, useRef, useState } from "react";
 
 import type { EditorClip, Project, TimelineEdit } from "../types";
@@ -53,6 +55,18 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
     clips.find((clip) => clip.clipId === selectedId) ??
     clips.find((clip) => clip.track === "v1") ??
     null;
+  const sourceDuration = project.media.find((item) => item.mediaId === selected?.mediaId)?.probe?.durationMs ?? 0;
+  const earliestStart = selected ? Math.max(0, selected.sourceInMs - selected.timelineInMs) : 0;
+  const sourceAtPlayhead = selected ? selected.sourceInMs + Math.round(playhead) - selected.timelineInMs : 0;
+  const [trimStart, setTrimStart] = useState(0);
+  const [trimEnd, setTrimEnd] = useState(0);
+  const savingTrim = useRef(false);
+
+  useEffect(() => {
+    setTrimStart(selected?.sourceInMs ?? 0);
+    setTrimEnd(selected?.sourceOutMs ?? 0);
+  }, [selected?.clipId, selected?.sourceInMs, selected?.sourceOutMs]);
+
   const audio =
     clips.find((clip) => clip.clipId === selectedId && isAudio(clip.track)) ??
     clips.find((clip) => clip.track === "a1") ??
@@ -89,6 +103,16 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
     } catch (err: unknown) {
       setNote(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  function commitTrim(start: number, end: number) {
+    if (!selected || savingTrim.current || sourceDuration < 40) return;
+    const startMs = Math.max(earliestStart, Math.min(sourceDuration - 40, start));
+    const endMs = Math.max(startMs + 40, Math.min(sourceDuration, end));
+    if (startMs === selected.sourceInMs && endMs === selected.sourceOutMs) return;
+    savingTrim.current = true;
+    void run({ op: "trim", clipId: selected.clipId, startMs, endMs })
+      .finally(() => { savingTrim.current = false; });
   }
 
   function togglePlay() {
@@ -132,7 +156,7 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
-        void run({ op: "undo" });
+        void run({ op: event.shiftKey ? "redo" : "undo" });
       }
     }
     window.addEventListener("keydown", onKey);
@@ -226,6 +250,8 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
         >
           Undo
         </button>
+        <button type="button" className="ghost" disabled={!sequence.editor.redo?.length}
+          onClick={() => void run({ op: "redo" })}>Redo</button>
         <button
           type="button"
           className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
@@ -376,6 +402,45 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
         </label>
       </div>
       {note ? <p className="editor-note">{note}</p> : null}
+      <div className="editor-tools">
+        <label className="timeline-scrubber">
+          Playhead <output>{timecode(playhead)}</output>
+          <input type="range" min={0} max={duration} step={1} value={Math.round(playhead)}
+            onChange={(event) => seek(event.currentTarget.valueAsNumber)} />
+        </label>
+      </div>
+      {media && (
+        <div className="editor-filmstrip">
+          {(media.scenes.some((scene) => scene.thumbnailPath)
+            ? media.scenes.filter((scene) => scene.thumbnailPath)
+            : media.thumbnailPath ? [{ startMs: 0, thumbnailPath: media.thumbnailPath }] : []
+          ).map(({ startMs, thumbnailPath }) => (
+            <button key={startMs} type="button" className="scene-card" onClick={() => seek(startMs)}>
+              <img src={convertFileSrc(thumbnailPath!)} alt="" />
+              <span>{timecode(startMs)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {media && media.waveform.length > 0 && <Waveform peaks={media.waveform} progress={playhead / duration} />}
+      {selected && sourceDuration >= 40 && (
+        <div className="editor-tools">
+          <label>Source in {timecode(trimStart)}
+            <input type="range" min={earliestStart} max={Math.max(earliestStart, trimEnd - 40)} step={1}
+              value={trimStart} onChange={(event) => setTrimStart(event.currentTarget.valueAsNumber)}
+              onPointerUp={() => commitTrim(trimStart, trimEnd)} onBlur={() => commitTrim(trimStart, trimEnd)} />
+          </label>
+          <label>Source out {timecode(trimEnd)}
+            <input type="range" min={Math.min(sourceDuration, trimStart + 40)} max={sourceDuration} step={1}
+              value={trimEnd} onChange={(event) => setTrimEnd(event.currentTarget.valueAsNumber)}
+              onPointerUp={() => commitTrim(trimStart, trimEnd)} onBlur={() => commitTrim(trimStart, trimEnd)} />
+          </label>
+          <button type="button" className="ghost" onClick={() => commitTrim(sourceAtPlayhead, trimEnd)}>Set In</button>
+          <button type="button" className="ghost" onClick={() => commitTrim(trimStart, sourceAtPlayhead)}>Set Out</button>
+          <button type="button" className="ghost" onClick={() => commitTrim(trimStart - 1000, trimEnd)}>Expand Start</button>
+          <button type="button" className="ghost" onClick={() => commitTrim(trimStart, trimEnd + 1000)}>Expand End</button>
+        </div>
+      )}
       <div className="timeline" data-testid="timeline">
         {TRACKS.map((track) => (
           <TrackLane
@@ -403,6 +468,15 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
       </div>
     </section>
   );
+}
+
+function timecode(ms: number): string {
+  const total = Math.floor(ms);
+  const seconds = Math.floor(total / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const clock = [hours, minutes, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":");
+  return clock + "." + String(total % 1000).padStart(3, "0");
 }
 
 function TrackLane({

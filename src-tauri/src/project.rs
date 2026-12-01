@@ -136,6 +136,8 @@ pub struct EditorState {
     pub overlay_end_ms: u64,
     #[serde(default)]
     pub history: Vec<EditorSnapshot>,
+    #[serde(default)]
+    pub redo: Vec<EditorSnapshot>,
 }
 
 impl Default for EditorState {
@@ -150,6 +152,7 @@ impl Default for EditorState {
             overlay_start_ms: 0,
             overlay_end_ms: 0,
             history: Vec::new(),
+            redo: Vec::new(),
         }
     }
 }

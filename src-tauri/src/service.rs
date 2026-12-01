@@ -298,7 +298,17 @@ pub fn edit_timeline(
         );
         return Ok(project);
     }
-    crate::editor::apply(&mut project.sequences[index], &edit)?;
+    if edit.op == "trim" {
+        let duration_ms = project.sequences[index].editor.clips.iter()
+            .find(|clip| clip.clip_id == edit.clip_id)
+            .and_then(|clip| project.media.iter().find(|media| media.media_id == clip.media_id))
+            .and_then(|media| media.probe.as_ref())
+            .map(|probe| probe.duration_ms)
+            .ok_or_else(|| DesktopError::Message("A scanned clip is required to trim.".into()))?;
+        crate::editor::trim(&mut project.sequences[index], &edit, duration_ms)?;
+    } else {
+        crate::editor::apply(&mut project.sequences[index], &edit)?;
+    }
     project.touch();
     store.save_project(&project, false)?;
     Ok(project)

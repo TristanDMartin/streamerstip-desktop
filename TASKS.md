@@ -61,7 +61,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 ## Phase 04 — Professional timeline editor
 
 - [x] Thin timeline in `EditorBoard` — incomplete infra
-- [ ] Full editor (thin timeline is **not** this)
+- [x] Timestamped source frames, waveform, millisecond scrubbing, editable source in/out and persistent undo/redo. Windows verified Set In, undo, redo and reopen with synthetic media.
+- [ ] Full editor acceptance, including edited sequence playback and export.
 
 ## Phase 05 — Professional editing tools
 

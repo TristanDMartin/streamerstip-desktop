@@ -1877,3 +1877,10 @@ textarea:focus,
 [data-theme="light"] .app-atmosphere::after {
   opacity: 0.25;
 }
+
+.timeline-scrubber { display: flex; align-items: center; gap: 12px; width: 100%; }
+.timeline-scrubber input { flex: 1; }
+.timeline-scrubber output { font-variant-numeric: tabular-nums; }
+.editor-filmstrip { display: flex; gap: 8px; overflow-x: auto; }
+.editor-filmstrip .scene-card { flex: 0 0 96px; }
+.editor-filmstrip img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }

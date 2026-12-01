@@ -67,6 +67,7 @@ pub fn seed_assembly(media_id: &str, duration_ms: u64) -> EditorState {
         overlay_start_ms: 0,
         overlay_end_ms: duration.min(2_000),
         history: Vec::new(),
+        redo: Vec::new(),
     }
 }
 
@@ -140,8 +141,33 @@ pub fn apply(sequence: &mut Sequence, edit: &TimelineEdit) -> DesktopResult<()> 
         "set_transition" => set_transition(sequence, &edit.kind),
         "set_overlay" => set_overlay(sequence, edit),
         "undo" => undo(sequence),
+        "redo" => redo(sequence),
         _ => Err(DesktopError::Message("That edit is not available.".into())),
     }
+}
+
+pub fn trim(sequence: &mut Sequence, edit: &TimelineEdit, duration_ms: u64) -> DesktopResult<()> {
+    let index = sequence.editor.clips.iter().position(|clip| clip.clip_id == edit.clip_id)
+        .ok_or_else(|| DesktopError::Message("Select a clip to trim.".into()))?;
+    let clip = &sequence.editor.clips[index];
+    if edit.end_ms > duration_ms || edit.end_ms.saturating_sub(edit.start_ms) < 40 {
+        return Err(DesktopError::Message("Choose a range inside the recording of at least 40 ms.".into()));
+    }
+    let timeline_in_ms = if edit.start_ms >= clip.source_in_ms {
+        clip.timeline_in_ms.saturating_add(edit.start_ms - clip.source_in_ms)
+    } else {
+        clip.timeline_in_ms.checked_sub(clip.source_in_ms - edit.start_ms)
+            .ok_or_else(|| DesktopError::Message("The clip cannot extend before the start of the timeline.".into()))?
+    };
+    if edit.start_ms == clip.source_in_ms && edit.end_ms == clip.source_out_ms {
+        return Ok(());
+    }
+    remember(sequence);
+    let clip = &mut sequence.editor.clips[index];
+    clip.source_in_ms = edit.start_ms;
+    clip.source_out_ms = edit.end_ms;
+    clip.timeline_in_ms = timeline_in_ms;
+    Ok(())
 }
 
 fn clip(
@@ -178,6 +204,7 @@ fn snapshot(sequence: &Sequence) -> EditorSnapshot {
 }
 
 fn remember(sequence: &mut Sequence) {
+    sequence.editor.redo.clear();
     sequence.editor.history.push(snapshot(sequence));
     if sequence.editor.history.len() > HISTORY_LIMIT {
         let extra = sequence.editor.history.len() - HISTORY_LIMIT;
@@ -320,6 +347,21 @@ fn undo(sequence: &mut Sequence) -> DesktopResult<()> {
     let Some(previous) = sequence.editor.history.pop() else {
         return Err(DesktopError::Message("Nothing to undo.".into()));
     };
+    sequence.editor.redo.push(snapshot(sequence));
+    restore(sequence, previous);
+    Ok(())
+}
+
+fn redo(sequence: &mut Sequence) -> DesktopResult<()> {
+    let Some(next) = sequence.editor.redo.pop() else {
+        return Err(DesktopError::Message("Nothing to redo.".into()));
+    };
+    sequence.editor.history.push(snapshot(sequence));
+    restore(sequence, next);
+    Ok(())
+}
+
+fn restore(sequence: &mut Sequence, previous: EditorSnapshot) {
     sequence.editor.clips = previous.clips;
     sequence.captions = previous.captions;
     sequence.editor.crop = previous.crop;
@@ -329,7 +371,6 @@ fn undo(sequence: &mut Sequence) -> DesktopResult<()> {
     sequence.editor.overlay_text = previous.overlay_text;
     sequence.editor.overlay_start_ms = previous.overlay_start_ms;
     sequence.editor.overlay_end_ms = previous.overlay_end_ms;
-    Ok(())
 }
 
 #[cfg(test)]
