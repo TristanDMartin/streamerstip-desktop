@@ -395,6 +395,21 @@ impl LibraryStore {
         self.persist()
     }
 
+    pub fn index_director_project_export(
+        &mut self, project_id: &str, media_id: &str, path: &str,
+        probe: &crate::media::ProbeInfo, thumbnail: &Path,
+    ) -> DesktopResult<()> {
+        let title = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Director export");
+        self.upsert_path(KIND_EXPORT, title, path, Some(project_id), Some(media_id),
+            Some(probe.width), Some(probe.height), Some(probe.duration_ms));
+        if thumbnail.is_file() {
+            if let Some(item) = self.catalog.items.iter_mut().find(|item| item.source_path == path) {
+                item.thumbnail_path = Some(thumbnail.to_string_lossy().into_owned());
+            }
+        }
+        self.persist()
+    }
+
     pub fn upsert_project(&mut self, project: &Project) -> DesktopResult<()> {
         for media in &project.media {
             self.upsert_path(

@@ -2,7 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { Waveform } from "./Waveform";
 import { useEffect, useRef, useState } from "react";
 
-import type { EditorClip, Project, TimelineEdit } from "../types";
+import type { AssemblyLayout, EditorClip, Project, TimelineEdit } from "../types";
 
 const TRACKS = [
   { id: "v1", label: "Video 1" },
@@ -12,20 +12,25 @@ const TRACKS = [
 ] as const;
 
 const PUNCH_MS = 800;
+const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8 };
+const PROFILE_KEY = "tippy-creator-layout";
 
 interface EditorBoardProps {
   project: Project;
   previewOrigin: string;
   onEdit: (edit: TimelineEdit) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout) => Promise<void>;
 }
 
-export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps) {
+export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }: EditorBoardProps) {
   const sequence =
     project.sequences.find(
       (item) => item.variation === "" && item.momentId === "",
     ) ?? null;
   const media = project.media[0] ?? null;
   const videoRef = useRef<HTMLVideoElement>(null);
+  const playbackFrame = useRef(0);
+  const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
   const [playhead, setPlayhead] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [note, setNote] = useState("");
@@ -46,6 +51,17 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
   }, [sequence?.sequenceId, sequence?.editor.overlayText]);
 
   const clips = sequence?.editor.clips ?? [];
+  const primaryClips = clips.filter((clip) => clip.track === "v1" && clip.sourceOutMs > clip.sourceInMs)
+    .sort((a, b) => a.timelineInMs - b.timelineInMs);
+  const [exporting, setExporting] = useState(false);
+  const [composition, setComposition] = useState<AssemblyLayout>(DEFAULT_COMPOSITION);
+  const [savedProfile, setSavedProfile] = useState<AssemblyLayout | null>(() => {
+    try { return JSON.parse(localStorage.getItem(PROFILE_KEY) ?? "null"); }
+    catch { return null; }
+  });
+  useEffect(() => setComposition(DEFAULT_COMPOSITION), [project.projectId]);
+  const usesCamera = ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
+  const rendered = project.exports.filter((item) => item.sequenceId === sequence?.sequenceId).at(-1);
   const duration = Math.max(
     media?.probe?.durationMs ?? 0,
     ...clips.map((clip) => clipEnd(clip)),
@@ -97,6 +113,7 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
   }, [audio?.clipId, audio?.volume]);
 
   async function run(edit: TimelineEdit) {
+    videoRef.current?.pause();
     setNote("");
     try {
       await onEdit(edit);
@@ -115,12 +132,56 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
       .finally(() => { savingTrim.current = false; });
   }
 
+  async function exportSequence(orientation: "horizontal" | "vertical") {
+    setExporting(true);
+    setNote("");
+    try {
+      await onExportAssembly(orientation, composition);
+    } catch (error) {
+      setNote(String(error));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function syncPlayback(video: HTMLVideoElement) {
+    const sourceMs = video.currentTime * 1000;
+    const clip = primaryClips.find((item) => sourceMs >= item.sourceInMs - 1 && sourceMs < item.sourceOutMs - 1);
+    if (clip) {
+      setPlayhead(clip.timelineInMs + Math.max(0, sourceMs - clip.sourceInMs));
+      return;
+    }
+    const next = primaryClips.find((item) => item.sourceInMs >= sourceMs);
+    if (next) {
+      video.currentTime = next.sourceInMs / 1000;
+      setPlayhead(next.timelineInMs);
+    } else if (primaryClips.length > 0) {
+      video.pause();
+      setPlayhead(clipEnd(primaryClips.at(-1)!));
+    }
+  }
+
+  syncFrame.current = syncPlayback;
+  useEffect(() => () => cancelAnimationFrame(playbackFrame.current), []);
+
+  function monitorPlayback(video: HTMLVideoElement) {
+    cancelAnimationFrame(playbackFrame.current);
+    const tick = () => {
+      if (video.paused || video.ended) return;
+      if (!video.seeking) syncFrame.current(video);
+      playbackFrame.current = requestAnimationFrame(tick);
+    };
+    playbackFrame.current = requestAnimationFrame(tick);
+  }
+
   function togglePlay() {
     const video = videoRef.current;
     if (!video) {
       return;
     }
     if (video.paused) {
+      if (primaryClips.length === 0) return;
+      if (playhead >= clipEnd(primaryClips.at(-1)!)) seek(0);
       void video.play();
       return;
     }
@@ -165,9 +226,13 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
 
   function seek(ms: number) {
     const next = Math.max(0, Math.min(duration, ms));
-    setPlayhead(next);
-    if (videoRef.current) {
-      videoRef.current.currentTime = next / 1000;
+    const active = primaryClips.find((clip) => next < clipEnd(clip));
+    const clip = active ?? primaryClips.at(-1);
+    const mapped = clip ? Math.max(clip.timelineInMs, Math.min(clipEnd(clip), next)) : next;
+    setPlayhead(mapped);
+    const video = videoRef.current;
+    if (video && clip) {
+      video.currentTime = (clip.sourceInMs + mapped - clip.timelineInMs) / 1000;
     }
   }
 
@@ -203,7 +268,10 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
             className="editor-video"
             data-testid="editor-preview"
             src={preview}
-            onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime * 1000)}
+            onLoadedMetadata={() => seek(0)}
+            onPlay={(event) => monitorPlayback(event.currentTarget)}
+            onPause={() => cancelAnimationFrame(playbackFrame.current)}
+            onSeeked={(event) => syncPlayback(event.currentTarget)}
             onClick={togglePlay}
           />
         ) : (
@@ -242,6 +310,8 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
         >
           Delete
         </button>
+        <button type="button" className="ghost" disabled={selected?.track !== "v1"}
+          onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>Ripple Delete</button>
         <button
           type="button"
           className="ghost"
@@ -440,6 +510,59 @@ export function EditorBoard({ project, previewOrigin, onEdit }: EditorBoardProps
           <button type="button" className="ghost" onClick={() => commitTrim(trimStart - 1000, trimEnd)}>Expand Start</button>
           <button type="button" className="ghost" onClick={() => commitTrim(trimStart, trimEnd + 1000)}>Expand End</button>
         </div>
+      )}
+      <fieldset className="editor-tools">
+        <legend>Vertical composition</legend>
+        <label>Layout
+          <select value={composition.layout} onChange={(event) =>
+            setComposition({ ...composition, layout: event.target.value as AssemblyLayout["layout"] })}>
+            <option value="full">Fit original frame</option>
+            <option value="gaming">Gaming (30/70)</option>
+            <option value="gameplay-heavy">Gameplay-heavy (20/80)</option>
+            <option value="balanced">Balanced</option>
+            <option value="floating">Floating webcam</option>
+            <option value="gameplay">Gameplay only</option>
+            <option value="blurred">Gameplay with blurred background</option>
+          </select>
+        </label>
+        {usesCamera && <label>Webcam crop (%) <input value={composition.facecam}
+          placeholder="x,y,width,height" onChange={(event) =>
+            setComposition({ ...composition, facecam: event.target.value })} /></label>}
+        {composition.layout !== "full" && <label>Gameplay crop (%) <input value={composition.gameplay}
+          placeholder="Optional x,y,width,height" onChange={(event) =>
+            setComposition({ ...composition, gameplay: event.target.value })} /></label>}
+        {composition.layout === "floating" && (
+          ([
+            ["cameraSize", "Camera size", 15, 55],
+            ["cameraX", "Camera horizontal position", 0, 100],
+            ["cameraY", "Camera vertical position", 0, 100],
+          ] as const).map(([key, label, min, max]) => (
+            <label key={key}>{label}
+              <input aria-label={label} type="range" min={min} max={max} value={composition[key]}
+                onChange={(event) => setComposition({ ...composition, [key]: event.target.valueAsNumber })} />
+            </label>
+          ))
+        )}
+        <button type="button" className="ghost" onClick={() => {
+          localStorage.setItem(PROFILE_KEY, JSON.stringify(composition));
+          setSavedProfile(composition);
+        }}>Save creator layout</button>
+        <button type="button" className="ghost" disabled={!savedProfile}
+          onClick={() => savedProfile && setComposition({ ...DEFAULT_COMPOSITION, ...savedProfile })}>Use saved layout</button>
+      </fieldset>
+      <div className="editor-tools">
+        <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
+          onClick={() => void exportSequence("horizontal")}>Export edited horizontal</button>
+        <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+          onClick={() => void exportSequence("vertical")}>Export edited vertical</button>
+        {exporting && <span role="status">Director is rendering…</span>}
+      </div>
+      {rendered && previewOrigin && (
+        <details>
+          <summary>Play last rendered edit</summary>
+          <video key={rendered.exportId} className="editor-video" controls preload="metadata"
+            src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
+        </details>
       )}
       <div className="timeline" data-testid="timeline">
         {TRACKS.map((track) => (

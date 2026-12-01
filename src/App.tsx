@@ -12,6 +12,7 @@ import {
   exportShort,
   editTimeline,
   exportVideo,
+  exportAssembly,
   getAppMeta,
   importVideo,
   listWorkspace,
@@ -524,6 +525,11 @@ export function App() {
               onAcceptShort={handleAcceptShort}
               onExportShort={handleExportShort}
               onEdit={handleEdit}
+              onExportAssembly={async (orientation, settings) => {
+                await exportAssembly(project.projectId, orientation, settings);
+                await refreshOpenProject(project.projectId);
+                await refreshWorkspace();
+              }}
             />
           ) : null}
         </main>

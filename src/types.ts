@@ -105,6 +105,15 @@ export interface EditorState {
   redo?: unknown[];
 }
 
+export interface AssemblyLayout {
+  layout: "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred";
+  facecam: string;
+  gameplay: string;
+  cameraSize: number;
+  cameraX: number;
+  cameraY: number;
+}
+
 export interface TimelineEdit {
   op: string;
   clipId?: string;

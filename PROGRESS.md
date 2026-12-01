@@ -87,3 +87,7 @@ The existing editor now shows source thumbnails and audio waveform with scrubbin
 ## AI Highlights evidence
 
 The existing highlight card displays a timeline of cached OCR and speech evidence linked to the original recording. The Windows run reused the synthetic scanner job and sought to its OCR observation at 8.50 seconds. The native build and 79 Rust tests passed.
+
+## Edited sequence and vertical Director renders
+
+Windows playback skipped a synthetic middle segment. Director rendered the retained 4 seconds at 1080x1920 from a 6-second recording, with the expected picture and audio on each side of the cut. The caption shifted to 2.20 seconds and the exported MP4 played in the editor and indexed in Vertical Videos. A separate visual pass inspected actual frames from all six composition presets. The Windows editor also saved and restored a floating-camera layout and rendered it successfully. Multi-track rendering, reliable automatic webcam detection, pre-export composition preview and real gameplay acceptance remain open.

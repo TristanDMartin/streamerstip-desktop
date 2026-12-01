@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   AppMeta,
+  AssemblyLayout,
   LibraryCatalog,
   LibraryFolder,
   Project,
@@ -34,6 +35,10 @@ export function pickVideo(): Promise<string | null> {
 
 export function importVideo(projectId: string, path: string): Promise<Project> {
   return invoke<Project>("import_video", { projectId, path });
+}
+
+export function exportAssembly(projectId: string, orientation: "horizontal" | "vertical", settings: AssemblyLayout): Promise<Project> {
+  return invoke<Project>("director_export_assembly", { projectId, orientation, settings });
 }
 
 export function exportVideo(

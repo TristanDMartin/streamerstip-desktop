@@ -345,6 +345,16 @@ async fn sidecar_wait(app: tauri::AppHandle, id: String) -> Result<String, Strin
 }
 
 #[tauri::command]
+async fn director_export_assembly(
+    app: AppHandle, project_id: String, orientation: String, settings: Option<service::AssemblyLayout>,
+) -> Result<Project, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service::export_assembly(app.state::<AppState>().inner(), &project_id, &orientation, settings.unwrap_or_default())
+            .map_err(|err| err.to_string())
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 async fn director_export_encounter(
     app: tauri::AppHandle, item_id: String, orientation: String, layout: String, region: String,
     captions: bool, version: Option<String>,
@@ -584,6 +594,7 @@ pub fn run() {
             sidecar_wait,
             sidecar_progress,
             director_export_encounter,
+            director_export_assembly,
             list_library,
             create_folder,
             rename_folder,

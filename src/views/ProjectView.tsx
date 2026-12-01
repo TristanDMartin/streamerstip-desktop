@@ -14,6 +14,7 @@ import {
   privacyLabel,
 } from "../lib/format";
 import type {
+  AssemblyLayout,
   ExportRecord,
   Job,
   MediaAsset,
@@ -43,6 +44,7 @@ interface ProjectViewProps {
   onAcceptShort: (sequenceId: string) => Promise<void>;
   onExportShort: (sequenceId: string) => Promise<void>;
   onEdit: (edit: TimelineEdit) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout) => Promise<void>;
 }
 
 export function ProjectView({
@@ -64,6 +66,7 @@ export function ProjectView({
   onAcceptShort,
   onExportShort,
   onEdit,
+  onExportAssembly,
 }: ProjectViewProps) {
   const media = project.media[0] ?? null;
   const [playhead, setPlayhead] = useState(0);
@@ -95,7 +98,7 @@ export function ProjectView({
         </div>
       </header>
       {!engineReady ? <p className="banner">{engineMessage}</p> : null}
-      <EditorBoard project={project} previewOrigin={previewOrigin} onEdit={onEdit} />
+      <EditorBoard project={project} previewOrigin={previewOrigin} onEdit={onEdit} onExportAssembly={onExportAssembly} />
       <TeamBoard
         jobs={project.jobs}
         onPause={(jobId) => void onPauseJob(jobId)}

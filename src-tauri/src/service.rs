@@ -1316,6 +1316,113 @@ pub fn ingest_scanner_job(state: &AppState, job: &crate::scanner_library::Scanne
     lock(&state.library).ingest_scanner(&job.source.to_string_lossy(), rows, assets)
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssemblyLayout {
+    layout: String,
+    facecam: String,
+    gameplay: String,
+    camera_size: Option<f64>,
+    camera_x: Option<f64>,
+    camera_y: Option<f64>,
+}
+
+pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, settings: AssemblyLayout) -> DesktopResult<Project> {
+    let error = |message: &str| DesktopError::Message(message.into());
+    if !matches!(orientation, "horizontal" | "vertical") {
+        return Err(error("Choose horizontal or vertical export."));
+    }
+    let layout = if orientation == "horizontal" || settings.layout.is_empty() { "full" } else { &settings.layout };
+    if !matches!(layout, "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred") {
+        return Err(error("Choose a supported Director layout."));
+    }
+    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+        .ok_or_else(|| error("Configure the local Director checkout."))?;
+    let worker = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopAssembly.ts");
+    let (project, dir) = {
+        let store = lock(&state.store);
+        (store.load_project(project_id)?, store.project_dir(project_id)?.join("derived").join("director"))
+    };
+    let sequence = project.sequences.iter().find(|s| s.variation.is_empty() && s.moment_id.is_empty())
+        .ok_or_else(|| error("Import a recording before exporting a sequence."))?;
+    let mut clips: Vec<_> = sequence.editor.clips.iter().filter(|c| c.track == "v1").collect();
+    clips.sort_by_key(|clip| clip.timeline_in_ms);
+    let first = clips.first().ok_or_else(|| error("The sequence has no Video 1 clips."))?;
+    let media = project.media.iter().find(|m| m.media_id == first.media_id)
+        .ok_or_else(|| error("The source recording is unavailable."))?;
+    let probe = media.probe.as_ref().ok_or_else(|| error("Wait for the source recording to finish probing."))?;
+    let mut segments = Vec::new();
+    let mut captions = Vec::new();
+    let seconds = |ms: u64| ms as f64 / 1000.0;
+    let mut cursor = 0;
+    let mut last_source_end = 0;
+    let mut last_timeline_end = 0;
+    for clip in clips {
+        if clip.media_id != media.media_id || clip.source_out_ms > probe.duration_ms ||
+            clip.source_in_ms < last_source_end || clip.source_out_ms <= clip.source_in_ms ||
+            clip.timeline_in_ms < last_timeline_end {
+            return Err(error("Director requires ordered, non-overlapping clips from the same recording."));
+        }
+        let span = clip.source_out_ms - clip.source_in_ms;
+        let timeline_end = clip.timeline_in_ms.saturating_add(span);
+        segments.push(json!({
+            "startSec": seconds(clip.source_in_ms), "endSec": seconds(clip.source_out_ms),
+            "layout": layout, "dropped": false, "reason": "Studio timeline",
+        }));
+        for cue in &sequence.captions {
+            let start = cue.start_ms.max(clip.timeline_in_ms);
+            let end = cue.end_ms.min(timeline_end);
+            if start < end && !cue.text.trim().is_empty() {
+                captions.push(json!({
+                    "startSec": seconds(cursor + start - clip.timeline_in_ms),
+                    "endSec": seconds(cursor + end - clip.timeline_in_ms), "text": cue.text,
+                }));
+            }
+        }
+        cursor += span;
+        last_source_end = clip.source_out_ms;
+        last_timeline_end = timeline_end;
+    }
+    std::fs::create_dir_all(&dir)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let output_dir = dir.join(&id);
+    let request_path = dir.join(format!("{id}.json"));
+    crate::atomic::write_json(&request_path, &json!({
+        "source": media.original_path, "ownerId": project.owner_id, "consentId": id,
+        "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
+        "hasAudio": probe.has_audio(), "captions": captions,
+        "facecam": if layout == "full" { "" } else { &settings.facecam },
+        "gameplay": if layout == "full" { "" } else { &settings.gameplay },
+        "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
+        "timeline": { "continuous": { "startSec": segments[0]["startSec"], "endSec": seconds(last_source_end) },
+            "segments": segments, "rendered": false },
+    }))?;
+    let result = std::process::Command::new("node").arg("--experimental-strip-types").arg(worker)
+        .arg(&request_path).stdin(std::process::Stdio::null()).output();
+    let _ = std::fs::remove_file(&request_path);
+    let result = result?;
+    if !result.status.success() {
+        let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(1200).collect();
+        return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+    }
+    let output = output_dir.join(format!("{orientation}.mp4"));
+    let dimensions = state.engine.probe(&output).map_err(|err| DesktopError::Message(err.to_string()))?;
+    let thumbnail = output_dir.join("thumbnail.jpg");
+    let _ = state.engine.create_thumbnail(&output, &thumbnail, 0);
+    let output_path = output.to_string_lossy();
+    let store = lock(&state.store);
+    let mut updated = store.load_project(project_id)?;
+    updated.exports.push(ExportRecord {
+        export_id: new_id("exp"), media_id: media.media_id.clone(), path: output_path.to_string(),
+        created_at: now_iso(), sequence_id: sequence.sequence_id.clone(),
+    });
+    record_version(&mut updated, "Rendered edited sequence");
+    updated.touch();
+    store.save_project(&updated, true)?;
+    lock(&state.library).index_director_project_export(project_id, &media.media_id, &output_path, &dimensions, &thumbnail)?;
+    Ok(updated)
+}
+
 pub fn export_scanner_encounter(
     state: &AppState, item_id: &str, orientation: &str, layout: &str, region: &str,
     captions: bool, version: Option<&str>,

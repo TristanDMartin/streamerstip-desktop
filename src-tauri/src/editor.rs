@@ -118,6 +118,7 @@ pub fn apply(sequence: &mut Sequence, edit: &TimelineEdit) -> DesktopResult<()> 
     match edit.op.as_str() {
         "split" => split_clip(sequence, &edit.clip_id, edit.at_ms),
         "delete" => delete_clip(sequence, &edit.clip_id),
+        "ripple_delete" => ripple_delete(sequence, &edit.clip_id),
         "delete_caption" => delete_caption(sequence, &edit.caption_id),
         "set_caption" => set_caption(sequence, edit),
         "set_volume" => set_volume(sequence, &edit.clip_id, edit.volume),
@@ -248,6 +249,27 @@ fn delete_clip(sequence: &mut Sequence, clip_id: &str) -> DesktopResult<()> {
         .ok_or_else(|| DesktopError::Message("Select a clip to delete.".into()))?;
     remember(sequence);
     sequence.editor.clips.remove(index);
+    Ok(())
+}
+
+fn ripple_delete(sequence: &mut Sequence, clip_id: &str) -> DesktopResult<()> {
+    let index = sequence.editor.clips.iter().position(|clip| clip.clip_id == clip_id && clip.track == "v1")
+        .ok_or_else(|| DesktopError::Message("Select a Video 1 clip to ripple delete.".into()))?;
+    let clip = &sequence.editor.clips[index];
+    let start = clip.timeline_in_ms;
+    let span = clip.source_out_ms.saturating_sub(clip.source_in_ms);
+    let end = start.saturating_add(span);
+    remember(sequence);
+    sequence.editor.clips.remove(index);
+    for clip in sequence.editor.clips.iter_mut().filter(|clip| clip.track == "v1" && clip.timeline_in_ms >= end) {
+        clip.timeline_in_ms -= span;
+    }
+    let shift = |ms: u64| if ms <= start { ms } else { ms.saturating_sub(span).max(start) };
+    for cue in &mut sequence.captions {
+        cue.start_ms = shift(cue.start_ms);
+        cue.end_ms = shift(cue.end_ms);
+    }
+    sequence.captions.retain(|cue| cue.end_ms > cue.start_ms);
     Ok(())
 }
 

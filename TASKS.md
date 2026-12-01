@@ -62,7 +62,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] Thin timeline in `EditorBoard` — incomplete infra
 - [x] Timestamped source frames, waveform, millisecond scrubbing, editable source in/out and persistent undo/redo. Windows verified Set In, undo, redo and reopen with synthetic media.
-- [ ] Full editor acceptance, including edited sequence playback and export.
+- [x] Single-source Video 1 edited playback, ripple delete, caption remap and canonical Director export. Windows synthetic middle-cut playback and export passed.
+- [ ] Full editor acceptance, including multilayer picture/audio rendering.
 
 ## Phase 05 — Professional editing tools
 
@@ -73,12 +74,13 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 ## Phase 06 — Intelligent Director and export
 
 - [x] Draft Shorts export exists — incomplete infra
-- [ ] Director renderer in this repo
+- [x] Shared Director renders the Studio assembly edit decision list and indexes exports by actual dimensions.
 - [ ] Phase 06 accepted
 
 ## Phase 06A — Professional vertical composition and intelligent auto-reframing
 
-- [ ] Subject-aware 9:16 (center crop only today)
+- [x] Manual webcam and gameplay crops, stacked and floating layouts, gameplay-only and blurred options. Visually verified synthetic output frames.
+- [ ] Reliable automatic webcam detection, subject-aware reframing, interactive preview before rendering, and real-gameplay visual acceptance.
 - [ ] Visual matrix in `ACCEPTANCE_TESTS.md`
 
 ## Phase 07 — Detailed AI Highlights experience
