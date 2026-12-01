@@ -44,7 +44,7 @@ interface ProjectViewProps {
   onAcceptShort: (sequenceId: string) => Promise<void>;
   onExportShort: (sequenceId: string) => Promise<void>;
   onEdit: (edit: TimelineEdit) => Promise<void>;
-  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
 }
 
 export function ProjectView({
@@ -98,7 +98,7 @@ export function ProjectView({
         </div>
       </header>
       {!engineReady ? <p className="banner">{engineMessage}</p> : null}
-      <EditorBoard project={project} previewOrigin={previewOrigin} onEdit={onEdit} onExportAssembly={onExportAssembly} />
+      <EditorBoard key={project.projectId} project={project} previewOrigin={previewOrigin} onEdit={onEdit} onExportAssembly={onExportAssembly} />
       <TeamBoard
         jobs={project.jobs}
         onPause={(jobId) => void onPauseJob(jobId)}

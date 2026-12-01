@@ -67,7 +67,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 ## Phase 05 — Professional editing tools
 
-- [ ] Captions / layout / audio inspector complete
+- [x] Director caption font, color, safe-zone position, outline and shadow, plus source track, volume, mute and fades.
+- [ ] Full multilayer audio and caption editing acceptance.
 - [ ] Caption sync ≤ 200ms measured (target only today)
 - [x] Optional local whisper path exists (`speech.rs`) — not Phase 05 complete
 
@@ -80,7 +81,7 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 ## Phase 06A — Professional vertical composition and intelligent auto-reframing
 
 - [x] Manual webcam and gameplay crops, stacked and floating layouts, gameplay-only and blurred options. Visually verified synthetic output frames.
-- [ ] Reliable automatic webcam detection, subject-aware reframing, interactive preview before rendering, and real-gameplay visual acceptance.
+- [ ] Reliable automatic webcam detection, subject-aware reframing, interactive instant preview, and real-gameplay visual acceptance.
 - [ ] Visual matrix in `ACCEPTANCE_TESTS.md`
 
 ## Phase 07 — Detailed AI Highlights experience

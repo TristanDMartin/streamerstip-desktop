@@ -1325,9 +1325,19 @@ pub struct AssemblyLayout {
     camera_size: Option<f64>,
     camera_x: Option<f64>,
     camera_y: Option<f64>,
+    caption_font: Option<String>,
+    caption_color: Option<String>,
+    caption_position: Option<String>,
+    caption_outline: Option<f64>,
+    caption_shadow: Option<f64>,
+    audio_gain: Option<f64>,
+    audio_muted: Option<bool>,
+    fade_in_ms: Option<f64>,
+    fade_out_ms: Option<f64>,
+    audio_track: Option<u32>,
 }
 
-pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, settings: AssemblyLayout) -> DesktopResult<Project> {
+pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, settings: AssemblyLayout, preview_only: bool) -> DesktopResult<Project> {
     let error = |message: &str| DesktopError::Message(message.into());
     if !matches!(orientation, "horizontal" | "vertical") {
         return Err(error("Choose horizontal or vertical export."));
@@ -1394,6 +1404,16 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         "facecam": if layout == "full" { "" } else { &settings.facecam },
         "gameplay": if layout == "full" { "" } else { &settings.gameplay },
         "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
+        "captionFont": settings.caption_font,
+        "captionColor": settings.caption_color,
+        "captionPosition": settings.caption_position,
+        "captionOutline": settings.caption_outline,
+        "captionShadow": settings.caption_shadow,
+        "audioGain": settings.audio_gain,
+        "audioMuted": settings.audio_muted,
+        "fadeInMs": settings.fade_in_ms,
+        "fadeOutMs": settings.fade_out_ms,
+        "audioTrack": settings.audio_track,
         "timeline": { "continuous": { "startSec": segments[0]["startSec"], "endSec": seconds(last_source_end) },
             "segments": segments, "rendered": false },
     }))?;
@@ -1406,6 +1426,15 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         return Err(DesktopError::Message(format!("Director export failed: {detail}")));
     }
     let output = output_dir.join(format!("{orientation}.mp4"));
+    if preview_only {
+        let store = lock(&state.store);
+        let mut updated = store.load_project(project_id)?;
+        let edited = updated.sequences.iter_mut().find(|item| item.sequence_id == sequence.sequence_id)
+            .ok_or_else(|| error("The edited sequence is unavailable."))?;
+        edited.preview_path = Some(output.to_string_lossy().into_owned());
+        store.save_project(&updated, false)?;
+        return Ok(updated);
+    }
     let dimensions = state.engine.probe(&output).map_err(|err| DesktopError::Message(err.to_string()))?;
     let thumbnail = output_dir.join("thumbnail.jpg");
     let _ = state.engine.create_thumbnail(&output, &thumbnail, 0);

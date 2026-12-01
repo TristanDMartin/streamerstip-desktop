@@ -12,14 +12,16 @@ const TRACKS = [
 ] as const;
 
 const PUNCH_MS = 800;
-const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8 };
+const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8,
+  captionFont: "Arial", captionColor: "#ffffff", captionPosition: "bottom", captionOutline: 3, captionShadow: 0, audioGain: 100, audioMuted: false, fadeInMs: 0, fadeOutMs: 0, audioTrack: 0,
+};
 const PROFILE_KEY = "tippy-creator-layout";
 
 interface EditorBoardProps {
   project: Project;
   previewOrigin: string;
   onEdit: (edit: TimelineEdit) => Promise<void>;
-  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
 }
 
 export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }: EditorBoardProps) {
@@ -54,12 +56,16 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
   const primaryClips = clips.filter((clip) => clip.track === "v1" && clip.sourceOutMs > clip.sourceInMs)
     .sort((a, b) => a.timelineInMs - b.timelineInMs);
   const [exporting, setExporting] = useState(false);
-  const [composition, setComposition] = useState<AssemblyLayout>(DEFAULT_COMPOSITION);
+  const compositionKey = `tippy-assembly-${project.projectId}`;
+  const [composition, setComposition] = useState<AssemblyLayout>(() => {
+    try { return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") }; }
+    catch { return DEFAULT_COMPOSITION; }
+  });
+  useEffect(() => { localStorage.setItem(compositionKey, JSON.stringify(composition)); }, [compositionKey, composition]);
   const [savedProfile, setSavedProfile] = useState<AssemblyLayout | null>(() => {
     try { return JSON.parse(localStorage.getItem(PROFILE_KEY) ?? "null"); }
     catch { return null; }
   });
-  useEffect(() => setComposition(DEFAULT_COMPOSITION), [project.projectId]);
   const usesCamera = ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
   const rendered = project.exports.filter((item) => item.sequenceId === sequence?.sequenceId).at(-1);
   const duration = Math.max(
@@ -132,11 +138,11 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
       .finally(() => { savingTrim.current = false; });
   }
 
-  async function exportSequence(orientation: "horizontal" | "vertical") {
+  async function exportSequence(orientation: "horizontal" | "vertical", previewOnly = false) {
     setExporting(true);
     setNote("");
     try {
-      await onExportAssembly(orientation, composition);
+      await onExportAssembly(orientation, composition, previewOnly);
     } catch (error) {
       setNote(String(error));
     } finally {
@@ -550,13 +556,64 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         <button type="button" className="ghost" disabled={!savedProfile}
           onClick={() => savedProfile && setComposition({ ...DEFAULT_COMPOSITION, ...savedProfile })}>Use saved layout</button>
       </fieldset>
+      <fieldset className="editor-tools">
+        <legend>Director captions and audio</legend>
+        <label>Caption font
+          <select aria-label="Caption font" value={composition.captionFont} onChange={(event) =>
+            setComposition({ ...composition, captionFont: event.target.value })}>
+            <option>Arial</option><option>Segoe UI</option><option>Verdana</option>
+          </select>
+        </label>
+        <label>Caption color <input type="color" value={composition.captionColor} onChange={(event) =>
+          setComposition({ ...composition, captionColor: event.target.value })} /></label>
+        <label>Caption position
+          <select aria-label="Caption position" value={composition.captionPosition} onChange={(event) =>
+            setComposition({ ...composition, captionPosition: event.target.value as AssemblyLayout["captionPosition"] })}>
+            <option value="bottom">Bottom safe zone</option><option value="top">Top safe zone</option>
+          </select>
+        </label>
+        {([
+          ["captionOutline", "Caption outline", 0, 8],
+          ["captionShadow", "Caption shadow", 0, 8],
+        ] as const).map(([key, label, min, max]) => (
+          <label key={key}>{label}<input aria-label={label} type="range" min={min} max={max} value={composition[key]}
+            onChange={(event) => setComposition({ ...composition, [key]: event.target.valueAsNumber })} /></label>
+        ))}
+        {media?.probe?.audioCodec && (
+          <>
+            <label>Source audio track (zero-based)
+              <input aria-label="Source audio track" type="number" min={0} value={composition.audioTrack}
+                onChange={(event) => setComposition({ ...composition, audioTrack: Math.max(0, Math.floor(event.target.valueAsNumber || 0)) })} />
+            </label>
+            <label><input type="checkbox" checked={composition.audioMuted} onChange={(event) =>
+              setComposition({ ...composition, audioMuted: event.target.checked })} /> Mute export</label>
+            {([
+              ["audioGain", "Director volume (%)", 0, 200],
+              ["fadeInMs", "Fade in (ms)", 0, 5000],
+              ["fadeOutMs", "Fade out (ms)", 0, 5000],
+            ] as const).map(([key, label, min, max]) => (
+              <label key={key}>{label}<input aria-label={label} type="number" min={min} max={max} value={composition[key]}
+                onChange={(event) => setComposition({ ...composition, [key]: Math.max(min, Math.min(max, event.target.valueAsNumber || 0)) })} /></label>
+            ))}
+          </>
+        )}
+      </fieldset>
       <div className="editor-tools">
         <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
           onClick={() => void exportSequence("horizontal")}>Export edited horizontal</button>
         <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
           onClick={() => void exportSequence("vertical")}>Export edited vertical</button>
+        <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+          onClick={() => void exportSequence("vertical", true)}>Render composition preview</button>
         {exporting && <span role="status">Director is rendering…</span>}
       </div>
+      {sequence.previewPath && previewOrigin && (
+        <details>
+          <summary>Play last composition preview</summary>
+          <video key={sequence.previewPath} className="editor-video" controls preload="metadata"
+            src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
+        </details>
+      )}
       {rendered && previewOrigin && (
         <details>
           <summary>Play last rendered edit</summary>

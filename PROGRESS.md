@@ -91,3 +91,5 @@ The existing highlight card displays a timeline of cached OCR and speech evidenc
 ## Edited sequence and vertical Director renders
 
 Windows playback skipped a synthetic middle segment. Director rendered the retained 4 seconds at 1080x1920 from a 6-second recording, with the expected picture and audio on each side of the cut. The caption shifted to 2.20 seconds and the exported MP4 played in the editor and indexed in Vertical Videos. A separate visual pass inspected actual frames from all six composition presets. The Windows editor also saved and restored a floating-camera layout and rendered it successfully. Multi-track rendering, reliable automatic webcam detection, pre-export composition preview and real gameplay acceptance remain open.
+
+Windows composition preview played the actual Director render without indexing it as an export. Caption styling was inspected visually on a synthetic portrait render. The muted Windows preview analyzed at -91 dB. Per-project composition and audio settings are kept in the local WebView profile. The native build, typecheck, 74 frontend tests and 79 Rust tests passed.

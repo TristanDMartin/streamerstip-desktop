@@ -37,8 +37,8 @@ export function importVideo(projectId: string, path: string): Promise<Project> {
   return invoke<Project>("import_video", { projectId, path });
 }
 
-export function exportAssembly(projectId: string, orientation: "horizontal" | "vertical", settings: AssemblyLayout): Promise<Project> {
-  return invoke<Project>("director_export_assembly", { projectId, orientation, settings });
+export function exportAssembly(projectId: string, orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly = false): Promise<Project> {
+  return invoke<Project>("director_export_assembly", { projectId, orientation, settings, previewOnly });
 }
 
 export function exportVideo(

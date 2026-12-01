@@ -525,8 +525,8 @@ export function App() {
               onAcceptShort={handleAcceptShort}
               onExportShort={handleExportShort}
               onEdit={handleEdit}
-              onExportAssembly={async (orientation, settings) => {
-                await exportAssembly(project.projectId, orientation, settings);
+              onExportAssembly={async (orientation, settings, previewOnly) => {
+                await exportAssembly(project.projectId, orientation, settings, previewOnly);
                 await refreshOpenProject(project.projectId);
                 await refreshWorkspace();
               }}

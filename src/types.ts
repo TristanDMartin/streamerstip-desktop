@@ -112,6 +112,16 @@ export interface AssemblyLayout {
   cameraSize: number;
   cameraX: number;
   cameraY: number;
+  captionFont: string;
+  captionColor: string;
+  captionPosition: "top" | "bottom";
+  captionOutline: number;
+  captionShadow: number;
+  audioGain: number;
+  audioMuted: boolean;
+  fadeInMs: number;
+  fadeOutMs: number;
+  audioTrack: number;
 }
 
 export interface TimelineEdit {

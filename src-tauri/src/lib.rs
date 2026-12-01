@@ -347,9 +347,10 @@ async fn sidecar_wait(app: tauri::AppHandle, id: String) -> Result<String, Strin
 #[tauri::command]
 async fn director_export_assembly(
     app: AppHandle, project_id: String, orientation: String, settings: Option<service::AssemblyLayout>,
+    preview_only: Option<bool>,
 ) -> Result<Project, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        service::export_assembly(app.state::<AppState>().inner(), &project_id, &orientation, settings.unwrap_or_default())
+        service::export_assembly(app.state::<AppState>().inner(), &project_id, &orientation, settings.unwrap_or_default(), preview_only.unwrap_or(false))
             .map_err(|err| err.to_string())
     }).await.map_err(|err| err.to_string())?
 }
