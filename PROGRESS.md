@@ -52,3 +52,10 @@ Caption sync 200ms is a target, not a result. Production NO-GO. Real OBS BLOCKED
 The local integration branch starts at `0b8c7ff` from `cursor/integration-phase01-03-b363`. The existing scanner checkout at `abe7b2ef` is preserved and supplies the engine via the configured sidecar root. The Tauri panel has a local process/resume action with track selection, stage progress and cancel. Project media thumbnails now flow to the library video poster. The PowerShell desktop UI is outside this product path.
 
 Windows Tauri acceptance, scanner encounter ingestion into the product library, and the Director renderer handoff are open. On this branch the TypeScript typecheck passed and Vitest passed 72 tests. Rust, Cargo, and Visual Studio build tools were unavailable on this Windows host. No acceptance checkboxes for Phases 01–03 or 08 were changed to complete.
+
+
+## Scanner catalog and Windows setup
+
+The upstream integration branch was checked again at 0b8c7ff. The local branch preserves 37e10b6 and the scanner checkout remains at abe7b2ef. A completed scanner job now populates the Tauri catalog with canonical highlight records and source-backed editorial previews. Explicit horizontal and vertical actions call the existing Director worker, and the app probes and indexes completed exports.
+
+Rust and Cargo 1.100.1 are installed. The Visual Studio Build Tools installer exited 1602 and cargo test fails before compiling the app because link.exe is missing. The reusable Windows preflight is in scripts/windows/setup-dev.ps1. Native acceptance and Phase 04 remain open.

@@ -61,4 +61,9 @@ Rust vertical today: center crop only (`scale=720:1280:force_original_aspect_rat
 
 Point `TIPPY_STREAMERSTIP_REACT_ROOT` (or `streamerstipReactRoot`) at a scanner checkout with `abe7b2ef` or a compatible descendant. Enable `desktopVodIntelligence` locally. Keep the existing scanner dependencies and cached models available. The VOD panel accepts one authorized local recording, an output folder outside the recording folder, and a zero-based audio track. Its Process or resume action uses the same scanner identity and checkpoints when the source and options are unchanged.
 
-This is a bridge to the existing engine. Scanner job reports remain in the chosen work folder. Automatic integration of scanner encounter rows and Director exports into the Tauri media library is outstanding. No PowerShell shell code or additional model was copied into the product.
+This is a bridge to the existing engine. Scanner job reports remain in the chosen work folder. The Tauri bridge indexes completed manifests when the source identity, owner and audio track match. Library exports use the existing Director renderer and are indexed with probed orientation. Windows runtime acceptance is pending. No PowerShell shell code or additional model was copied into the product.
+
+
+### Windows build gate
+
+From an elevated PowerShell, run the setup script with Install to complete the MSVC C++ workload and Windows SDK. After installation, rerun it without Install. Pass MediaBin with the folder containing FFmpeg and ffprobe when they are not on PATH. From that same shell, use npm run check and npm run tauri dev with an isolated TIPPY_DATA_DIR for runtime acceptance.

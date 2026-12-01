@@ -105,6 +105,17 @@ export interface ObsChatSignal {
   phrase?: string;
 }
 
+export function exportScannerEncounter(options: {
+  itemId: string;
+  orientation: "horizontal" | "vertical";
+  layout: "full" | "balanced" | "reaction";
+  region: string;
+  captions: boolean;
+  version: string | null;
+}): Promise<void> {
+  return invoke<void>("director_export_encounter", options);
+}
+
 export function listLibrary(): Promise<LibraryCatalog> {
   return invoke<LibraryCatalog>("list_library");
 }

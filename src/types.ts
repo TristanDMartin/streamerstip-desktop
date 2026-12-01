@@ -336,6 +336,20 @@ export interface LibraryItem {
   missing: boolean;
   aspect?: LibraryAspect;
   thumbnailPath?: string | null;
+  encounterId?: string | null;
+  encounter?: {
+    id: string;
+    startSec: number;
+    endSec: number;
+    outcome: "recommended" | "needs-review" | "false-positive";
+    reason: string;
+    editorial?: {
+      tier?: string;
+      factual?: string;
+      explanation?: string;
+      versions?: Array<{ id: string; label: string; startSec: number; endSec: number }>;
+    } | null;
+  } | null;
 }
 
 export interface LibraryMembership {

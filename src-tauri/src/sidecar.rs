@@ -7,6 +7,7 @@ use std::time::Duration;
 
 struct Running {
     child: Child,
+    scanner: Option<crate::scanner_library::ScannerJob>,
     output: JoinHandle<Vec<u8>>,
     progress: Arc<Mutex<Option<String>>>,
 }
@@ -19,6 +20,12 @@ fn jobs() -> &'static Mutex<HashMap<String, Running>> {
 
 pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     validate(program, args)?;
+    let scanner = if args[2] == "job" {
+        Some(crate::scanner_library::ScannerJob {
+            source: args[4].clone().into(), root: args[6].clone().into(),
+            owner: args[8].clone(), audio_track: args[14].parse().map_err(|_| "bad_desktop_job")?,
+        })
+    } else { None };
     let mut child = Command::new(program)
         .args(args)
         .env("HF_HUB_OFFLINE", "1")
@@ -53,7 +60,7 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     });
     let id = uuid::Uuid::new_v4().simple().to_string();
     jobs().lock().map_err(|_| "sidecar_busy".to_string())?
-        .insert(id.clone(), Running { child, output, progress });
+        .insert(id.clone(), Running { child, scanner, output, progress });
     Ok(id)
 }
 
@@ -72,6 +79,10 @@ pub fn cancel(id: &str) -> Result<(), String> {
     }
     let _ = running.child.wait();
     Ok(())
+}
+
+pub fn scanner_job(id: &str) -> Option<crate::scanner_library::ScannerJob> {
+    jobs().lock().ok()?.get(id)?.scanner.clone()
 }
 
 pub fn progress(id: &str) -> Option<String> {

@@ -18,6 +18,7 @@ mod runtime;
 mod resources;
 mod scout;
 mod service;
+mod scanner_library;
 mod sidecar;
 mod shorts;
 mod speech;
@@ -331,9 +332,27 @@ fn sidecar_progress(id: String) -> Option<String> {
 }
 
 #[tauri::command]
-async fn sidecar_wait(id: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || sidecar::wait(&id)).await
-        .map_err(|_| "sidecar_failed".to_string())?
+async fn sidecar_wait(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let job = sidecar::scanner_job(&id);
+        let output = sidecar::wait(&id)?;
+        if let Some(job) = job {
+            service::ingest_scanner_job(app.state::<AppState>().inner(), &job)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(output)
+    }).await.map_err(|_| "sidecar_failed".to_string())?
+}
+
+#[tauri::command]
+async fn director_export_encounter(
+    app: tauri::AppHandle, item_id: String, orientation: String, layout: String, region: String,
+    captions: bool, version: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service::export_scanner_encounter(app.state::<AppState>().inner(), &item_id, &orientation, &layout,
+            &region, captions, version.as_deref()).map_err(|error| error.to_string())
+    }).await.map_err(|_| "director_worker_failed".to_string())?
 }
 
 #[tauri::command]
@@ -554,6 +573,7 @@ pub fn run() {
             sidecar_cancel,
             sidecar_wait,
             sidecar_progress,
+            director_export_encounter,
             list_library,
             create_folder,
             rename_folder,

@@ -1285,6 +1285,78 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+pub fn ingest_scanner_job(state: &AppState, job: &crate::scanner_library::ScannerJob) -> DesktopResult<()> {
+    let rows = crate::scanner_library::load_encounters(job)?;
+    let ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
+    let assets = crate::scanner_library::director_assets(&job.root, &ids).into_iter()
+        .filter_map(|(id, path)| state.engine.probe(&path).ok()
+            .map(|probe| (id, path.to_string_lossy().into_owned(), probe))).collect();
+    lock(&state.library).ingest_scanner(&job.source.to_string_lossy(), rows, assets)
+}
+
+pub fn export_scanner_encounter(
+    state: &AppState, item_id: &str, orientation: &str, layout: &str, region: &str,
+    captions: bool, version: Option<&str>,
+) -> DesktopResult<()> {
+    let err = |message: &str| DesktopError::Message(message.into());
+    if !state.flags.desktop_vod_intelligence {
+        return Err(err("Local scanner integration is disabled"));
+    }
+    if !matches!(orientation, "horizontal" | "vertical") || !matches!(layout, "full" | "balanced" | "reaction") {
+        return Err(err("Invalid Director format or layout"));
+    }
+    let item = lock(&state.library).snapshot().items.into_iter()
+        .find(|item| item.id == item_id && item.trashed_at.is_none())
+        .ok_or_else(|| err("The active encounter is unavailable"))?;
+    let row = item.encounter.ok_or_else(|| err("Select a scanner encounter"))?;
+    if row.outcome == "false-positive" { return Err(err("Rejected encounters cannot be exported")); }
+    let job_dir = row.job_dir.as_ref().ok_or_else(|| err("The encounter has no source job"))?;
+    let root = job_dir.parent().and_then(Path::parent).ok_or_else(|| err("Invalid job directory"))?;
+    if row.id.is_empty() || !row.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+        return Err(err("Invalid encounter identifier"));
+    }
+    let (start, end) = if let Some(version_id) = version {
+        let edit = row.editorial.as_ref().and_then(|value| value.get("versions"))
+            .and_then(|value| value.as_array())
+            .and_then(|versions| versions.iter().find(|value| value.get("id").and_then(|v| v.as_str()) == Some(version_id)))
+            .ok_or_else(|| err("This version is unavailable"))?;
+        (edit.get("startSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds"))?,
+         edit.get("endSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds"))?)
+    } else { (row.start_sec, row.end_sec) };
+    if start < row.start_sec || end > row.end_sec || end - start < 1.0 || end - start > 120.0 {
+        return Err(err("Director requires a bounded 1–120 second edit"));
+    }
+    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+        .ok_or_else(|| err("Configure the local scanner checkout"))?;
+    let runner = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopDirector.ts");
+    if !runner.is_file() { return Err(err("The configured checkout has no Director worker")); }
+    let parent = root.join("rendered-clips").join("director").join(&row.id);
+    std::fs::create_dir_all(&parent)?;
+    let out = parent.join(uuid::Uuid::new_v4().simple().to_string());
+    let consent = job_dir.join("local-edit.json");
+    let transcript = job_dir.join("transcript.json");
+    let transcript_arg = if transcript.is_file() { transcript.as_os_str() } else { std::ffi::OsStr::new("-") };
+    // The scanner worker validates the local edit grant and transcript against the selected recording.
+    let result = std::process::Command::new("node")
+        .arg("--experimental-strip-types").arg(runner).arg(&item.source_path).arg(&out).arg(consent)
+        .arg("-").arg("ffmpeg").arg("ffprobe").arg(&row.id).arg(&row.outcome)
+        .arg(start.to_string()).arg(end.to_string()).arg(orientation)
+        .arg(if captions { "true" } else { "false" }).arg(layout)
+        .arg(if region.trim().is_empty() { "-" } else { region.trim() })
+        .arg(row.audio_track.unwrap_or(0).to_string()).arg(transcript_arg)
+        .env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1")
+        .stdin(std::process::Stdio::null()).output()?;
+    if !result.status.success() {
+        let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
+        return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+    }
+    let path = out.join(format!("{orientation}.mp4"));
+    let _ = state.engine.create_thumbnail(&path, &out.join("thumbnail.jpg"), 0);
+    let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
+    lock(&state.library).ingest_scanner(&item.source_path, Vec::new(),
+        vec![(row.id, path.to_string_lossy().into_owned(), probe)])
+}
+
 pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {
     let store = lock(&state.store);
     let mut library = lock(&state.library);

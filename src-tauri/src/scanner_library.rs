@@ -1,0 +1,183 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use crate::error::{DesktopError, DesktopResult};
+
+#[derive(Clone)]
+pub struct ScannerJob {
+    pub source: PathBuf,
+    pub root: PathBuf,
+    pub owner: String,
+    pub audio_track: u32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannerEncounter {
+    pub id: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub outcome: String,
+    pub reason: String,
+    #[serde(default)]
+    pub editorial: Option<serde_json::Value>,
+    #[serde(default)]
+    pub job_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub audio_track: Option<u32>,
+    #[serde(default)]
+    pub thumbnail_path: Option<PathBuf>,
+    #[serde(default, skip_serializing)]
+    pub evidence: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    source_path: PathBuf,
+    rows: Vec<ScannerEncounter>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    source: SourceIdentity,
+    owner_id: String,
+    audio_track: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceIdentity {
+    source_path: PathBuf,
+    size: u64,
+    mtime_ms: f64,
+}
+
+pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>> {
+    let source = fs::canonicalize(&job.source)?;
+    let metadata = fs::metadata(&source)?;
+    let size = metadata.len();
+    let mtime_ms = metadata.modified()?.duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| DesktopError::Corrupt)?.as_secs_f64() * 1000.0;
+    let mut rows = Vec::new();
+    let mut matched = false;
+    for entry in fs::read_dir(job.root.join("jobs"))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() { continue; }
+        let dir = entry.path();
+        if !dir.join("complete.json").is_file() { continue; }
+        let Ok(identity) = read_json::<Identity>(&dir.join("source-identity.json")) else { continue; };
+        if identity.owner_id != job.owner || identity.audio_track != job.audio_track || identity.source.size != size || (identity.source.mtime_ms - mtime_ms).abs() > 2.0 ||
+           fs::canonicalize(identity.source.source_path).ok().as_ref() != Some(&source) { continue; }
+        let manifest: Manifest = read_json(&dir.join("library-rows.json"))?;
+        if fs::canonicalize(manifest.source_path)? != source { continue; }
+        let frame_cache = read_json::<Vec<serde_json::Value>>(&dir.join("ocr.checkpoint.json")).unwrap_or_default();
+        matched = true;
+        for mut row in manifest.rows {
+            if valid_id(&row.id) && row.start_sec.is_finite() && row.end_sec.is_finite() &&
+               row.start_sec >= 0.0 && row.end_sec > row.start_sec &&
+               matches!(row.outcome.as_str(), "recommended" | "needs-review" | "false-positive") {
+                let canonical_dir = fs::canonicalize(&dir)?;
+                row.thumbnail_path = row.evidence.as_ref().and_then(|value| value.get("frames"))
+                    .and_then(|value| value.as_array()).and_then(|frames| frames.iter().find_map(|frame| {
+                        let path = fs::canonicalize(frame.get("filePath")?.as_str()?).ok()?;
+                        let image = path.extension()?.to_str()?.to_ascii_lowercase();
+                        if path.starts_with(&canonical_dir) && path.is_file() && matches!(image.as_str(), "jpg" | "jpeg" | "png") {
+                            Some(path)
+                        } else { None }
+                    }));
+                if row.thumbnail_path.is_none() {
+                    row.thumbnail_path = frame_cache.iter().find_map(|frame| {
+                        let time = frame.get("timestampSec")?.as_f64()?;
+                        if time < row.start_sec || time > row.end_sec { return None; }
+                        let path = fs::canonicalize(frame.get("filePath")?.as_str()?).ok()?;
+                        if path.starts_with(&canonical_dir) && path.is_file() &&
+                            matches!(path.extension()?.to_str(), Some("jpg" | "jpeg" | "png")) {
+                            Some(path)
+                        } else { None }
+                    });
+                }
+                row.evidence = None;
+                row.job_dir = Some(dir.clone());
+                row.audio_track = Some(job.audio_track);
+                rows.push(row);
+            }
+        }
+    }
+    if !matched { return Err(DesktopError::Message("No completed scanner manifest matched the recording".into())); }
+    Ok(rows)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub fn director_assets(root: &Path, ids: &[String]) -> Vec<(String, PathBuf)> {
+    let Ok(base) = fs::canonicalize(root.join("rendered-clips").join("director")) else { return Vec::new(); };
+    let mut assets = Vec::new();
+    for id in ids.iter().filter(|id| valid_id(id)) {
+        let Ok(children) = fs::read_dir(base.join(id)) else { continue; };
+        for child in children.flatten() {
+            if !child.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
+            for orientation in ["horizontal.mp4", "vertical.mp4"] {
+                let path = child.path().join(orientation);
+                let Ok(actual) = fs::canonicalize(&path) else { continue; };
+                if !actual.starts_with(base.join(id)) || !actual.is_file() { continue; }
+                let sidecar = path.with_file_name(format!("{orientation}.trim.json"));
+                let Ok(metadata) = read_json::<serde_json::Value>(&sidecar) else { continue; };
+                if metadata.get("encounterId").and_then(|value| value.as_str()) == Some(id.as_str()) {
+                    assets.push((id.clone(), actual));
+                }
+            }
+        }
+    }
+    assets.sort_by(|a, b| a.1.cmp(&b.1));
+    assets.dedup_by(|a, b| a.1 == b.1);
+    assets
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> DesktopResult<T> {
+    serde_json::from_slice(&fs::read(path)?).map_err(|_| DesktopError::Corrupt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn opens_only_completed_matching_job_and_links_declared_director_asset() {
+        let temp = std::env::temp_dir().join(format!("tippy-scanner-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp).unwrap();
+        let root = temp.as_path();
+        let source = root.join("source.mp4");
+        fs::write(&source, b"signed local fixture").unwrap();
+        let metadata = fs::metadata(&source).unwrap();
+        let ms = metadata.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
+        let dir = root.join("jobs").join("fixture");
+        fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, value: serde_json::Value| fs::write(dir.join(name), value.to_string()).unwrap();
+        put("source-identity.json", json!({ "ownerId":"owner", "audioTrack":0, "source":{
+            "sourcePath":source, "size":metadata.len(), "mtimeMs":ms
+        }}));
+        put("library-rows.json", json!({"sourcePath":source, "rows":[
+            {"id":"candidate-1","startSec":1.0,"endSec":3.0,"outcome":"needs-review","reason":"fixture"},
+            {"id":"../escape","startSec":1.0,"endSec":3.0,"outcome":"recommended","reason":"invalid"}
+        ]}));
+        let job = ScannerJob { source, root: root.into(), owner: "owner".into(), audio_track: 0 };
+        assert!(load_encounters(&job).is_err());
+        put("complete.json", json!({}));
+        let rows = load_encounters(&job).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "candidate-1");
+        assert_eq!(rows[0].job_dir.as_ref(), Some(&dir));
+        let output = root.join("rendered-clips/director/candidate-1/version-1");
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join("vertical.mp4"), b"export fixture").unwrap();
+        assert!(director_assets(root, &["candidate-1".into()]).is_empty());
+        fs::write(output.join("vertical.mp4.trim.json"), br#"{"encounterId":"candidate-1"}"#).unwrap();
+        assert_eq!(director_assets(root, &["candidate-1".into()]).len(), 1);
+    }
+}

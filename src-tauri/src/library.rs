@@ -55,6 +55,10 @@ pub struct LibraryItem {
     pub missing: bool,
     #[serde(default = "default_aspect")]
     pub aspect: String,
+    #[serde(default)]
+    pub encounter: Option<crate::scanner_library::ScannerEncounter>,
+    #[serde(default)]
+    pub encounter_id: Option<String>,
 }
 
 fn default_aspect() -> String {
@@ -355,6 +359,42 @@ impl LibraryStore {
             .collect()
     }
 
+    pub fn ingest_scanner(
+        &mut self, source: &str, rows: Vec<crate::scanner_library::ScannerEncounter>,
+        assets: Vec<(String, String, crate::media::ProbeInfo)>,
+    ) -> DesktopResult<()> {
+        for row in rows {
+            let id = format!("encounter:{}", row.id);
+            if let Some(item) = self.catalog.items.iter_mut().find(|item| item.id == id) {
+                item.thumbnail_path = row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned());
+                item.encounter = Some(row);
+                continue;
+            }
+            self.catalog.items.push(LibraryItem {
+                id, kind: "encounter".into(), title: format!("Encounter at {:.1}s", row.start_sec),
+                source_path: source.into(), project_id: None, media_id: None, width: None, height: None,
+                duration_ms: Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64),
+                thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
+                missing: !Path::new(source).is_file(), aspect: ASPECT_UNKNOWN.into(),
+                encounter: Some(row), encounter_id: None,
+            });
+        }
+        for (encounter_id, path, probe) in assets {
+            let title = Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Director export".into());
+            self.upsert_path(KIND_EXPORT, &title, &path, None, None,
+                Some(probe.width), Some(probe.height), Some(probe.duration_ms));
+            if let Some(item) = self.catalog.items.iter_mut().find(|item| same_path(&item.source_path, &path)) {
+                if item.kind == KIND_EXPORT {
+                    item.encounter_id = Some(encounter_id);
+                    let thumbnail = Path::new(&path).with_file_name("thumbnail.jpg");
+                    if thumbnail.is_file() { item.thumbnail_path = Some(thumbnail.to_string_lossy().into_owned()); }
+                }
+            }
+        }
+        self.persist()
+    }
+
     pub fn upsert_project(&mut self, project: &Project) -> DesktopResult<()> {
         for media in &project.media {
             self.upsert_path(
@@ -371,7 +411,7 @@ impl LibraryStore {
         for media in &project.media {
             if let Some(path) = &media.thumbnail_path {
                 if let Some(item) = self.catalog.items.iter_mut()
-                    .find(|item| same_path(&item.source_path, &media.original_path))
+                    .find(|item| item.kind == KIND_ORIGINAL && same_path(&item.source_path, &media.original_path))
                 {
                     item.thumbnail_path = Some(path.clone());
                 }
@@ -414,7 +454,7 @@ impl LibraryStore {
             .catalog
             .items
             .iter_mut()
-            .find(|item| same_path(&item.source_path, source_path))
+            .find(|item| item.kind != "encounter" && same_path(&item.source_path, source_path))
         {
             if existing.title.is_empty() {
                 existing.title = title.to_string();
@@ -462,6 +502,8 @@ impl LibraryStore {
             created_at: now_iso(),
             missing: !Path::new(source_path).is_file(),
             aspect: aspect_from_dimensions(width, height),
+            encounter: None,
+            encounter_id: None,
         });
     }
 
@@ -851,6 +893,8 @@ mod tests {
             created_at: now_iso(),
             missing: false,
             aspect: ASPECT_UNKNOWN.into(),
+            encounter: None,
+            encounter_id: None,
         });
         store.persist().unwrap();
         let first_id = store.catalog.items[0].id.clone();

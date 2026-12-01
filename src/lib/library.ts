@@ -157,7 +157,7 @@ export function canMoveFolder(
 }
 
 export function isOriginalLibraryItem(item: LibraryItem): boolean {
-  return item.kind === "original";
+  return item.kind === "original" || item.kind === "encounter";
 }
 
 export const LIBRARY_DRAG_MIME = "application/x-tippy-library";

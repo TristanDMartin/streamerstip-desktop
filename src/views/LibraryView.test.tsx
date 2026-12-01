@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("../api", () => ({
+  exportScannerEncounter: vi.fn(async () => undefined),
   listLibrary: vi.fn(async () => ({ folders: [], items: [], memberships: [] })),
   searchLibrary: vi.fn(async () => ({ folders: [], items: [], memberships: [] })),
   createFolder: vi.fn(),
@@ -23,7 +24,7 @@ vi.mock("../api", () => ({
   renameLibraryItem: vi.fn(),
 }));
 
-import { listLibrary } from "../api";
+import { exportScannerEncounter, listLibrary } from "../api";
 import { LibraryView } from "./LibraryView";
 import { folderDropTargetId } from "../lib/library";
 
@@ -71,5 +72,33 @@ describe("LibraryView", () => {
     expect(await screen.findByTestId(folderDropTargetId("fold_1"))).toBeTruthy();
     expect(screen.getByTestId(folderDropTargetId(null))).toBeTruthy();
     expect(screen.getByTestId("library-item-lib_1")).toBeTruthy();
+  });
+
+  it("shows a single source-backed encounter and exports its selected version", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [], memberships: [],
+      items: [{
+        id: "encounter:fixture", kind: "encounter", title: "Source encounter",
+        sourcePath: "/tmp/source.mp4", projectId: null, mediaId: null, width: null,
+        height: null, durationMs: 4000, favorite: false, trashedAt: null,
+        createdAt: "2026-11-30T00:00:00.000Z", missing: false,
+        thumbnailPath: "/tmp/frame.jpg",
+        encounter: {
+          id: "fixture", startSec: 10, endSec: 14, outcome: "needs-review", reason: "Unconfirmed",
+          editorial: {
+            tier: "potential-highlight", factual: "unverified",
+            versions: [{ id: "quick", label: "Quick Cut", startSec: 11, endSec: 13 }],
+          },
+        },
+      }],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByText(/Potential Highlight/)).toBeTruthy();
+    expect(document.querySelector("video")?.getAttribute("poster")).toBe("asset:///tmp/frame.jpg");
+    fireEvent.click(screen.getByRole("button", { name: "Quick Cut" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
+      itemId: "encounter:fixture", orientation: "vertical", layout: "full", region: "", captions: true, version: "quick",
+    }));
   });
 });
