@@ -335,6 +335,7 @@ export interface LibraryItem {
   createdAt: string;
   missing: boolean;
   aspect?: LibraryAspect;
+  thumbnailPath?: string | null;
 }
 
 export interface LibraryMembership {

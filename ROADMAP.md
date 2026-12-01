@@ -17,7 +17,7 @@ Existing prototype work on `cursor/obs-replay-prototype-a23e` is **incomplete in
 | 06 | Intelligent Director and export | `not_started` | Shorts export exists. No Director renderer in this repo |
 | 06A | Professional vertical composition and intelligent auto-reframing | `not_started` | Center crop only. `desktopAutoReframe` default false |
 | 07 | Detailed AI Highlights experience | `not_started` | Moment Scout exists. No evidence workspace |
-| 08 | Processing engine and reliability | `not_started` | Jobs exist. No full pipeline with OCR / SigLIP / Qwen |
+| 08 | Processing engine and reliability | `in_progress` | Partial scanner reliability validated at `abe7b2ef`. Tauri bridge wired. Windows acceptance pending. |
 | 09 | Gameplay and editorial intelligence quality | `blocked` | No independent annotations / held-out recordings in this session |
 | 10 | Live gameplay capture and OBS | `blocked` (real-OBS hardware) | Code + mock tests exist. VOD sidecar flag off |
 | 11 | StreamersTip ecosystem integration | `not_started` | Account seam only. Planner placeholder |

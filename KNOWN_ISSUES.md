@@ -34,3 +34,5 @@ Unsigned Mac / Windows / Linux packages exist as a workflow (PR 7). Apple/Window
 - Preview needs `gstreamer1.0-libav` on Ubuntu for mpeg4/aac in WebKit.
 - Account label remains “Waiting for the shared StreamersTip identity contract.”
 - `desktopAutoReframe` is false; face tracking is refused under Local First.
+
+The Windows integration workstation has no cargo or rustc on PATH or in the standard user toolchain location. Tauri Rust builds and native media acceptance are pending.

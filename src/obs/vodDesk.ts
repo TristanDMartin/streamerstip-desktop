@@ -1,4 +1,4 @@
-import { planAuthorize, planEdit, planScan, type PlanResult, type SidecarPaths, type SidecarRun } from './sidecarPlan'
+import { planAuthorize, planDesktopJob, planEdit, planScan, type PlanResult, type SidecarPaths, type SidecarRun } from './sidecarPlan'
 import type { GpuObservation, ObsObservation, ProcessingMode } from './scheduler'
 
 export interface SidecarResult {
@@ -27,6 +27,10 @@ export class VodDesk {
 
   authorize(ownerId: string, rootPath: string): Promise<PlanResult & { result?: SidecarResult }> {
     return this.execute(planAuthorize({ enabled: this.enabled, paths: this.paths, ownerId, rootPath }))
+  }
+
+  process(input: Omit<Parameters<typeof planDesktopJob>[0], 'enabled' | 'paths'> & { onLine?: (line: string) => void }) {
+    return this.execute(planDesktopJob({ ...input, enabled: this.enabled, paths: this.paths }), input.onLine)
   }
 
   scan(input: {

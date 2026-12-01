@@ -87,8 +87,12 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 ## Phase 08 — Processing engine and reliability
 
-- [x] Jobs exist — incomplete infra
-- [ ] Full pipeline with OCR / SigLIP / Qwen — **not in this repo**
+- [x] Existing job infrastructure.
+- [x] Partial Phase 08 reliability accepted from the isolated scanner branch at `abe7b2ef`. A synthetic desktop fixture exercised interruption at frame extraction, resume, process-level duplicate rejection, completed reuse, library population, and theme persistence.
+- [x] Primary Tauri VOD panel can request the existing local scanner job at the configured checkout, with a selected audio track. The bridge keeps stage progress and cancellation available while processing.
+- [ ] Windows Tauri execution of the integrated processing path, atomic library ingestion of scanner encounters, and Director export handoff.
+- [ ] Native Browse submission, Explorer drag-and-drop, and cancellation/recovery at each expensive stage.
+- [ ] Phase 08 accepted.
 
 ## Phase 09 — Gameplay and editorial intelligence quality
 

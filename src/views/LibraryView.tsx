@@ -753,6 +753,7 @@ function LibraryCard({
         <video
           className="library-preview"
           src={previewSrc}
+          poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
           controls
           preload="metadata"
           muted

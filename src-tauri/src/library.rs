@@ -45,6 +45,8 @@ pub struct LibraryItem {
     #[serde(default)]
     pub duration_ms: Option<u64>,
     #[serde(default)]
+    pub thumbnail_path: Option<String>,
+    #[serde(default)]
     pub favorite: bool,
     #[serde(default)]
     pub trashed_at: Option<String>,
@@ -366,6 +368,15 @@ impl LibraryStore {
                 media.probe.as_ref().map(|probe| probe.duration_ms),
             );
         }
+        for media in &project.media {
+            if let Some(path) = &media.thumbnail_path {
+                if let Some(item) = self.catalog.items.iter_mut()
+                    .find(|item| same_path(&item.source_path, &media.original_path))
+                {
+                    item.thumbnail_path = Some(path.clone());
+                }
+            }
+        }
         for export in &project.exports {
             let title = Path::new(&export.path)
                 .file_name()
@@ -445,6 +456,7 @@ impl LibraryStore {
             width,
             height,
             duration_ms,
+            thumbnail_path: None,
             favorite: false,
             trashed_at: None,
             created_at: now_iso(),
@@ -833,6 +845,7 @@ mod tests {
             width: None,
             height: None,
             duration_ms: None,
+            thumbnail_path: None,
             favorite: false,
             trashed_at: None,
             created_at: now_iso(),

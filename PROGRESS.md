@@ -15,7 +15,7 @@ Founder phase numbers only. Do not remap.
 | 06 | Intelligent Director and export | `not_started` (Shorts export exists; no Director renderer) |
 | 06A | Professional vertical composition and intelligent auto-reframing | `not_started` (center crop only) |
 | 07 | Detailed AI Highlights experience | `not_started` (Moment Scout exists; no evidence workspace) |
-| 08 | Processing engine and reliability | `not_started` (jobs exist; no OCR/SigLIP/Qwen) |
+| 08 | Processing engine and reliability | **in_progress** (prior scanner reliability accepted in part; primary Tauri sidecar wired; live Tauri acceptance pending) |
 | 09 | Gameplay and editorial intelligence quality | `blocked` (no held-out annotations this session) |
 | 10 | Live gameplay capture and OBS | `blocked` (real OBS); code + mock tests exist; VOD flag off |
 | 11 | StreamersTip ecosystem integration | `not_started` (account seam; Planner placeholder) |
@@ -45,3 +45,10 @@ Product phases **01–13: 0 accepted**. 06A extra, not accepted.
 ## Still true
 
 Caption sync 200ms is a target, not a result. Production NO-GO. Real OBS BLOCKED. No SigLIP / Qwen / OCR / Director.
+
+
+## Primary desktop integration — Nov 30, 2026
+
+The local integration branch starts at `0b8c7ff` from `cursor/integration-phase01-03-b363`. The existing scanner checkout at `abe7b2ef` is preserved and supplies the engine via the configured sidecar root. The Tauri panel has a local process/resume action with track selection, stage progress and cancel. Project media thumbnails now flow to the library video poster. The PowerShell desktop UI is outside this product path.
+
+Windows Tauri acceptance, scanner encounter ingestion into the product library, and the Director renderer handoff are open. On this branch the TypeScript typecheck passed and Vitest passed 72 tests. Rust, Cargo, and Visual Studio build tools were unavailable on this Windows host. No acceptance checkboxes for Phases 01–03 or 08 were changed to complete.

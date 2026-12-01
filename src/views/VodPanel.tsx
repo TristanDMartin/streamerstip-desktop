@@ -54,6 +54,8 @@ export function VodPanel({
   }, [defaultScannerCli]);
   const [workDir, setWorkDir] = useState("");
   const [authorized, setAuthorized] = useState(false);
+  const [audioTrack, setAudioTrack] = useState(0);
+  const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState("Idle.");
   const [candidates, setCandidates] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -65,6 +67,21 @@ export function VodPanel({
     workDir,
   }, enabled), [cli, enabled, workDir]);
   const listed = files.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+
+  async function processRecording() {
+    setProcessing(true);
+    setProgress("Processing locally. Reuse the same recording and options to resume.");
+    try {
+      const result = await desk.process({ filePath: listed[0], ownerId, authorized, audioTrack, mode, activity,
+        resources: { suspendProcessing }, onLine: setProgress });
+      setProgress(result.ok ? "Local processing complete. The job report is in the work folder." : result.reason);
+      if (result.ok && result.result?.stdout) setOutputs(result.result.stdout.trim().split("\n"));
+    } catch (error) {
+      setProgress(String(error));
+    } finally {
+      setProcessing(false);
+    }
+  }
 
   return (
     <section className="panel" data-testid="vod-stub">
@@ -120,6 +137,11 @@ export function VodPanel({
       <button type="button" className="secondary" onClick={() => desk.cancel()}>
         Cancel
       </button>
+      <label>Processing audio track (zero-based)
+        <input type="number" min="0" step="1" value={audioTrack} onChange={(event) => setAudioTrack(Number(event.target.value))} />
+      </label>
+      <button type="button" className="secondary" disabled={processing || listed.length !== 1 || !authorized || !enabled}
+        onClick={() => void processRecording()}>Process or resume recording</button>
       <p>{progress}</p>
       <ul>
         {candidates.map((id) => (
@@ -231,20 +253,27 @@ export function VodPanel({
   }
 }
 
-const browserSidecar: SidecarRunner = async (run, signal) => {
+const browserSidecar: SidecarRunner = async (run, signal, onLine) => {
   const { invoke } = await import("@tauri-apps/api/core");
   const id = await invoke<string>("sidecar_start", {
     program: run.argv[0],
     args: run.argv.slice(1),
   });
   const abort = (): void => {
-    void invoke("sidecar_cancel", { id });
+    void invoke("sidecar_cancel", { id }).catch(() => undefined);
   };
   signal.addEventListener("abort", abort);
+  if (signal.aborted) abort();
+  const progressTimer = setInterval(() => {
+    void invoke<string | null>("sidecar_progress", { id }).then((line) => {
+      if (line && !signal.aborted) onLine(line);
+    }).catch(() => undefined);
+  }, 400);
   try {
     const stdout = await invoke<string>("sidecar_wait", { id });
     return { code: 0, stdout };
   } finally {
+    clearInterval(progressTimer);
     signal.removeEventListener("abort", abort);
   }
 };

@@ -56,3 +56,9 @@ Rust vertical today: center crop only (`scale=720:1280:force_original_aspect_rat
 - `docs/INTEGRATION.md` — Capture / replay handoff
 - `ARCHITECTURE.md` — storage and process layout
 - `DECISIONS.md` — integration decisions matrix
+
+## Local scanner job integration
+
+Point `TIPPY_STREAMERSTIP_REACT_ROOT` (or `streamerstipReactRoot`) at a scanner checkout with `abe7b2ef` or a compatible descendant. Enable `desktopVodIntelligence` locally. Keep the existing scanner dependencies and cached models available. The VOD panel accepts one authorized local recording, an output folder outside the recording folder, and a zero-based audio track. Its Process or resume action uses the same scanner identity and checkpoints when the source and options are unchanged.
+
+This is a bridge to the existing engine. Scanner job reports remain in the chosen work folder. Automatic integration of scanner encounter rows and Director exports into the Tauri media library is outstanding. No PowerShell shell code or additional model was copied into the product.

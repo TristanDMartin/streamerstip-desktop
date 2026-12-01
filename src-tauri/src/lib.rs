@@ -303,7 +303,20 @@ fn keychain_clear(service: String, account: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn sidecar_start(program: String, args: Vec<String>) -> Result<String, String> {
+fn sidecar_start(state: State<'_, AppState>, program: String, args: Vec<String>) -> Result<String, String> {
+    if args.get(2).map(String::as_str) == Some("job") {
+        if !state.flags.desktop_vod_intelligence {
+            return Err("desktop_vod_intelligence_disabled".to_string());
+        }
+        let root = flags::resolved_streamerstip_react_root(&state.flags)
+            .ok_or_else(|| "scanner_root_missing".to_string())?;
+        let expected = std::path::Path::new(&root).join("services/tippy-vod-scanner/src/cli.ts");
+        let cli = args.get(1).ok_or_else(|| "bad_cli".to_string())?;
+        let actual = std::fs::canonicalize(cli).map_err(|_| "bad_cli".to_string())?;
+        if actual != std::fs::canonicalize(expected).map_err(|_| "bad_cli".to_string())? {
+            return Err("bad_cli".to_string());
+        }
+    }
     sidecar::start(&program, &args)
 }
 
@@ -313,8 +326,14 @@ fn sidecar_cancel(id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn sidecar_wait(id: String) -> Result<String, String> {
-    sidecar::wait(&id)
+fn sidecar_progress(id: String) -> Option<String> {
+    sidecar::progress(&id)
+}
+
+#[tauri::command]
+async fn sidecar_wait(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || sidecar::wait(&id)).await
+        .map_err(|_| "sidecar_failed".to_string())?
 }
 
 #[tauri::command]
@@ -534,6 +553,7 @@ pub fn run() {
             sidecar_start,
             sidecar_cancel,
             sidecar_wait,
+            sidecar_progress,
             list_library,
             create_folder,
             rename_folder,

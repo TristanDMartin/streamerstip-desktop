@@ -1,44 +1,100 @@
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-static JOBS: OnceLock<Mutex<HashMap<String, Child>>> = OnceLock::new();
+struct Running {
+    child: Child,
+    output: JoinHandle<Vec<u8>>,
+    progress: Arc<Mutex<Option<String>>>,
+}
 
-fn jobs() -> &'static Mutex<HashMap<String, Child>> {
+static JOBS: OnceLock<Mutex<HashMap<String, Running>>> = OnceLock::new();
+
+fn jobs() -> &'static Mutex<HashMap<String, Running>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     validate(program, args)?;
-    let child = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
+        .env("HF_HUB_OFFLINE", "1")
+        .env("TRANSFORMERS_OFFLINE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "sidecar_failed".to_string())?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let progress = Arc::new(Mutex::new(None));
+    let update = Arc::clone(&progress);
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(stage) = line.strip_prefix("progress ") {
+                if let Ok(mut current) = update.lock() {
+                    *current = Some(stage.chars().take(500).collect());
+                }
+            }
+        }
+    });
+    let output = thread::spawn(move || {
+        let mut captured = Vec::new();
+        let mut buffer = [0; 8192];
+        while let Ok(count) = stdout.read(&mut buffer) {
+            if count == 0 { break; }
+            let remaining = 65_536usize.saturating_sub(captured.len());
+            captured.extend_from_slice(&buffer[..remaining.min(count)]);
+        }
+        captured
+    });
     let id = uuid::Uuid::new_v4().simple().to_string();
-    jobs().lock().map_err(|_| "sidecar_busy".to_string())?.insert(id.clone(), child);
+    jobs().lock().map_err(|_| "sidecar_busy".to_string())?
+        .insert(id.clone(), Running { child, output, progress });
     Ok(id)
 }
 
 pub fn cancel(id: &str) -> Result<(), String> {
     let mut map = jobs().lock().map_err(|_| "sidecar_busy".to_string())?;
-    let mut child = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
-    child.kill().map_err(|_| "sidecar_failed".to_string())?;
+    let mut running = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
+    drop(map);
+    #[cfg(windows)]
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
+        let _ = Command::new(taskkill).args(["/PID", &running.child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    if running.child.try_wait().map_err(|_| "sidecar_failed".to_string())?.is_none() {
+        running.child.kill().map_err(|_| "sidecar_failed".to_string())?;
+    }
+    let _ = running.child.wait();
     Ok(())
 }
 
+pub fn progress(id: &str) -> Option<String> {
+    let map = jobs().lock().ok()?;
+    let running = map.get(id)?;
+    let current = running.progress.lock().ok()?;
+    current.clone()
+}
+
 pub fn wait(id: &str) -> Result<String, String> {
-    let mut map = jobs().lock().map_err(|_| "sidecar_busy".to_string())?;
-    let child = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
-    let output = child.wait_with_output().map_err(|_| "sidecar_failed".to_string())?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let trimmed: String = stdout.chars().take(65_536).collect();
-    if output.status.success() {
-        return Ok(trimmed);
+    loop {
+        let mut map = jobs().lock().map_err(|_| "sidecar_busy".to_string())?;
+        let running = map.get_mut(id).ok_or_else(|| "sidecar_missing".to_string())?;
+        if let Some(status) = running.child.try_wait().map_err(|_| "sidecar_failed".to_string())? {
+            let running = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
+            drop(map);
+            let output = running.output.join().map_err(|_| "sidecar_failed".to_string())?;
+            return if status.success() { Ok(String::from_utf8_lossy(&output).into_owned()) }
+                else { Err(format!("sidecar_exit:{}", status.code().unwrap_or(-1))) };
+        }
+        drop(map);
+        thread::sleep(Duration::from_millis(100));
     }
-    Err(format!("sidecar_exit:{}", output.status.code().unwrap_or(-1)))
 }
 
 fn validate(program: &str, args: &[String]) -> Result<(), String> {
@@ -49,8 +105,21 @@ fn validate(program: &str, args: &[String]) -> Result<(), String> {
         return Err("bad_cli".to_string());
     }
     let command = args[2].as_str();
-    if !matches!(command, "authorize" | "scan" | "review" | "edit" | "label") {
+    if !matches!(command, "authorize" | "scan" | "review" | "edit" | "label" | "job") {
         return Err("bad_command".to_string());
+    }
+    if command == "job" {
+        let options = &args[3..];
+        if options.len() != 12 ||
+            options[0] != "--file" || options[2] != "--out" || options[4] != "--owner" ||
+            options[6] != "--desktop-local" || options[7] != "true" ||
+            options[8] != "--consent" || options[9] != "creator_authorized_local_file" ||
+            options[10] != "--audio-track" || options[11].parse::<u32>().is_err() ||
+            options[5].trim().is_empty() ||
+            !std::path::Path::new(&options[1]).is_absolute() || !std::path::Path::new(&options[3]).is_absolute()
+        {
+            return Err("bad_desktop_job".to_string());
+        }
     }
     for arg in args {
         let lower = arg.to_ascii_lowercase();

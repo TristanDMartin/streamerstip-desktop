@@ -76,6 +76,34 @@ export function planAuthorize(input: {
   }
 }
 
+export function planDesktopJob(input: {
+  enabled: boolean
+  paths: SidecarPaths
+  filePath: string
+  ownerId: string
+  authorized: boolean
+  audioTrack: number
+  mode: ProcessingMode
+  activity: ObsObservation
+  resources?: { suspendProcessing: boolean }
+}): PlanResult {
+  const gate = gatePaths(input.enabled, input.paths)
+  if (!gate.ok) return gate
+  if (!input.authorized) return { ok: false, reason: 'not_authorized' }
+  if (!isLocalPath(input.filePath) || !/\.(mp4|mkv|mov|webm)$/i.test(input.filePath)) return { ok: false, reason: 'remote_refused' }
+  if (!Number.isSafeInteger(input.audioTrack) || input.audioTrack < 0 || !input.ownerId.trim()) return { ok: false, reason: 'invalid_job_options' }
+  if (isInside(input.paths.workDir, parentOf(input.filePath))) return { ok: false, reason: 'output_inside_source' }
+  const decision = decideDesktopProcessing({ requestedMode: input.mode, obs: input.activity, gpu: UNKNOWN_GPU })
+  if (input.resources?.suspendProcessing || !decision.allowTranscription || input.activity.recording || input.activity.streaming) {
+    return { ok: false, reason: 'resources_suspended' }
+  }
+  return { ok: true, run: command(input.paths, [
+    'job', '--file', input.filePath, '--out', input.paths.workDir, '--owner', input.ownerId,
+    '--desktop-local', 'true', '--consent', 'creator_authorized_local_file',
+    '--audio-track', String(input.audioTrack),
+  ]) }
+}
+
 export function planScan(input: {
   enabled: boolean
   paths: SidecarPaths
