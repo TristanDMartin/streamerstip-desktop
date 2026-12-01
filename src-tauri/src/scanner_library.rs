@@ -28,8 +28,18 @@ pub struct ScannerEncounter {
     pub audio_track: Option<u32>,
     #[serde(default)]
     pub thumbnail_path: Option<PathBuf>,
+    #[serde(default)]
+    pub evidence_timeline: Vec<EvidencePoint>,
     #[serde(default, skip_serializing)]
     pub evidence: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidencePoint {
+    pub at_sec: f64,
+    pub kind: String,
+    pub text: String,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +109,7 @@ pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>>
                         } else { None }
                     });
                 }
+                row.evidence_timeline = evidence_timeline(&row, &frame_cache);
                 row.evidence = None;
                 row.job_dir = Some(dir.clone());
                 row.audio_track = Some(job.audio_track);
@@ -108,6 +119,31 @@ pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>>
     }
     if !matched { return Err(DesktopError::Message("No completed scanner manifest matched the recording".into())); }
     Ok(rows)
+}
+
+fn evidence_timeline(row: &ScannerEncounter, ocr_cache: &[serde_json::Value]) -> Vec<EvidencePoint> {
+    let mut points = Vec::new();
+    let evidence = row.evidence.as_ref();
+    let ocr = evidence.and_then(|value| value.get("ocr")).and_then(|value| value.as_array())
+        .map(Vec::as_slice).unwrap_or(ocr_cache);
+    let speech = evidence.and_then(|value| value.get("speech")).and_then(|value| value.as_array());
+    for (kind, time_key, observations) in [
+        ("Screen text", "timestampSec", ocr),
+        ("Speech", "startSec", speech.map(Vec::as_slice).unwrap_or_default()),
+    ] {
+        for observation in observations {
+            let Some(at_sec) = observation.get(time_key).and_then(|value| value.as_f64()) else { continue; };
+            let Some(text) = observation.get("text").and_then(|value| value.as_str()) else { continue; };
+            if !at_sec.is_finite() || at_sec < row.start_sec || at_sec >= row.end_sec || text.trim().is_empty() {
+                continue;
+            }
+            points.push(EvidencePoint { at_sec, kind: kind.into(), text: text.trim().chars().take(500).collect() });
+        }
+    }
+    points.sort_by(|a, b| a.at_sec.total_cmp(&b.at_sec));
+    points.dedup_by(|a, b| a == b);
+    points.truncate(100);
+    points
 }
 
 fn valid_id(id: &str) -> bool {

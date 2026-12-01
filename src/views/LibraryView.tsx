@@ -466,6 +466,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                 <LibraryCard
                   key={item.id}
                   item={item}
+                  showEvidence={highlights}
                   onExport={(options) => run(() => exportScannerEncounter({ ...options, itemId: item.id }))}
                   selected={selectedIds.has(item.id)}
                   onSelect={(event) => toggleSelect(event, index, item.id)}
@@ -731,6 +732,7 @@ function highlightClassification(encounter: NonNullable<LibraryItem["encounter"]
 function LibraryCard({
   onExport,
   item,
+  showEvidence,
   selected,
   onSelect,
   onRename,
@@ -742,6 +744,7 @@ function LibraryCard({
   onCopyPath,
 }: {
   item: LibraryItem;
+  showEvidence: boolean;
   onExport: (options: Omit<Parameters<typeof exportScannerEncounter>[0], "itemId">) => Promise<unknown>;
   selected: boolean;
   onSelect: (event: MouseEvent) => void;
@@ -830,6 +833,28 @@ function LibraryCard({
           <p><strong>{highlightClassification(encounter)}</strong> · {encounter.startSec.toFixed(2)}–{encounter.endSec.toFixed(2)} s</p>
           <p>{encounter.editorial?.explanation ?? encounter.reason}</p>
           {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
+          {showEvidence && (
+            <details>
+              <summary>Evidence timeline</summary>
+              {encounter.evidenceTimeline?.length ? (
+                <ol>
+                  {encounter.evidenceTimeline.map((point, index) => (
+                    <li key={index}>
+                      <button type="button" className="ghost" disabled={!canPreview} onClick={() => {
+                        setVersionId("");
+                        const player = video.current;
+                        if (player && Number.isFinite(player.duration)) {
+                          player.pause();
+                          player.currentTime = Math.min(point.atSec, player.duration);
+                        }
+                      }}>{point.atSec.toFixed(2)} s</button>
+                      <strong>{point.kind}</strong> {point.text}
+                    </li>
+                  ))}
+                </ol>
+              ) : <p>No timestamped evidence is saved for this encounter.</p>}
+            </details>
+          )}
           {canPreview && !trashed && encounter.outcome !== "false-positive" && (
             <div>
               <label>Director layout <select value={layout} onChange={(event) => setLayout(event.target.value as typeof layout)}>

@@ -344,6 +344,7 @@ export interface LibraryItem {
     endSec: number;
     outcome: "recommended" | "needs-review" | "false-positive";
     reason: string;
+    evidenceTimeline?: Array<{ atSec: number; kind: string; text: string }>;
     editorial?: {
       tier?: string;
       factual?: string;

@@ -129,7 +129,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] Canonical scanner result classifications, explanations, source previews and Director export actions share the Tauri media catalog.
 - [x] Dedicated AI Highlights workspace uses the existing desktop cards and accepts existing Quick Cut, Social Cut and Full Moment versions when the scanner supplies them.
-- [ ] Evidence timeline and timestamped signals from the scanner.
+- [x] Source-linked OCR and speech evidence timeline. Windows verified cached OCR text and seeking to its timestamp.
+- [ ] Extend the timeline to other scanner evidence types and verify with creator footage.
 - [ ] Expand Start, Expand End, and manual boundary edits persist and follow the clip into Director and the editor.
 - [ ] Creator feedback actions from the legacy review surface use the canonical feedback store.
 - [ ] Unified Processing Jobs view exposes scanner stage progress, cancel, interruption recovery and Resume Last Recording. Capture already has scanner progress and cancellation.
