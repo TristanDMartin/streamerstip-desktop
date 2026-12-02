@@ -354,6 +354,30 @@ fn cancel_director_render(state: State<'_, AppState>, project_id: String) {
 }
 
 #[tauri::command]
+async fn sample_source_layout(app: AppHandle, project_id: String) -> Result<Vec<Vec<u8>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
+        let media = project.media.first().ok_or("Import a recording first.")?;
+        let probe = media.probe.as_ref().ok_or("Wait for the recording to finish probing.")?;
+        let mut frames = Vec::new();
+        for fraction in [0.12, 0.38, 0.64, 0.88] {
+            let seek = format!("{:.3}", probe.duration_ms as f64 / 1000.0 * fraction);
+            let sample = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-timelimit", "8", "-ss", &seek, "-i", &media.original_path,
+                    "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=160:90,format=gray",
+                    "-threads", "1", "-f", "rawvideo", "-"])
+                .output().map_err(|err| err.to_string())?;
+            if !sample.status.success() || sample.stdout.len() != 160 * 90 {
+                return Err("Studio could not sample the recording layout.".into());
+            }
+            frames.push(sample.stdout);
+        }
+        Ok(frames)
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 async fn director_export_assembly(
     app: AppHandle, project_id: String, orientation: String, settings: Option<service::AssemblyLayout>,
     preview_only: Option<bool>,
@@ -643,6 +667,7 @@ pub fn run() {
             project_from_highlight,
             record_highlight_feedback,
             director_export_assembly,
+            sample_source_layout,
             cancel_director_render,
             list_library,
             create_folder,

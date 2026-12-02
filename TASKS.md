@@ -84,7 +84,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] Manual webcam and gameplay crops, stacked and floating layouts, gameplay-only and blurred options. Visually verified synthetic output frames.
 - [x] Source dimensions gate saved crop reuse. Safe full-frame fallback and camera-aware caption safe zones.
-- [ ] Reliable automatic webcam detection, same-resolution scene-layout changes, subject-aware reframing, and real-gameplay visual acceptance.
+- [x] Verify previously calibrated bordered webcam crops at matching resolution. A moved synthetic crop triggered the full-frame fallback on Windows.
+- [ ] Discover an uncalibrated creator webcam, distinguish it from in-game faces, handle borderless and transient layout changes, and validate on real gameplay.
 - [ ] Visual matrix in `ACCEPTANCE_TESTS.md`
 
 ## Phase 07 — Detailed AI Highlights experience
@@ -150,4 +151,5 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 ## Adaptive workspace acceptance
 
 - [x] Windows verified native-dimension preview, Fit/Fill, fullscreen, pixel-sized media, format-aware galleries, timeline zoom, real layer controls and preference persistence.
-- [ ] Physical display and DPI coverage, collapsible shell navigation, dedicated recordings gallery and remaining advanced timeline controls.
+- [x] Square gallery playback and generated poster on Windows. Native 1366×768 window validated on the physical 2560×1440 display at 96 DPI.
+- [ ] Additional physical DPI and monitor coverage, collapsible shell navigation, dedicated recordings gallery and advanced timeline controls.

@@ -3,6 +3,7 @@ import type { AssemblyLayout, ProbeInfo } from "../types";
 export interface CompositionProfile {
   geometry: string;
   settings: AssemblyLayout;
+  cameraBorder?: number[];
 }
 
 export function sourceGeometry(probe: ProbeInfo | null | undefined): string | null {
@@ -23,9 +24,9 @@ export function readCompositionProfiles(value: string | null): CompositionProfil
 }
 
 export function saveCompositionProfile(
-  profiles: CompositionProfile[], geometry: string, settings: AssemblyLayout,
+  profiles: CompositionProfile[], geometry: string, settings: AssemblyLayout, cameraBorder?: number[],
 ): CompositionProfile[] {
-  return [{ geometry, settings }, ...profiles.filter((profile) => profile.geometry !== geometry)];
+  return [{ geometry, settings, cameraBorder }, ...profiles.filter((profile) => profile.geometry !== geometry)];
 }
 
 export function matchingCompositionProfile(

@@ -1,10 +1,11 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Waveform } from "./Waveform";
+import { cameraBorderSignature, matchesCameraBorder } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
 import { useEffect, useRef, useState } from "react";
 
-import { cancelDirectorRender, pickVideo } from "../api";
+import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 const TRACKS = [
@@ -82,6 +83,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
     } catch { return null; }
   });
   const savedProfile = matchingCompositionProfile(profiles, geometry);
+  const [checkingLayout, setCheckingLayout] = useState(false);
   const independentCamera = Boolean(composition.cameraSource && !composition.cameraSource.hidden);
   const usesCamera = !composition.cameraSource && ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
   function changeLayer(key: "cameraSource" | "audioSource", change: Partial<IndependentSource>) {
@@ -636,14 +638,36 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
             </label>
           ))
         )}
-        <button type="button" className="ghost" disabled={!geometry || (usesCamera && !composition.facecam.trim())} onClick={() => {
+        <button type="button" className="ghost" disabled={checkingLayout || !geometry || (usesCamera && !composition.facecam.trim())} onClick={async () => {
           if (!geometry) return;
-          const next = saveCompositionProfile(profiles, geometry, { ...composition, cameraSource: undefined, audioSource: undefined });
-          localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
-          setProfiles(next);
+          setCheckingLayout(true);
+          try {
+            const border = usesCamera ? cameraBorderSignature(await sampleSourceLayout(project.projectId), composition.facecam) : null;
+            const next = saveCompositionProfile(profiles, geometry, { ...composition, cameraSource: undefined, audioSource: undefined }, border ?? undefined);
+            localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+            setProfiles(next);
+            setNote(usesCamera && !border ? "Saved the crop for manual review. The recording has no consistent camera border." : "Creator layout saved.");
+          } catch (error) { setNote(String(error)); }
+          finally { setCheckingLayout(false); }
         }}>Save creator layout</button>
-        <button type="button" className="ghost" disabled={!savedProfile}
-          onClick={() => savedProfile && setComposition({ ...DEFAULT_COMPOSITION, ...savedProfile.settings, cameraSource: composition.cameraSource, audioSource: composition.audioSource })}>Use saved layout</button>
+        <button type="button" className="ghost" disabled={!savedProfile || checkingLayout} onClick={async () => {
+          if (!savedProfile) return;
+          setCheckingLayout(true);
+          try {
+            const settings = savedProfile.settings;
+            if (["gaming", "gameplay-heavy", "balanced", "floating"].includes(settings.layout)) {
+              const border = savedProfile.cameraBorder && cameraBorderSignature(await sampleSourceLayout(project.projectId), settings.facecam);
+              if (!savedProfile.cameraBorder || !matchesCameraBorder(savedProfile.cameraBorder, border ?? null)) {
+                setComposition(previous => ({ ...previous, layout: "blurred", facecam: "", gameplay: "" }));
+                setNote("Camera placement could not be confirmed. Studio kept the full frame. Set the crop manually to use a webcam layout.");
+                return;
+              }
+            }
+            setComposition(previous => ({ ...DEFAULT_COMPOSITION, ...settings, cameraSource: previous.cameraSource, audioSource: previous.audioSource }));
+            setNote("Saved layout applied.");
+          } catch (error) { setNote(String(error)); }
+          finally { setCheckingLayout(false); }
+        }}>Use saved layout</button>
         {geometry && profiles.length > 0 && !savedProfile && <p className="notice">No saved crop matches {geometry}. Preview the full frame or set a new crop.</p>}
         {legacyProfile && !savedProfile && <button type="button" className="ghost" onClick={() => {
           setComposition({ ...DEFAULT_COMPOSITION, ...legacyProfile });
