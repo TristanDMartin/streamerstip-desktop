@@ -154,3 +154,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Windows verified native-dimension preview, Fit/Fill, fullscreen, pixel-sized media, format-aware galleries, timeline zoom, real layer controls and preference persistence.
 - [x] Square gallery playback and generated poster on Windows. Native 1366×768 window validated on the physical 2560×1440 display at 96 DPI.
 - [ ] Additional physical DPI and monitor coverage, collapsible shell navigation, dedicated recordings gallery and advanced timeline controls.
+
+## P0 Windows playback
+
+- [x] Reproduced and repaired audio-only WebView2 playback on legacy proxy and cross-drive MKV routes. Five local codec fixtures, cache restart, Recordings, editor, library orientations, cached AI Highlight, composition and restored export checked.
+- [ ] Founder workflow on fresh authorized gameplay, long OBS seeking and full version coverage. Comparable external runs require separate authorization.

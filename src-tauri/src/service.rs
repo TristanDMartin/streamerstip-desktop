@@ -1682,6 +1682,49 @@ pub fn export_scanner_encounter(
         vec![(row.id.clone(), path.to_string_lossy().into_owned(), probe)])
 }
 
+pub fn prepare_playback(state: &AppState, source_path: &str) -> DesktopResult<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    use std::sync::OnceLock;
+    static BUILD: OnceLock<Mutex<()>> = OnceLock::new();
+    let root = lock(&state.store).root().to_path_buf();
+    let path = Path::new(source_path);
+    let full = path.canonicalize().map_err(|_| DesktopError::Message("Locate the original recording to play it.".into()))?;
+    let snapshot = list_library(state)?;
+    let item = snapshot.items.iter().find(|item| item.source_path == source_path && item.trashed_at.is_none());
+    let managed = root.join("projects").canonicalize().is_ok_and(|projects| full.starts_with(projects));
+    if item.is_none() && !managed {
+        return Err(DesktopError::Message("This recording is no longer in the library.".into()));
+    }
+    if !full.is_file() { return Err(DesktopError::Message("Locate the original recording to play it.".into())); }
+    let metadata = std::fs::metadata(&full)?;
+    let mut digest = std::collections::hash_map::DefaultHasher::new();
+    full.hash(&mut digest);
+    metadata.len().hash(&mut digest);
+    metadata.modified()?.hash(&mut digest);
+    let copy = root.join("playback").join(format!("h264-v1-{:016x}.mp4", digest.finish()));
+    let _build = lock(BUILD.get_or_init(|| Mutex::new(())));
+    let probe = state.engine.probe(&full).map_err(|err| DesktopError::Message(err.to_string()))?;
+    if probe.width == 0 || probe.height == 0 || probe.duration_ms == 0 {
+        return Err(DesktopError::Message("This file has no usable video stream.".into()));
+    }
+    if let Some(proxy) = item.and_then(|item| match (&item.project_id, &item.media_id) {
+        (Some(project_id), Some(media_id)) => lock(&state.store).load_project(project_id).ok()
+            .and_then(|project| project.media.into_iter().find(|media| media.media_id == *media_id && media.original_path == source_path))
+            .and_then(|media| media.proxy_path).map(PathBuf::from),
+        _ => None,
+    }) {
+        let fresh = std::fs::metadata(&proxy).and_then(|info| info.modified())
+            .is_ok_and(|modified| metadata.modified().is_ok_and(|source_modified| modified >= source_modified));
+        if fresh && state.engine.probe(&proxy).is_ok_and(|info| info.video_codec == "h264" && info.width > 0 &&
+            info.height > 0 && (!probe.has_audio() || info.has_audio()) && info.duration_ms.abs_diff(probe.duration_ms) <= 250) {
+            return Ok(proxy);
+        }
+    }
+    state.engine.create_proxy(&full, &copy, probe.duration_ms, probe.has_audio(), &mut |_| {})
+        .map_err(|err| DesktopError::Message(err.to_string()))?;
+    Ok(copy)
+}
+
 pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {
     let store = lock(&state.store);
     let mut library = lock(&state.library);

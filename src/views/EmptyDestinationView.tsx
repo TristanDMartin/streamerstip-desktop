@@ -23,10 +23,6 @@ const COPY: Record<string, { title: string; lede: string }> = {
     title: "Processing Jobs",
     lede: "Jobs run per project. A global processing queue view is not wired yet.",
   },
-  recordings: {
-    title: "Recordings",
-    lede: "Original recordings index through Library and projects. A recordings-only view is not wired yet.",
-  },
 };
 
 interface EmptyDestinationViewProps {

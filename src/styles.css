@@ -1950,3 +1950,12 @@ textarea:focus,
   .app-shell { grid-template-columns: 145px minmax(0, 1fr); }
   .brand-lockup { min-width: 0; }
 }
+
+.playback-notice { padding: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.editor-stage .playback-notice, .preview-frame .playback-notice {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  background: var(--glass-fill-strong);
+}
+.preview-frame { position: relative; }

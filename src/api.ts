@@ -34,6 +34,10 @@ export function pickVideo(audio = false): Promise<string | null> {
   return invoke<string | null>("pick_video", { audio });
 }
 
+export function preparePlayback(sourcePath: string): Promise<string> {
+  return invoke<string>("prepare_playback", { sourcePath });
+}
+
 export function importVideo(projectId: string, path: string): Promise<Project> {
   return invoke<Project>("import_video", { projectId, path });
 }

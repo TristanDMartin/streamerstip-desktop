@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { CompatibleVideo } from "./CompatibleVideo";
 import { Waveform } from "./Waveform";
 import { cameraBorderSignature, matchesCameraBorder } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
@@ -35,7 +36,6 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
     ) ?? null;
   const media = project.media[0] ?? null;
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [originalPreview, setOriginalPreview] = useState(false);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(160, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 260)));
@@ -138,10 +138,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
     (sequence?.editor.overlayText.trim().length ?? 0) > 0 &&
     playhead >= (sequence?.editor.overlayStartMs ?? 0) &&
     playhead < (sequence?.editor.overlayEndMs ?? 0);
-  const preview =
-    media?.proxyPath && previewOrigin && !originalPreview
-      ? `${previewOrigin}/v/${encodeURIComponent(media.proxyPath)}`
-      : media && (project.originEncounterId || originalPreview) ? convertFileSrc(media.originalPath) : "";
+  const preview = media ? convertFileSrc(media.originalPath) : "";
   const latest = project.tippyContext.versions.at(-1);
 
   useEffect(() => {
@@ -301,24 +298,21 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
       </div>
       <AdaptivePreview label="Source playback" mediaKey={preview}>
       <div className={stageClass}>
-        {preview ? (
-          <video
+        {preview && media ? (
+          <CompatibleVideo
+            sourcePath={media.originalPath}
             ref={videoRef}
             className="editor-video"
             data-testid="editor-preview"
             src={preview}
-            onLoadedMetadata={(event) => {
-              if (!event.currentTarget.videoWidth && media?.probe?.width && !originalPreview) setOriginalPreview(true);
-              else seek(0);
-            }}
-            onError={() => { if (media?.proxyPath && !originalPreview) setOriginalPreview(true); }}
+            onLoadedMetadata={() => seek(0)}
             onPlay={(event) => monitorPlayback(event.currentTarget)}
             onPause={() => cancelAnimationFrame(playbackFrame.current)}
             onSeeked={(event) => syncPlayback(event.currentTarget)}
             onClick={togglePlay}
           />
         ) : (
-          <p className="empty">The preview appears after the proxy is ready.</p>
+          <p className="empty">Import a video to preview the recording.</p>
         )}
         {showCaption ? <p className="editor-caption">{caption?.text}</p> : null}
         {showOverlay ? (
@@ -739,7 +733,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         <details>
           <summary>Play last composition preview</summary>
           <AdaptivePreview label="Edited composition preview" mediaKey={sequence.previewPath}>
-            <video controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
+            <CompatibleVideo key={sequence.previewPath} sourcePath={sequence.previewPath} controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
           </AdaptivePreview>
         </details>
       )}
@@ -747,7 +741,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         <details>
           <summary>Play last rendered edit</summary>
           <AdaptivePreview label="Exported video" mediaKey={rendered.exportId}>
-            <video controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
+            <CompatibleVideo key={rendered.path} sourcePath={rendered.path} controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
           </AdaptivePreview>
         </details>
       )}

@@ -13,7 +13,8 @@ export type LibraryNavFilter =
   | "horizontal"
   | "vertical"
   | "square"
-  | "folders";
+  | "folders"
+  | "recordings";
 
 export type PlaceholderDestinationId =
   | "review"
@@ -21,8 +22,7 @@ export type PlaceholderDestinationId =
   | "analytics"
   | "brand"
   | "video-editor"
-  | "processing-jobs"
-  | "recordings";
+  | "processing-jobs";
 
 export interface FounderNavItem {
   id: string;
@@ -50,7 +50,7 @@ export const FOUNDER_NAV: readonly FounderNavItem[] = [
   { id: "ai-highlights", label: "AI Highlights", testId: "ai-highlights", target: { kind: "highlights" } },
   { id: "video-editor", label: "Video Editor", testId: "video-editor", target: { kind: "placeholder", id: "video-editor" } },
   { id: "processing-jobs", label: "Processing Jobs", testId: "processing-jobs", target: { kind: "placeholder", id: "processing-jobs" } },
-  { id: "recordings", label: "Recordings", testId: "recordings", target: { kind: "placeholder", id: "recordings" } },
+  { id: "recordings", label: "Recordings", testId: "recordings", target: { kind: "library", filter: "recordings" } },
   { id: "review", label: "Review", testId: "review", target: { kind: "placeholder", id: "review" } },
   { id: "planner", label: "Planner", testId: "planner", target: { kind: "placeholder", id: "planner" } },
   { id: "analytics", label: "Analytics", testId: "analytics", target: { kind: "placeholder", id: "analytics" } },

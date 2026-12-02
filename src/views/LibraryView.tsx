@@ -1,3 +1,4 @@
+import { CompatibleVideo } from "../components/CompatibleVideo";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { DragEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -332,7 +333,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     <section className="workspace library-view" data-testid={highlights ? "ai-highlights-view" : "library-view"}>
       <header className="page-head">
         {!highlights && <p className="eyebrow">Library</p>}
-        <h1>{highlights ? "AI Highlights" : "Media library"}</h1>
+        <h1>{highlights ? "AI Highlights" : initialFilter === "recordings" ? "Recordings" : "Media library"}</h1>
         {!highlights && (
           <p className="lede">
             Folders are labels. Original recordings stay where they are. Trash is recoverable.
@@ -385,6 +386,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
             data-testid="library-filter"
           >
             <option value="all">All media</option>
+            <option value="recordings">Recordings</option>
             <option value="favorites">Favorites</option>
             <option value="unfiled">Unfiled</option>
             <option value="trash">Trash</option>
@@ -838,7 +840,10 @@ function LibraryCard({
       }}
     >
       {canPreview ? (
-        <video
+        <CompatibleVideo
+          key={item.sourcePath}
+          sourcePath={item.sourcePath}
+          deferRepair
           ref={video}
           onLoadedMetadata={(event) => {
             if (range) event.currentTarget.currentTime = Math.min(range.startSec, event.currentTarget.duration);

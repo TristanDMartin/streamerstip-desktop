@@ -435,6 +435,16 @@ async fn director_export_encounter(
 }
 
 #[tauri::command]
+async fn prepare_playback(app: AppHandle, source_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let copy = service::prepare_playback(state.inner(), &source_path).map_err(|err| err.to_string())?;
+        app.asset_protocol_scope().allow_file(&copy).map_err(|err| err.to_string())?;
+        Ok(copy.to_string_lossy().into_owned())
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 fn list_library(app: AppHandle, state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
     let snapshot = service::list_library(state.inner()).map_err(|err| err.to_string())?;
     let scope = app.asset_protocol_scope();
@@ -670,6 +680,7 @@ pub fn run() {
             sample_source_layout,
             cancel_director_render,
             list_library,
+            prepare_playback,
             create_folder,
             rename_folder,
             move_folder,

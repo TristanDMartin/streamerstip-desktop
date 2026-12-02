@@ -121,3 +121,7 @@ Studio now samples four source frames when a creator saves or applies a composit
 ## Windows OBS replay verification
 
 The isolated OBS 32.0.4 profile exposed asynchronous activation of its replay buffer. Studio now polls for actual readiness before reporting success. Windows authenticated to OBS WebSocket, started the replay buffer and saved a synthetic color-scene replay from the local simulated chat trigger. Physical audio inputs were muted. FFprobe verified the replay file. The 19 focused Capture tests passed. This did not exercise live Twitch chat or creator setup.
+
+## P0 Windows playback stabilization
+
+WebView2 returned readyState 4 and played audio while reporting zero video width on the legacy MPEG-4 Part 2 project proxy and a cross-drive MKV with a percent-encoded name. The media server returned HTTP 206 for range requests. Studio now uses the original when supported, pauses audio-only failures, and offers validated H.264 Media Foundation playback copies. Temporary copies are validated before replacement, and the cached copy preserves the fixture two audio tracks. Windows verified five source formats, seeking, cached highlight, composition and export playback, folder filing and Trash restore, and reuse after restart. Typecheck, native build, 78 frontend and 79 Rust tests passed. The founder originals directory contained no fresh gameplay. The shared Director and work.mp4 were not modified. Release remains NO-GO.

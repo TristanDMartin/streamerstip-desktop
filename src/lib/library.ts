@@ -71,6 +71,7 @@ export function visibleLibraryItems(
     return trashedItems(items);
   }
   const live = activeItems(items);
+  if (filter === "recordings") return live.filter((item) => item.kind === "original");
   if (filter === "favorites") {
     return live.filter((item) => item.favorite);
   }

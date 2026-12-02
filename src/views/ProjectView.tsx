@@ -1,3 +1,4 @@
+import { CompatibleVideo } from "../components/CompatibleVideo";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
@@ -239,17 +240,16 @@ function MediaStage({
     }
     videoRef.current.currentTime = seekMs / 1000;
   }, [seekMs, seekToken]);
-  const preview = media.proxyPath
-    ? `${previewOrigin}/v/${encodeURIComponent(media.proxyPath)}`
-    : "";
+  const preview = convertFileSrc(media.originalPath);
   const thumb = media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : "";
   const probe = media.probe;
 
   return (
     <div className="media-stage">
       <div className="preview-frame">
-        {preview && previewOrigin ? (
-          <video
+        {preview ? (
+          <CompatibleVideo
+            sourcePath={media.originalPath}
             ref={videoRef}
             key={preview}
             data-testid="preview"
@@ -266,7 +266,7 @@ function MediaStage({
             }}
           />
         ) : (
-          <p className="empty">Proxy preview appears when the proxy job finishes.</p>
+          <p className="empty">The recording is unavailable.</p>
         )}
       </div>
       <div className="media-side">
@@ -323,6 +323,7 @@ function MediaStage({
         exports={exports}
         previewOrigin={previewOrigin}
         sourcePreview={preview}
+        originalPath={media.originalPath}
         onUndo={onUndoShort}
         onAccept={onAcceptShort}
         onExport={onExportShort}
@@ -448,6 +449,7 @@ function Shorts({
   exports,
   previewOrigin,
   sourcePreview,
+  originalPath,
   onUndo,
   onAccept,
   onExport,
@@ -457,6 +459,7 @@ function Shorts({
   exports: ExportRecord[];
   previewOrigin: string;
   sourcePreview: string;
+  originalPath: string;
   onUndo: (sequenceId: string) => Promise<void>;
   onAccept: (sequenceId: string) => Promise<void>;
   onExport: (sequenceId: string) => Promise<void>;
@@ -547,7 +550,8 @@ function Shorts({
         <div className="short-layout">
           <div className={portrait ? "short-stage portrait" : "short-stage"}>
             {portrait || sourcePreview ? (
-              <video
+              <CompatibleVideo
+                sourcePath={portrait ? previewPath : originalPath}
                 ref={videoRef}
                 key={`${portrait || sourcePreview}|${previewStamp}|${selected.aspectRatio}|${selected.captions.length}`}
                 data-testid="short-preview"

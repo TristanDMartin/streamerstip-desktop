@@ -57,3 +57,25 @@ Local First stays on. `desktopAutoReframe` stays false until these can be demons
 ## Adaptive media UI
 
 Validate the running Windows app with authorized media at 1366×768, 1920×1080, 2560×1440, 3840×2160, ultrawide, smaller resized windows and supported display scaling. Verify both themes and persistence after restart. Use actual horizontal, portrait, square and ultrawide media. Check visible controls and undistorted Fit playback, deliberate cropping in Fill, native-size scrolling, fullscreen, safe guides and preview height. Inspect mixed and orientation-specific galleries. Exercise timeline height, zoom, scrolling, layer actions and collapsed settings with real project data. Capture representative screenshots and verify exported media separately.
+
+## Playback and founder acceptance
+
+Use the local Windows Tauri build with original recordings the creator has authorized. Begin with source playback and seek near the beginning, middle and end. Verify visible picture, audio tracks, timestamps, folder and recording playback, AI Highlights, editor, composition preview and exported playback. Confirm restart persistence and use an isolated generated asset for Trash and restore. Record exact codec, container, dimensions, frame rate, track count, drive and whether WebView2 used the original or the playback copy. Short engineering fixtures do not establish long-recording reliability or creator quality.
+
+## Comparable creator evaluation
+
+Reuse the existing scanner fresh-recording blind-review workflow. Keep the authorized source, version, independent label set and source timecodes fixed. Use a different reviewer or blinded review pass for candidate clips. Compare Eklipse and OpusClip on highlights and short-form output. Compare Medal on capture and library workflows, marking unavailable comparable tasks as such. Do not submit footage to an external service without separate authorization.
+
+Use the same matching rule and sample count for precision, recall, false positives, duplicates and absolute boundary error. Record webcam placement, gameplay visibility, caption correctness and timing, elapsed time, CPU/GPU use where observable, export failures, corrective edits and would-post preference. Record product version and settings. Keep engineering results separate from creator judgments.
+
+## Windows playback compatibility observed
+
+| Fixture | WebView2 result |
+| --- | --- |
+| MP4, H.264, 1920?1080, 60 fps | Original picture and seek |
+| MP4, H.264, 3840?2160, 30 fps | Original picture and seek |
+| MOV, HEVC, 2560?1440, 30 fps | 960?540 H.264 playback copy, seek passed |
+| MKV, AV1, 640?360, 30 fps, silent | Original picture and seek |
+| MKV, MPEG-4 Part 2, 640?360, 30 fps, two AAC tracks, E: drive and punctuation in path | Validated H.264 copy, both audio tracks retained, seek and reuse after restart passed |
+
+Windows playback repair requires a local FFmpeg build with Media Foundation H.264 encoding (h264_mf). The local debug build was launched with that dependency on its process PATH. These short synthetic results do not establish sustained playback or seeking on long recordings, hardware-decoder coverage, arbitrary OBS encodings, or playback of each editorial variant.
