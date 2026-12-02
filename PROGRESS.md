@@ -105,3 +105,7 @@ Windows verified reuse on matching geometry, rejected applying a landscape profi
 ## Timed overlay rendering
 
 Windows set a 0.90–2.10 second title on the previously cut synthetic highlight and exported it through Director. The output contains adjoining overlay intervals on the two kept clips and retains the styled caption as a separate layer. A frame at 1.50 seconds visibly contains both. Windows native build and typecheck passed, with 76 frontend and 79 Rust tests. The standalone creator originals folder is empty, so no fresh real gameplay acceptance was run. Release remains NO-GO.
+
+## Independent Studio sources and render recovery
+
+Windows native file pickers attached independent camera and audio files. Offsets survived restart. A synthetic rendered cut visually showed the camera before and after the removed section only while its source was available. Decoded audio was silent before the configured delay and measured approximately 1097 Hz on both sides of the cut against the 1100 Hz fixture. Decoded preview and export checksums matched. Windows rejected a concurrent render, cancelled an in-progress render, and cleaned the active worker and temporary files. A forced desktop exit during render also cleaned partial output. After restart one retried result was indexed and no abandoned library row remained. Build, typecheck, 76 frontend tests and 79 native tests passed. Real gameplay, automatic webcam classification and same-resolution layout changes remain open.

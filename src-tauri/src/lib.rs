@@ -100,13 +100,15 @@ fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) 
 }
 
 #[tauri::command]
-async fn pick_video(app: AppHandle) -> Result<Option<String>, String> {
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v"])
-        .set_title("Import video")
-        .blocking_pick_file();
+async fn pick_video(app: AppHandle, audio: Option<bool>) -> Result<Option<String>, String> {
+    let picker = app.dialog().file();
+    let picked = if audio.unwrap_or(false) {
+        picker.add_filter("Audio", &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mkv"])
+            .set_title("Choose audio source").blocking_pick_file()
+    } else {
+        picker.add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v"])
+            .set_title("Import video").blocking_pick_file()
+    };
     match picked {
         Some(path) => Ok(Some(
             path.into_path()
@@ -344,6 +346,11 @@ async fn sidecar_wait(app: tauri::AppHandle, id: String) -> Result<String, Strin
         }
         Ok(output)
     }).await.map_err(|_| "sidecar_failed".to_string())?
+}
+
+#[tauri::command]
+fn cancel_director_render(state: State<'_, AppState>, project_id: String) {
+    service::cancel_director_render(state.inner(), &project_id);
 }
 
 #[tauri::command]
@@ -638,6 +645,7 @@ pub fn run() {
             project_from_highlight,
             record_highlight_feedback,
             director_export_assembly,
+            cancel_director_render,
             list_library,
             create_folder,
             rename_folder,

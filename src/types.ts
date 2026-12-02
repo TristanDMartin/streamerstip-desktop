@@ -105,7 +105,20 @@ export interface EditorState {
   redo?: unknown[];
 }
 
+export interface IndependentSource {
+  path: string;
+  offsetMs: number;
+  hidden?: boolean;
+  crop?: string;
+  gain?: number;
+  muted?: boolean;
+  fadeInMs?: number;
+  fadeOutMs?: number;
+}
+
 export interface AssemblyLayout {
+  cameraSource?: IndependentSource;
+  audioSource?: IndependentSource;
   layout: "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred";
   facecam: string;
   gameplay: string;

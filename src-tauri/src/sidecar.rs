@@ -68,17 +68,24 @@ pub fn cancel(id: &str) -> Result<(), String> {
     let mut map = jobs().lock().map_err(|_| "sidecar_busy".to_string())?;
     let mut running = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
     drop(map);
+    terminate_tree(&mut running.child);
+    Ok(())
+}
+
+pub(crate) fn terminate_tree(child: &mut Child) {
     #[cfg(windows)]
     if let Ok(root) = std::env::var("SystemRoot") {
         let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
-        let _ = Command::new(taskkill).args(["/PID", &running.child.id().to_string(), "/T", "/F"])
+        let _ = Command::new(taskkill).args(["/PID", &child.id().to_string(), "/T", "/F"])
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
-    if running.child.try_wait().map_err(|_| "sidecar_failed".to_string())?.is_none() {
-        running.child.kill().map_err(|_| "sidecar_failed".to_string())?;
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
-    let _ = running.child.wait();
-    Ok(())
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 pub fn scanner_job(id: &str) -> Option<crate::scanner_library::ScannerJob> {

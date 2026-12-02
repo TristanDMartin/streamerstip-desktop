@@ -30,12 +30,16 @@ export function openProject(projectId: string): Promise<Project> {
   return invoke<Project>("open_project", { projectId });
 }
 
-export function pickVideo(): Promise<string | null> {
-  return invoke<string | null>("pick_video");
+export function pickVideo(audio = false): Promise<string | null> {
+  return invoke<string | null>("pick_video", { audio });
 }
 
 export function importVideo(projectId: string, path: string): Promise<Project> {
   return invoke<Project>("import_video", { projectId, path });
+}
+
+export function cancelDirectorRender(projectId: string): Promise<void> {
+  return invoke<void>("cancel_director_render", { projectId });
 }
 
 export function exportAssembly(projectId: string, orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly = false): Promise<Project> {

@@ -3,7 +3,8 @@ import { Waveform } from "./Waveform";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
 import { useEffect, useRef, useState } from "react";
 
-import type { AssemblyLayout, EditorClip, Project, TimelineEdit } from "../types";
+import { cancelDirectorRender, pickVideo } from "../api";
+import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 const TRACKS = [
   { id: "v1", label: "Video 1" },
@@ -77,7 +78,21 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
     } catch { return null; }
   });
   const savedProfile = matchingCompositionProfile(profiles, geometry);
-  const usesCamera = ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
+  const independentCamera = Boolean(composition.cameraSource && !composition.cameraSource.hidden);
+  const usesCamera = !composition.cameraSource && ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
+  function changeLayer(key: "cameraSource" | "audioSource", change: Partial<IndependentSource>) {
+    setComposition(previous => {
+      const current = previous[key];
+      return current ? { ...previous, [key]: { ...current, ...change } } : previous;
+    });
+  }
+
+  async function chooseLayer(key: "cameraSource" | "audioSource") {
+    try {
+      const path = await pickVideo(key === "audioSource");
+      if (path) setComposition(previous => ({ ...previous, [key]: { path, offsetMs: 0 } }));
+    } catch (error) { setNote(String(error)); }
+  }
   const rendered = project.exports.filter((item) => item.sequenceId === sequence?.sequenceId).at(-1);
   const duration = Math.max(
     project.originEncounterId ? 0 : media?.probe?.durationMs ?? 0,
@@ -531,9 +546,53 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         </div>
       )}
       <fieldset className="editor-tools">
+        <legend>Independent sources</legend>
+        <button type="button" className="ghost" onClick={() => void chooseLayer("cameraSource")}>Choose camera file</button>
+        <button type="button" className="ghost" onClick={() => void chooseLayer("audioSource")}>Choose audio file</button>
+        {(["cameraSource", "audioSource"] as const).map((key) => {
+          const layer = composition[key];
+          if (!layer) return null;
+          const label = key === "cameraSource" ? "Camera" : "Independent audio";
+          return (
+            <div key={key}>
+              <p className="notice" title={layer.path}>{label}: {layer.path.split(/[\\/]/).pop()}</p>
+              <label>{label} offset (ms)
+                <input type="number" value={layer.offsetMs} onChange={(event) =>
+                  changeLayer(key, { offsetMs: Math.round(event.currentTarget.valueAsNumber || 0) })} />
+              </label>
+              {key === "cameraSource" ? (
+                <>
+                  <label><input type="checkbox" checked={!layer.hidden} onChange={(event) =>
+                    changeLayer(key, { hidden: !event.currentTarget.checked })} /> Show camera</label>
+                  <label>Independent camera crop (%)
+                    <input value={layer.crop ?? ""} placeholder="Optional x,y,width,height" onChange={(event) =>
+                      changeLayer(key, { crop: event.currentTarget.value })} />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label><input type="checkbox" checked={layer.muted ?? false} onChange={(event) =>
+                    changeLayer(key, { muted: event.currentTarget.checked })} /> Mute independent audio</label>
+                  {([
+                    ["gain", "Independent volume (%)", 200, 100],
+                    ["fadeInMs", "Independent fade in (ms)", 5000, 0],
+                    ["fadeOutMs", "Independent fade out (ms)", 5000, 0],
+                  ] as const).map(([field, title, max, fallback]) => (
+                    <label key={field}>{title}<input type="number" min={0} max={max} value={layer[field] ?? fallback}
+                      onChange={(event) => changeLayer(key, { [field]: Math.max(0, Math.min(max, event.currentTarget.valueAsNumber || 0)) })} /></label>
+                  ))}
+                </>
+              )}
+              <button type="button" className="ghost" onClick={() =>
+                setComposition((previous) => ({ ...previous, [key]: undefined }))}>Remove {label.toLowerCase()}</button>
+            </div>
+          );
+        })}
+      </fieldset>
+      <fieldset className="editor-tools">
         <legend>Vertical composition</legend>
         <label>Layout
-          <select value={composition.layout} onChange={(event) =>
+          <select disabled={Boolean(composition.cameraSource)} value={composition.layout} onChange={(event) =>
             setComposition({ ...composition, layout: event.target.value as AssemblyLayout["layout"] })}>
             <option value="full">Fit original frame</option>
             <option value="gaming">Gaming (30/70)</option>
@@ -544,13 +603,14 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
             <option value="blurred">Gameplay with blurred background</option>
           </select>
         </label>
+        {independentCamera && <p className="notice">Independent camera uses floating placement.</p>}
         {usesCamera && <label>Webcam crop (%) <input value={composition.facecam}
           placeholder="x,y,width,height" onChange={(event) =>
             setComposition({ ...composition, facecam: event.target.value })} /></label>}
-        {composition.layout !== "full" && <label>Gameplay crop (%) <input value={composition.gameplay}
+        {(composition.layout !== "full" || independentCamera) && <label>Gameplay crop (%) <input value={composition.gameplay}
           placeholder="Optional x,y,width,height" onChange={(event) =>
             setComposition({ ...composition, gameplay: event.target.value })} /></label>}
-        {composition.layout === "floating" && (
+        {(independentCamera || composition.layout === "floating") && (
           ([
             ["cameraSize", "Camera size", 15, 55],
             ["cameraX", "Camera horizontal position", 0, 100],
@@ -564,12 +624,12 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         )}
         <button type="button" className="ghost" disabled={!geometry || (usesCamera && !composition.facecam.trim())} onClick={() => {
           if (!geometry) return;
-          const next = saveCompositionProfile(profiles, geometry, composition);
+          const next = saveCompositionProfile(profiles, geometry, { ...composition, cameraSource: undefined, audioSource: undefined });
           localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
           setProfiles(next);
         }}>Save creator layout</button>
         <button type="button" className="ghost" disabled={!savedProfile}
-          onClick={() => savedProfile && setComposition({ ...DEFAULT_COMPOSITION, ...savedProfile.settings })}>Use saved layout</button>
+          onClick={() => savedProfile && setComposition({ ...DEFAULT_COMPOSITION, ...savedProfile.settings, cameraSource: composition.cameraSource, audioSource: composition.audioSource })}>Use saved layout</button>
         {geometry && profiles.length > 0 && !savedProfile && <p className="notice">No saved crop matches {geometry}. Preview the full frame or set a new crop.</p>}
         {legacyProfile && !savedProfile && <button type="button" className="ghost" onClick={() => {
           setComposition({ ...DEFAULT_COMPOSITION, ...legacyProfile });
@@ -627,7 +687,13 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           onClick={() => void exportSequence("vertical")}>Export edited vertical</button>
         <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
           onClick={() => void exportSequence("vertical", true)}>Render composition preview</button>
-        {exporting && <span role="status">Director is rendering…</span>}
+        {exporting && (
+          <>
+            <span role="status">Director is rendering…</span>
+            <button type="button" className="ghost" onClick={() =>
+              void cancelDirectorRender(project.projectId).catch(error => setNote(String(error)))}>Cancel render</button>
+          </>
+        )}
       </div>
       {sequence.previewPath && previewOrigin && (
         <details>

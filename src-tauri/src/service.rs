@@ -1340,6 +1340,92 @@ pub struct AssemblyLayout {
     fade_in_ms: Option<f64>,
     fade_out_ms: Option<f64>,
     audio_track: Option<u32>,
+    camera_source: Option<serde_json::Value>,
+    audio_source: Option<serde_json::Value>,
+}
+
+struct DirectorRun<'a> {
+    state: &'a AppState,
+    key: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl<'a> DirectorRun<'a> {
+    fn start(state: &'a AppState, project_id: &str) -> DesktopResult<Self> {
+        let key = format!("director:{project_id}");
+        let mut active = lock(&state.cancels);
+        if active.contains_key(&key) {
+            return Err(DesktopError::Message("A Director render is already running for this project.".into()));
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        active.insert(key.clone(), Arc::clone(&cancelled));
+        Ok(Self { state, key, cancelled })
+    }
+
+    fn check(&self) -> DesktopResult<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err(DesktopError::Message("Director render cancelled.".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for DirectorRun<'_> {
+    fn drop(&mut self) {
+        lock(&self.state.cancels).remove(&self.key);
+    }
+}
+
+pub fn cancel_director_render(state: &AppState, project_id: &str) {
+    if let Some(flag) = lock(&state.cancels).get(&format!("director:{project_id}")) {
+        flag.store(true, Ordering::Release);
+    }
+}
+
+fn remove_director_partial(directory: &Path) {
+    for name in ["captions.srt", "vertical.ass", "horizontal.ass", "vertical.mp4",
+                 "horizontal.mp4", "director-render.json", "thumbnail.jpg"] {
+        let _ = std::fs::remove_file(directory.join(name));
+    }
+    let _ = std::fs::remove_dir(directory);
+}
+
+fn run_director_worker(
+    worker: &Path, request: &Path, output: &Path, log: &Path, run: &DirectorRun<'_>,
+) -> DesktopResult<()> {
+    let result = (|| {
+        run.check()?;
+        let stderr = std::fs::File::create(log)?;
+        let mut command = std::process::Command::new("node");
+        command.arg("--experimental-strip-types").arg(worker).arg(request)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(stderr);
+        #[cfg(unix)] {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn()?;
+        loop {
+            if let Err(error) = run.check() {
+                crate::sidecar::terminate_tree(&mut child);
+                return Err(error);
+            }
+            if let Some(status) = child.try_wait()? {
+                if status.success() {
+                    run.check()?;
+                    return Ok(());
+                }
+                let detail: String = std::fs::read_to_string(log).unwrap_or_default()
+                    .chars().take(1200).collect();
+                return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+    })();
+    let _ = std::fs::remove_file(log);
+    let _ = std::fs::remove_file(request);
+    if result.is_err() { remove_director_partial(output); }
+    result
 }
 
 pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, settings: AssemblyLayout, preview_only: bool) -> DesktopResult<Project> {
@@ -1347,6 +1433,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     if !matches!(orientation, "horizontal" | "vertical") {
         return Err(error("Choose horizontal or vertical export."));
     }
+    let run = DirectorRun::start(state, project_id)?;
     let layout = if orientation == "horizontal" || settings.layout.is_empty() { "full" } else { &settings.layout };
     if !matches!(layout, "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred") {
         return Err(error("Choose a supported Director layout."));
@@ -1413,11 +1500,11 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     let output_dir = dir.join(&id);
     let request_path = dir.join(format!("{id}.json"));
     crate::atomic::write_json(&request_path, &json!({
-        "source": media.original_path, "ownerId": project.owner_id, "consentId": id,
+        "source": media.original_path, "ownerId": project.owner_id, "consentId": id, "watchDesktop": true,
         "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
         "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
         "facecam": if layout == "full" { "" } else { &settings.facecam },
-        "gameplay": if layout == "full" { "" } else { &settings.gameplay },
+        "gameplay": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.gameplay },
         "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
         "captionFont": settings.caption_font,
         "captionColor": settings.caption_color,
@@ -1429,17 +1516,12 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         "fadeInMs": settings.fade_in_ms,
         "fadeOutMs": settings.fade_out_ms,
         "audioTrack": settings.audio_track,
+        "cameraSource": settings.camera_source,
+        "audioSource": settings.audio_source,
         "timeline": { "continuous": { "startSec": segments[0]["startSec"], "endSec": seconds(last_source_end) },
             "segments": segments, "rendered": false },
     }))?;
-    let result = std::process::Command::new("node").arg("--experimental-strip-types").arg(worker)
-        .arg(&request_path).stdin(std::process::Stdio::null()).output();
-    let _ = std::fs::remove_file(&request_path);
-    let result = result?;
-    if !result.status.success() {
-        let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(1200).collect();
-        return Err(DesktopError::Message(format!("Director export failed: {detail}")));
-    }
+    run_director_worker(&worker, &request_path, &output_dir, &dir.join(format!("{id}.log")), &run)?;
     let output = output_dir.join(format!("{orientation}.mp4"));
     if preview_only {
         let store = lock(&state.store);
@@ -1453,6 +1535,10 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     let dimensions = state.engine.probe(&output).map_err(|err| DesktopError::Message(err.to_string()))?;
     let thumbnail = output_dir.join("thumbnail.jpg");
     let _ = state.engine.create_thumbnail(&output, &thumbnail, 0);
+    if let Err(error) = run.check() {
+        remove_director_partial(&output_dir);
+        return Err(error);
+    }
     let output_path = output.to_string_lossy();
     let store = lock(&state.store);
     let mut updated = store.load_project(project_id)?;

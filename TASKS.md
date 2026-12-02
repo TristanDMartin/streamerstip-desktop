@@ -69,7 +69,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] Director caption font, color, safe-zone position, outline and shadow, plus source track, volume, mute and fades.
 - [x] Timed text overlays render as a separate layer alongside captions and follow an edited timeline.
-- [ ] Independent camera/video layers, audio mixing, logo layers and transitions in Director.
+- [x] Independent camera over gameplay and a separate audio source mix with signed source offsets, camera crop/size/position/visibility, and independent gain, mute and fades. Composite workflow retained.
+- [ ] Additional picture and audio tracks, logo layers and transitions in Director.
 - [ ] Caption sync ≤ 200ms measured (target only today)
 - [x] Optional local whisper path exists (`speech.rs`) — not Phase 05 complete
 
@@ -100,6 +101,7 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Windows Tauri debug build and execution. The completed synthetic scanner cache produced a library encounter with its review explanation, and the existing Director rendered and indexed both orientations.
 - [x] Native Windows Browse imported a synthetic video from the project screen.
 - [ ] Cancellation/recovery at each expensive stage.
+- [x] Studio Director cancellation and unexpected desktop exit during a render clean the fixture workers and partial files. Windows retry indexed one result and rejected an in-flight duplicate.
 - [ ] Phase 08 accepted.
 
 ## Phase 09 — Gameplay and editorial intelligence quality
