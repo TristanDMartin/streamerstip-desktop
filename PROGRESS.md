@@ -117,3 +117,7 @@ The existing Studio shell now presents separate source, composition and exported
 ## Calibrated layout and square-gallery acceptance
 
 Studio now samples four source frames when a creator saves or applies a composite webcam crop. It stores only stable border evidence and falls back to full-frame playback when the evidence is missing or changes. A Windows reference fixture reused its crop and a moved same-resolution fixture did not. The square gallery played a 512×512 video and decoded its generated square poster. The native window fit on the physical 2560×1440 display at 96 DPI, resized to 1366×768. Typecheck, Windows build, 78 frontend tests and 79 Rust tests passed. Uncalibrated webcam discovery and real gameplay acceptance remain open.
+
+## Windows OBS replay verification
+
+The isolated OBS 32.0.4 profile exposed asynchronous activation of its replay buffer. Studio now polls for actual readiness before reporting success. Windows authenticated to OBS WebSocket, started the replay buffer and saved a synthetic color-scene replay from the local simulated chat trigger. Physical audio inputs were muted. FFprobe verified the replay file. The 19 focused Capture tests passed. This did not exercise live Twitch chat or creator setup.

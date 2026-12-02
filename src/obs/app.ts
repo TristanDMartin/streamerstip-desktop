@@ -353,7 +353,18 @@ export class TippyApp {
     if (consent !== true) return { ok: false, message: consentRequiredMessage('StartReplayBuffer') }
     try {
       await this.session.startReplayBuffer({ action: 'start_replay_buffer', confirmed: true })
-      await this.refresh()
+      for (let attempt = 0; attempt < 10; attempt++) {
+        this.replayActive = await this.session.replayActive()
+        if (this.replayActive) break
+        if (attempt < 9) await sleep(150)
+      }
+      if (!this.replayActive) {
+        const message = 'OBS accepted the request, but its replay buffer did not start. Check the replay buffer and recording directory in OBS.'
+        this.lastMessage = message
+        this.lastCode = 'replay_off'
+        return { ok: false, message }
+      }
+      this.diskFreeMb = await this.session.diskFreeMb()
       const message = 'Replay buffer started. Stream and recording settings were not changed.'
       this.lastMessage = message
       this.lastCode = null

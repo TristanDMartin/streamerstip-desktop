@@ -112,7 +112,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 ## Phase 10 — Live gameplay capture and OBS
 
 - [x] In-process OBS capture + mock tests
-- [ ] Real OBS hardware test (**BLOCKED**)
+- [x] Windows authenticated to isolated OBS 32.0.4, started its replay buffer and saved one synthetic replay from a simulated local chat event.
+- [ ] Live Twitch chat, creator OBS setup, and real hardware capture acceptance.
 - [ ] VOD sidecar on (`desktopVodIntelligence` default false)
 
 ## Phase 11 — StreamersTip ecosystem integration
