@@ -68,7 +68,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 ## Phase 05 — Professional editing tools
 
 - [x] Director caption font, color, safe-zone position, outline and shadow, plus source track, volume, mute and fades.
-- [ ] Full multilayer audio and caption editing acceptance.
+- [x] Timed text overlays render as a separate layer alongside captions and follow an edited timeline.
+- [ ] Independent camera/video layers, audio mixing, logo layers and transitions in Director.
 - [ ] Caption sync ≤ 200ms measured (target only today)
 - [x] Optional local whisper path exists (`speech.rs`) — not Phase 05 complete
 

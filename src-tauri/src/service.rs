@@ -1368,6 +1368,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     let probe = media.probe.as_ref().ok_or_else(|| error("Wait for the source recording to finish probing."))?;
     let mut segments = Vec::new();
     let mut captions = Vec::new();
+    let mut overlays = Vec::new();
     let seconds = |ms: u64| ms as f64 / 1000.0;
     let mut cursor = 0;
     let mut last_source_end = 0;
@@ -1394,6 +1395,15 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
                 }));
             }
         }
+        let overlay_start = sequence.editor.overlay_start_ms.max(clip.timeline_in_ms);
+        let overlay_end = sequence.editor.overlay_end_ms.min(timeline_end);
+        if overlay_start < overlay_end && !sequence.editor.overlay_text.trim().is_empty() {
+            overlays.push(json!({
+                "startSec": seconds(cursor + overlay_start - clip.timeline_in_ms),
+                "endSec": seconds(cursor + overlay_end - clip.timeline_in_ms),
+                "text": sequence.editor.overlay_text,
+            }));
+        }
         cursor += span;
         last_source_end = clip.source_out_ms;
         last_timeline_end = timeline_end;
@@ -1405,7 +1415,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     crate::atomic::write_json(&request_path, &json!({
         "source": media.original_path, "ownerId": project.owner_id, "consentId": id,
         "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
-        "hasAudio": probe.has_audio(), "captions": captions,
+        "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
         "facecam": if layout == "full" { "" } else { &settings.facecam },
         "gameplay": if layout == "full" { "" } else { &settings.gameplay },
         "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,

@@ -101,3 +101,7 @@ Actual Windows QA opened cached OCR evidence, saved a 7.0–11.0 second highligh
 ## Phase 06A source-aware layout safeguards
 
 Windows verified reuse on matching geometry, rejected applying a landscape profile to portrait media, and selected the safe full-frame fallback. An actual Director frame showed the top caption below the 30 percent camera panel. Geometry matching does not detect scene-layout changes with identical dimensions. The existing optional YuNet probe is present without model weights in the checked local directories, and its face candidates do not classify creator webcam versus in-game faces. The existing fresh-recording blind review remains the quality acceptance path.
+
+## Timed overlay rendering
+
+Windows set a 0.90–2.10 second title on the previously cut synthetic highlight and exported it through Director. The output contains adjoining overlay intervals on the two kept clips and retains the styled caption as a separate layer. A frame at 1.50 seconds visibly contains both. Windows native build and typecheck passed, with 76 frontend and 79 Rust tests. The standalone creator originals folder is empty, so no fresh real gameplay acceptance was run. Release remains NO-GO.

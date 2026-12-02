@@ -43,6 +43,8 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
   const [captionStart, setCaptionStart] = useState(caption?.startMs ?? 0);
   const [captionEnd, setCaptionEnd] = useState(caption?.endMs ?? 2000);
   const [overlayText, setOverlayText] = useState(sequence?.editor.overlayText ?? "");
+  const [overlayStart, setOverlayStart] = useState(0);
+  const [overlayEnd, setOverlayEnd] = useState(2000);
 
   useEffect(() => {
     setCaptionText(caption?.text ?? "");
@@ -52,7 +54,9 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
 
   useEffect(() => {
     setOverlayText(sequence?.editor.overlayText ?? "");
-  }, [sequence?.sequenceId, sequence?.editor.overlayText]);
+    setOverlayStart(sequence?.editor.overlayStartMs ?? 0);
+    setOverlayEnd(sequence?.editor.overlayEndMs || 2000);
+  }, [sequence?.sequenceId, sequence?.editor.overlayText, sequence?.editor.overlayStartMs, sequence?.editor.overlayEndMs]);
 
   const clips = sequence?.editor.clips ?? [];
   const primaryClips = clips.filter((clip) => clip.track === "v1" && clip.sourceOutMs > clip.sourceInMs)
@@ -447,16 +451,18 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
             data-testid="overlay-text"
             value={overlayText}
             onChange={(event) => setOverlayText(event.target.value)}
-            onBlur={() =>
-              void run({
-                op: "set_overlay",
-                text: overlayText,
-                startMs: sequence.editor.overlayStartMs,
-                endMs: sequence.editor.overlayEndMs || 2000,
-              })
-            }
           />
         </label>
+        <label>Overlay start (seconds)
+          <input type="number" min={0} step={0.01} value={overlayStart / 1000}
+            onChange={(event) => setOverlayStart(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
+        </label>
+        <label>Overlay end (seconds)
+          <input type="number" min={0} step={0.01} value={overlayEnd / 1000}
+            onChange={(event) => setOverlayEnd(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
+        </label>
+        <button type="button" className="ghost" disabled={overlayStart < 0 || overlayEnd <= overlayStart}
+          onClick={() => void run({ op: "set_overlay", text: overlayText, startMs: overlayStart, endMs: overlayEnd })}>Apply text overlay</button>
         <label>
           Audio volume
           <input

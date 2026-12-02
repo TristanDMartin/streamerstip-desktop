@@ -270,6 +270,8 @@ fn ripple_delete(sequence: &mut Sequence, clip_id: &str) -> DesktopResult<()> {
         cue.end_ms = shift(cue.end_ms);
     }
     sequence.captions.retain(|cue| cue.end_ms > cue.start_ms);
+    sequence.editor.overlay_start_ms = shift(sequence.editor.overlay_start_ms);
+    sequence.editor.overlay_end_ms = shift(sequence.editor.overlay_end_ms);
     Ok(())
 }
 
