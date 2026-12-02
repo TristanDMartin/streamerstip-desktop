@@ -95,7 +95,7 @@ fn create_project(state: State<'_, AppState>, name: String) -> Result<Project, S
 #[tauri::command]
 fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) -> Result<Project, String> {
     let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
-    allow_highlight_source(&app, &project)?;
+    allow_project_source(&app, &project)?;
     Ok(project)
 }
 
@@ -364,13 +364,11 @@ async fn director_export_assembly(
     }).await.map_err(|err| err.to_string())?
 }
 
-fn allow_highlight_source(app: &AppHandle, project: &Project) -> Result<(), String> {
-    if project.origin_encounter_id.is_some() {
-        for media in &project.media {
-            let source = std::path::Path::new(&media.original_path);
-            if source.is_absolute() && source.is_file() {
-                app.asset_protocol_scope().allow_file(source).map_err(|err| err.to_string())?;
-            }
+fn allow_project_source(app: &AppHandle, project: &Project) -> Result<(), String> {
+    for media in &project.media {
+        let source = std::path::Path::new(&media.original_path);
+        if source.is_absolute() && source.is_file() {
+            app.asset_protocol_scope().allow_file(source).map_err(|err| err.to_string())?;
         }
     }
     Ok(())
@@ -381,7 +379,7 @@ async fn project_from_highlight(app: AppHandle, item_id: String, version: Option
     tauri::async_runtime::spawn_blocking(move || {
         let project = service::project_from_highlight(app.state::<AppState>().inner(), &item_id, version.as_deref())
             .map_err(|err| err.to_string())?;
-        allow_highlight_source(&app, &project)?;
+        allow_project_source(&app, &project)?;
         Ok(project)
     }).await.map_err(|err| err.to_string())?
 }

@@ -52,3 +52,8 @@ Founder Phase 06A sits immediately after Phase 06 (Intelligent Director and expo
 | Brand overlay | Watermark/logo not covered by platform UI chrome |
 
 Local First stays on. `desktopAutoReframe` stays false until these can be demonstrated with a local path.
+
+
+## Adaptive media UI
+
+Validate the running Windows app with authorized media at 1366×768, 1920×1080, 2560×1440, 3840×2160, ultrawide, smaller resized windows and supported display scaling. Verify both themes and persistence after restart. Use actual horizontal, portrait, square and ultrawide media. Check visible controls and undistorted Fit playback, deliberate cropping in Fill, native-size scrolling, fullscreen, safe guides and preview height. Inspect mixed and orientation-specific galleries. Exercise timeline height, zoom, scrolling, layer actions and collapsed settings with real project data. Capture representative screenshots and verify exported media separately.

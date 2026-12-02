@@ -1,5 +1,6 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Waveform } from "./Waveform";
+import { AdaptivePreview } from "./AdaptivePreview";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
 import { useEffect, useRef, useState } from "react";
 
@@ -7,16 +8,15 @@ import { cancelDirectorRender, pickVideo } from "../api";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 const TRACKS = [
-  { id: "v1", label: "Video 1" },
-  { id: "v2", label: "Video 2" },
-  { id: "a1", label: "Audio 1" },
-  { id: "a2", label: "Audio 2" },
+  { id: "v1", label: "Gameplay" },
+  { id: "a1", label: "Source audio" },
 ] as const;
 
 const PUNCH_MS = 800;
 const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8,
   captionFont: "Arial", captionColor: "#ffffff", captionPosition: "bottom", captionOutline: 3, captionShadow: 0, audioGain: 100, audioMuted: false, fadeInMs: 0, fadeOutMs: 0, audioTrack: 0,
 };
+const TIMELINE_HEIGHT_KEY = "studio-timeline-height";
 const PROFILE_KEY = "tippy-creator-layouts-by-source";
 const LEGACY_PROFILE_KEY = "tippy-creator-layout";
 
@@ -34,8 +34,12 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
     ) ?? null;
   const media = project.media[0] ?? null;
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [originalPreview, setOriginalPreview] = useState(false);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
+  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(160, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 260)));
+  const [timelineZoom, setTimelineZoom] = useState(100);
+  useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
   const [playhead, setPlayhead] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [note, setNote] = useState("");
@@ -133,9 +137,9 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
     playhead >= (sequence?.editor.overlayStartMs ?? 0) &&
     playhead < (sequence?.editor.overlayEndMs ?? 0);
   const preview =
-    media?.proxyPath && previewOrigin
+    media?.proxyPath && previewOrigin && !originalPreview
       ? `${previewOrigin}/v/${encodeURIComponent(media.proxyPath)}`
-      : media && project.originEncounterId ? convertFileSrc(media.originalPath) : "";
+      : media && (project.originEncounterId || originalPreview) ? convertFileSrc(media.originalPath) : "";
   const latest = project.tippyContext.versions.at(-1);
 
   useEffect(() => {
@@ -293,6 +297,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           {latest ? latest.label : "No saved version yet"}
         </p>
       </div>
+      <AdaptivePreview label="Source playback" mediaKey={preview}>
       <div className={stageClass}>
         {preview ? (
           <video
@@ -300,7 +305,11 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
             className="editor-video"
             data-testid="editor-preview"
             src={preview}
-            onLoadedMetadata={() => seek(0)}
+            onLoadedMetadata={(event) => {
+              if (!event.currentTarget.videoWidth && media?.probe?.width && !originalPreview) setOriginalPreview(true);
+              else seek(0);
+            }}
+            onError={() => { if (media?.proxyPath && !originalPreview) setOriginalPreview(true); }}
             onPlay={(event) => monitorPlayback(event.currentTarget)}
             onPause={() => cancelAnimationFrame(playbackFrame.current)}
             onSeeked={(event) => syncPlayback(event.currentTarget)}
@@ -314,6 +323,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           <p className="editor-overlay">{sequence.editor.overlayText}</p>
         ) : null}
       </div>
+      </AdaptivePreview>
       <div className="editor-tools">
         <button type="button" className="ghost" onClick={togglePlay}>
           Play
@@ -404,6 +414,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         </button>
       </div>
       <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
+      <details className="editor-inspector"><summary>Caption timing, title and audio level</summary>
       <div className="editor-fields">
         <label>
           Caption
@@ -505,6 +516,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           />
         </label>
       </div>
+      </details>
       {note ? <p className="editor-note">{note}</p> : null}
       <div className="editor-tools">
         <label className="timeline-scrubber">
@@ -545,8 +557,9 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           <button type="button" className="ghost" onClick={() => commitTrim(trimStart, trimEnd + 1000)}>Expand End</button>
         </div>
       )}
-      <fieldset className="editor-tools">
-        <legend>Independent sources</legend>
+      <details className="editor-inspector">
+        <summary>Camera and independent sources</summary>
+      <fieldset className="editor-tools" aria-label="Independent sources">
         <button type="button" className="ghost" onClick={() => void chooseLayer("cameraSource")}>Choose camera file</button>
         <button type="button" className="ghost" onClick={() => void chooseLayer("audioSource")}>Choose audio file</button>
         {(["cameraSource", "audioSource"] as const).map((key) => {
@@ -589,8 +602,9 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           );
         })}
       </fieldset>
-      <fieldset className="editor-tools">
-        <legend>Vertical composition</legend>
+      </details>
+      <details className="editor-inspector"><summary>Layout</summary>
+      <fieldset className="editor-tools" aria-label="Vertical composition">
         <label>Layout
           <select disabled={Boolean(composition.cameraSource)} value={composition.layout} onChange={(event) =>
             setComposition({ ...composition, layout: event.target.value as AssemblyLayout["layout"] })}>
@@ -638,8 +652,9 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         <button type="button" className="ghost" onClick={() =>
           setComposition({ ...composition, layout: "blurred", facecam: "", gameplay: "" })}>Use safe full-frame layout</button>
       </fieldset>
-      <fieldset className="editor-tools">
-        <legend>Director captions and audio</legend>
+      </details>
+      <details className="editor-inspector"><summary>Captions and audio</summary>
+      <fieldset className="editor-tools" aria-label="Director captions and audio">
         <label>Caption font
           <select aria-label="Caption font" value={composition.captionFont} onChange={(event) =>
             setComposition({ ...composition, captionFont: event.target.value })}>
@@ -680,6 +695,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           </>
         )}
       </fieldset>
+      </details>
       <div className="editor-tools">
         <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
           onClick={() => void exportSequence("horizontal")}>Export edited horizontal</button>
@@ -698,19 +714,29 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
       {sequence.previewPath && previewOrigin && (
         <details>
           <summary>Play last composition preview</summary>
-          <video key={sequence.previewPath} className="editor-video" controls preload="metadata"
-            src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
+          <AdaptivePreview label="Edited composition preview" mediaKey={sequence.previewPath}>
+            <video controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
+          </AdaptivePreview>
         </details>
       )}
       {rendered && previewOrigin && (
         <details>
           <summary>Play last rendered edit</summary>
-          <video key={rendered.exportId} className="editor-video" controls preload="metadata"
-            src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
+          <AdaptivePreview label="Exported video" mediaKey={rendered.exportId}>
+            <video controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
+          </AdaptivePreview>
         </details>
       )}
-      <div className="timeline" data-testid="timeline">
-        {TRACKS.map((track) => (
+      <div className="editor-tools preview-toolbar">
+        <strong>Timeline</strong>
+        <label>Height <input aria-label="Timeline height" type="range" min={160} max={640} value={timelineHeight}
+          onChange={event => setTimelineHeight(event.currentTarget.valueAsNumber)} /></label>
+        <label>Zoom <input aria-label="Timeline zoom" type="range" min={100} max={400} step={25} value={timelineZoom}
+          onChange={event => setTimelineZoom(event.currentTarget.valueAsNumber)} /></label>
+      </div>
+      <div className="timeline-scroll" style={{ height: timelineHeight }}>
+      <div className="timeline" data-testid="timeline" style={{ minWidth: timelineZoom + "%" }}>
+        {TRACKS.filter(track => track.id === "v1" || (track.id === "a1" && Boolean(media?.probe?.audioCodec))).map((track) => (
           <TrackLane
             key={track.id}
             label={track.label}
@@ -724,6 +750,25 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
             }}
           />
         ))}
+        {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
+          const layer = composition[key];
+          return layer && (
+            <div className="track" key={key}>
+              <span>{label}</span>
+              <div className="track-lane layer-lane">
+                <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
+                <button type="button" className="ghost" aria-pressed={key === "cameraSource" ? Boolean(layer.hidden) : Boolean(layer.muted)}
+                  onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
+                  {key === "cameraSource" ? (layer.hidden ? "Show" : "Hide") : (layer.muted ? "Unmute" : "Mute")}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+        {sequence.editor.overlayText && <TrackLane
+          label="Text overlay" clips={[]} duration={duration} selectedId="" transition=""
+          caption={{ startMs: sequence.editor.overlayStartMs, endMs: sequence.editor.overlayEndMs, text: sequence.editor.overlayText }}
+          onSelect={(_clipId, ms) => seek(ms)} />}
         <TrackLane
           label="Captions"
           clips={[]}
@@ -733,6 +778,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           caption={caption}
           onSelect={(_clipId, ms) => seek(ms)}
         />
+      </div>
       </div>
     </section>
   );
@@ -793,7 +839,7 @@ function TrackLane({
                 onSelect(clip.clipId, Math.round(Math.max(0, Math.min(1, ratio)) * duration));
               }}
             >
-              {label.startsWith("Audio") ? `${Math.round(clip.volume * 100)}%` : label}
+              {label === "Source audio" ? `${Math.round(clip.volume * 100)}%` : label}
             </button>
           );
         })}

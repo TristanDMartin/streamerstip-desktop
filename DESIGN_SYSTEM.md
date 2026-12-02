@@ -39,3 +39,10 @@ Top bar: StreamersTip wordmark, Tippy Desktop, search, account. Left nav. Main w
 ## Copy
 
 Calm, factual. No hype. Empty states say what is missing. Errors stay in `.banner`.
+
+
+## Adaptive media workspace
+
+Keep the existing StreamersTip shell, theme tokens and typography. Size video to source metadata and workspace bounds. Default to Fit, make intentional Fill and native-size scrolling explicit, and reserve dedicated space for playback controls. Distinguish source, edited composition and exported playback. Keep safe-zone guides out of the rendered media.
+
+Use 16:9 landscape, 9:16 portrait and 1:1 square library previews. Keep card controls outside the video frame and use actual media posters. Group related settings in contextual inspector sections. Label tracks from actual project data and expose only supported layer actions. Persist panel sizes and preferences locally.

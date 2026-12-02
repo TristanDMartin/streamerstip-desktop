@@ -146,3 +146,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [ ] Operator acceptance with real gameplay.
 - [ ] Professionally composed webcam, gameplay and captions in vertical exports. See Phase 06A.
 - [ ] One standalone installation and migration validation before legacy deprecation. See Phase 12.
+
+## Adaptive workspace acceptance
+
+- [x] Windows verified native-dimension preview, Fit/Fill, fullscreen, pixel-sized media, format-aware galleries, timeline zoom, real layer controls and preference persistence.
+- [ ] Physical display and DPI coverage, collapsible shell navigation, dedicated recordings gallery and remaining advanced timeline controls.

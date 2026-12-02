@@ -2,6 +2,8 @@
 
 ## Product consolidation
 
+Apply the adaptive media workspace requirements in DESIGN_SYSTEM.md, PRODUCT_SPEC.md and ACCEPTANCE_TESTS.md to all remaining phases.
+
 Tippy Studio, powered by StreamersTip, is the sole creator application. Keep the existing Tauri design and one persistent media library. The scanner and tippy-media stay in the separate StreamersTip React repository as shared services. The Intelligent Director remains the canonical renderer. Keep the legacy interface and artifacts until verified parity and migration, then mark that interface deprecated.
 
 Use the feature-parity checklist in TASKS.md to track the remaining work. Phase 04 follows Windows acceptance of Phases 01–03. Phase 06A remains mandatory for creator-ready layouts, automatic and manual webcam placement, gameplay reframing, caption safe zones and reusable profiles. Phase 12 delivers one installation with the engine, Director and dependencies bundled or securely provisioned.

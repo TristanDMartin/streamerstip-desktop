@@ -778,6 +778,7 @@ function LibraryCard({
   const sizeLabel =
     item.width && item.height ? `${item.width}×${item.height}` : item.kind;
   const portrait = item.aspect === "vertical";
+  const aspectRatio = portrait ? "9 / 16" : item.aspect === "square" ? "1 / 1" : "16 / 9";
   const canPreview = !item.missing && isVideoFile(item.sourcePath);
   const previewSrc = canPreview ? convertFileSrc(item.sourcePath) : "";
   const video = useRef<HTMLVideoElement>(null);
@@ -846,6 +847,7 @@ function LibraryCard({
             if (range && event.currentTarget.currentTime >= range.endSec) event.currentTarget.pause();
           }}
           className="library-preview"
+          style={{ aspectRatio }}
           src={previewSrc}
           poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
           controls

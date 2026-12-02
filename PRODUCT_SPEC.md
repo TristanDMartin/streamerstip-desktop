@@ -64,3 +64,10 @@ This is not competitive parity with any named editor.
 ## Out of product for this repo
 
 Website planner/analytics, Flutter, StreamersTip Cloud writes, signed installers, Premiere replacement.
+
+
+## Adaptive media and editor requirements
+
+Maintain aspect-ratio-aware source and composition previews with Fit, Fill, Actual size, fullscreen and adjustable height. Present format-specific media galleries, with mixed folders adapting to each item. Keep editorial details alongside highlight previews.
+
+Separate playback, timeline and layer settings. Use real media thumbnails and available waveform data. Present independent camera and audio only when attached. Timeline resizing, scrolling and zoom must keep controls reachable. Preserve editing and workspace preferences after restart. Use the canonical Director for composition previews and exports.

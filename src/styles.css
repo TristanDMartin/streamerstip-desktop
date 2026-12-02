@@ -1884,3 +1884,69 @@ textarea:focus,
 .editor-filmstrip { display: flex; gap: 8px; overflow-x: auto; }
 .editor-filmstrip .scene-card { flex: 0 0 96px; }
 .editor-filmstrip img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+
+.adaptive-preview { min-width: 0; }
+.preview-toolbar { align-items: center; margin-bottom: 8px; }
+.preview-toolbar label { display: inline-flex; align-items: center; gap: 6px; }
+.preview-toolbar input[type="range"] { width: min(110px, 22vw); }
+.adaptive-preview-viewport {
+  --visible-height: min(var(--preview-height), 65vh);
+  height: var(--visible-height);
+  overflow: auto;
+  background: #000;
+  border-radius: var(--radius-md);
+}
+.adaptive-preview-viewport:fullscreen {
+  --visible-height: 100vh;
+  width: 100vw;
+}
+.adaptive-preview-frame {
+  position: relative;
+  width: min(100%, calc(var(--visible-height) * var(--preview-ratio)));
+  height: 100%;
+  margin-inline: auto;
+}
+.adaptive-preview-viewport.fill .adaptive-preview-frame { width: 100%; }
+.adaptive-preview-viewport.actual .adaptive-preview-frame {
+  width: var(--native-width);
+  height: var(--native-height);
+  margin: 0 auto;
+}
+.adaptive-preview-frame > video,
+.adaptive-preview-frame > .editor-stage { width: 100%; height: 100%; }
+.adaptive-preview-frame video { display: block; object-fit: contain; }
+.adaptive-preview-viewport.fill video { object-fit: cover; }
+.adaptive-preview-viewport.fit .editor-stage video,
+.adaptive-preview-viewport.actual .editor-stage video { object-fit: contain; transform: none; }
+.preview-safe-zones {
+  position: absolute;
+  inset: 12% 6% 18%;
+  border: 1px dashed #fff;
+  box-shadow: 0 0 0 1px #000;
+  pointer-events: none;
+}
+.editor-inspector { border: 1px solid var(--glass-border-soft); border-radius: var(--radius-sm); padding: 10px; }
+.editor-inspector summary { cursor: pointer; }
+.editor-inspector fieldset { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
+.library-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 218px), 1fr)); align-items: start; }
+.library-card.portrait { grid-row: auto; aspect-ratio: auto; max-width: none; }
+.library-preview, .library-card.portrait .library-preview {
+  max-height: none;
+  height: auto;
+  flex: none;
+  object-fit: contain;
+}
+
+.adaptive-preview-viewport { container-type: inline-size; display: flex; }
+.adaptive-preview-frame { flex: none; margin: auto; }
+.adaptive-preview-viewport.fit .adaptive-preview-frame {
+  height: min(100%, calc(100cqw / var(--preview-ratio)));
+}
+.adaptive-preview-viewport.actual .adaptive-preview-frame { margin: 0 auto; }
+.timeline-scroll { overflow: auto; }
+.layer-lane { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 10px; }
+.layer-lane span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .app-shell { grid-template-columns: 145px minmax(0, 1fr); }
+  .brand-lockup { min-width: 0; }
+}
