@@ -218,6 +218,22 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     }
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
+    let media_id = append_video(&mut project, source);
+    record_version(&mut project, "Imported video");
+    Orchestrator.enqueue(&mut project, &media_id, &crate::runtime::plan_import());
+    store.save_project(&project, true)?;
+    let project_id = project.project_id.clone();
+    drop(store);
+    let _ = index_project_media(state, &project_id);
+    log_line(
+        &state.log_path,
+        "info",
+        &format!("imported {} into {}", source.display(), project.project_id),
+    );
+    Ok(project)
+}
+
+fn append_video(project: &mut Project, source: &Path) -> String {
     let media_id = new_id("media");
     let file_name = source
         .file_name()
@@ -256,18 +272,7 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         source_end_ms: 0,
         editor: crate::editor::seed_assembly(&media_id, 0),
     });
-    record_version(&mut project, "Imported video");
-    Orchestrator.enqueue(&mut project, &media_id, &crate::runtime::plan_import());
-    store.save_project(&project, true)?;
-    let project_id = project.project_id.clone();
-    drop(store);
-    let _ = index_project_media(state, &project_id);
-    log_line(
-        &state.log_path,
-        "info",
-        &format!("imported {} into {}", source.display(), project.project_id),
-    );
-    Ok(project)
+    media_id
 }
 
 pub fn edit_timeline(
@@ -1448,8 +1453,84 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     record_version(&mut updated, "Rendered edited sequence");
     updated.touch();
     store.save_project(&updated, true)?;
-    lock(&state.library).index_director_project_export(project_id, &media.media_id, &output_path, &dimensions, &thumbnail)?;
+    lock(&state.library).index_director_project_export(project_id, &media.media_id, &output_path, &dimensions, &thumbnail, project.origin_encounter_id.as_deref())?;
     Ok(updated)
+}
+
+fn encounter_range(item: &crate::library::LibraryItem, version: Option<&str>) -> DesktopResult<crate::library::EncounterBounds> {
+    let err = |message: &str| DesktopError::Message(message.into());
+    let row = item.encounter.as_ref().ok_or_else(|| err("Select a scanner encounter."))?;
+    let (start_sec, end_sec) = if let Some(version_id) = version {
+        let edit = row.editorial.as_ref().and_then(|value| value.get("versions"))
+            .and_then(|value| value.as_array())
+            .and_then(|versions| versions.iter().find(|value| value.get("id").and_then(|v| v.as_str()) == Some(version_id)))
+            .ok_or_else(|| err("This version is unavailable."))?;
+        (edit.get("startSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds."))?,
+         edit.get("endSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds."))?)
+    } else if let Some(bounds) = &item.encounter_bounds {
+        (bounds.start_sec, bounds.end_sec)
+    } else { (row.start_sec, row.end_sec) };
+    if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec - start_sec < 1.0 ||
+        end_sec - start_sec > 120.0 || (version.is_some() && (start_sec < row.start_sec || end_sec > row.end_sec)) {
+        return Err(err("Choose a valid 1–120 second encounter range."));
+    }
+    Ok(crate::library::EncounterBounds { start_sec, end_sec })
+}
+
+pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&str>) -> DesktopResult<Project> {
+    let item = lock(&state.library).snapshot().items.into_iter()
+        .find(|item| item.id == item_id && item.trashed_at.is_none())
+        .ok_or_else(|| DesktopError::Message("The active encounter is unavailable.".into()))?;
+    let range = encounter_range(&item, version)?;
+    let row = item.encounter.as_ref().ok_or_else(|| DesktopError::Message("Select a scanner encounter.".into()))?;
+    let source = Path::new(&item.source_path);
+    let probe = state.engine.probe(source).map_err(|err| DesktopError::Message(err.to_string()))?;
+    let start = (range.start_sec * 1000.0).round() as u64;
+    let end = (range.end_sec * 1000.0).round() as u64;
+    if end > probe.duration_ms {
+        return Err(DesktopError::Message("The highlight extends past the recording.".into()));
+    }
+    let title: String = item.title.chars().take(80).collect();
+    let mut project = Project::create(&title, &state.account.owner_id);
+    project.origin_encounter_id = Some(row.id.clone());
+    let media_id = append_video(&mut project, source);
+    project.media[0].probe = Some(probe);
+    project.media[0].thumbnail_path = item.thumbnail_path;
+    let sequence = &mut project.sequences[0];
+    sequence.clips[0].start_ms = start;
+    sequence.clips[0].end_ms = end;
+    sequence.editor = crate::editor::seed_assembly(&media_id, end - start);
+    sequence.editor.clips.retain(|clip| matches!(clip.track.as_str(), "v1" | "a1"));
+    for clip in &mut sequence.editor.clips {
+        clip.source_in_ms = start;
+        clip.source_out_ms = end;
+    }
+    sequence.captions.clear();
+    record_version(&mut project, "Opened scanner highlight");
+    lock(&state.store).save_project(&project, true)?;
+    index_project_media(state, &project.project_id)?;
+    Ok(project)
+}
+
+pub fn save_highlight_bounds(
+    state: &AppState, item_id: &str, bounds: Option<crate::library::EncounterBounds>,
+) -> DesktopResult<LibrarySnapshot> {
+    if let Some(range) = &bounds {
+        let item = lock(&state.library).snapshot().items.into_iter()
+            .find(|item| item.id == item_id && item.encounter.is_some() && item.trashed_at.is_none())
+            .ok_or_else(|| DesktopError::Message("Select an active scanner encounter.".into()))?;
+        let duration = state.engine.probe(Path::new(&item.source_path))
+            .map_err(|err| DesktopError::Message(err.to_string()))?.duration_ms as f64 / 1000.0;
+        if !range.start_sec.is_finite() || !range.end_sec.is_finite() || range.start_sec < 0.0 ||
+            range.end_sec > duration || !(1.0..=120.0).contains(&(range.end_sec - range.start_sec)) {
+            return Err(DesktopError::Message("Choose a 1–120 second range inside the recording.".into()));
+        }
+    }
+    lock(&state.library).save_encounter_bounds(item_id, bounds)
+}
+
+pub fn record_highlight_feedback(state: &AppState, item_id: &str, action: &str) -> DesktopResult<LibrarySnapshot> {
+    lock(&state.library).record_encounter_feedback(item_id, action)
 }
 
 pub fn export_scanner_encounter(
@@ -1466,24 +1547,14 @@ pub fn export_scanner_encounter(
     let item = lock(&state.library).snapshot().items.into_iter()
         .find(|item| item.id == item_id && item.trashed_at.is_none())
         .ok_or_else(|| err("The active encounter is unavailable"))?;
-    let row = item.encounter.ok_or_else(|| err("Select a scanner encounter"))?;
+    let row = item.encounter.as_ref().ok_or_else(|| err("Select a scanner encounter"))?;
     if row.outcome == "false-positive" { return Err(err("Rejected encounters cannot be exported")); }
     let job_dir = row.job_dir.as_ref().ok_or_else(|| err("The encounter has no source job"))?;
     let root = job_dir.parent().and_then(Path::parent).ok_or_else(|| err("Invalid job directory"))?;
     if row.id.is_empty() || !row.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
         return Err(err("Invalid encounter identifier"));
     }
-    let (start, end) = if let Some(version_id) = version {
-        let edit = row.editorial.as_ref().and_then(|value| value.get("versions"))
-            .and_then(|value| value.as_array())
-            .and_then(|versions| versions.iter().find(|value| value.get("id").and_then(|v| v.as_str()) == Some(version_id)))
-            .ok_or_else(|| err("This version is unavailable"))?;
-        (edit.get("startSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds"))?,
-         edit.get("endSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds"))?)
-    } else { (row.start_sec, row.end_sec) };
-    if start < row.start_sec || end > row.end_sec || end - start < 1.0 || end - start > 120.0 {
-        return Err(err("Director requires a bounded 1–120 second edit"));
-    }
+    let crate::library::EncounterBounds { start_sec: start, end_sec: end } = encounter_range(&item, version)?;
     let checkout = flags::resolved_streamerstip_react_root(&state.flags)
         .ok_or_else(|| err("Configure the local scanner checkout"))?;
     let runner = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopDirector.ts");
@@ -1512,7 +1583,7 @@ pub fn export_scanner_encounter(
     let _ = state.engine.create_thumbnail(&path, &out.join("thumbnail.jpg"), 0);
     let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
     lock(&state.library).ingest_scanner(&item.source_path, Vec::new(),
-        vec![(row.id, path.to_string_lossy().into_owned(), probe)])
+        vec![(row.id.clone(), path.to_string_lossy().into_owned(), probe)])
 }
 
 pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {

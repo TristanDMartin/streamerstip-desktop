@@ -93,8 +93,10 @@ fn create_project(state: State<'_, AppState>, name: String) -> Result<Project, S
 }
 
 #[tauri::command]
-fn open_project(state: State<'_, AppState>, project_id: String) -> Result<Project, String> {
-    service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())
+fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) -> Result<Project, String> {
+    let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
+    allow_highlight_source(&app, &project)?;
+    Ok(project)
 }
 
 #[tauri::command]
@@ -355,6 +357,43 @@ async fn director_export_assembly(
     }).await.map_err(|err| err.to_string())?
 }
 
+fn allow_highlight_source(app: &AppHandle, project: &Project) -> Result<(), String> {
+    if project.origin_encounter_id.is_some() {
+        for media in &project.media {
+            let source = std::path::Path::new(&media.original_path);
+            if source.is_absolute() && source.is_file() {
+                app.asset_protocol_scope().allow_file(source).map_err(|err| err.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn project_from_highlight(app: AppHandle, item_id: String, version: Option<String>) -> Result<Project, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = service::project_from_highlight(app.state::<AppState>().inner(), &item_id, version.as_deref())
+            .map_err(|err| err.to_string())?;
+        allow_highlight_source(&app, &project)?;
+        Ok(project)
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn save_highlight_bounds(
+    app: AppHandle, item_id: String, bounds: Option<library::EncounterBounds>,
+) -> Result<LibrarySnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service::save_highlight_bounds(app.state::<AppState>().inner(), &item_id, bounds)
+            .map_err(|err| err.to_string())
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn record_highlight_feedback(state: State<'_, AppState>, item_id: String, action: String) -> Result<LibrarySnapshot, String> {
+    service::record_highlight_feedback(state.inner(), &item_id, &action).map_err(|err| err.to_string())
+}
+
 #[tauri::command]
 async fn director_export_encounter(
     app: tauri::AppHandle, item_id: String, orientation: String, layout: String, region: String,
@@ -595,6 +634,9 @@ pub fn run() {
             sidecar_wait,
             sidecar_progress,
             director_export_encounter,
+            save_highlight_bounds,
+            project_from_highlight,
+            record_highlight_feedback,
             director_export_assembly,
             list_library,
             create_folder,

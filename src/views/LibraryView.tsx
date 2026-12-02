@@ -16,6 +16,8 @@ import {
   renameFolder,
   renameLibraryItem,
   restoreItem,
+  saveHighlightBounds,
+  recordHighlightFeedback,
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
@@ -36,7 +38,7 @@ import {
   type LibraryFilter,
   type LibrarySort,
 } from "../lib/library";
-import type { LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset } from "../types";
+import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset } from "../types";
 
 const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
 
@@ -45,6 +47,7 @@ interface LibraryViewProps {
   projectMedia?: MediaAsset[];
   initialFilter?: LibraryFilter;
   highlights?: boolean;
+  onOpenHighlight?: (itemId: string, version: string | null) => Promise<void>;
 }
 
 function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragData> {
@@ -57,7 +60,7 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false }: LibraryViewProps) {
+export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false, onOpenHighlight }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -467,6 +470,11 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   key={item.id}
                   item={item}
                   showEvidence={highlights}
+                  folders={folders}
+                  onOpenEditor={onOpenHighlight ? (version) => run(() => onOpenHighlight(item.id, version)) : undefined}
+                  onSaveBounds={(bounds) => run(() => saveHighlightBounds(item.id, bounds))}
+                  onFeedback={(action) => run(() => recordHighlightFeedback(item.id, action))}
+                  onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
                   onExport={(options) => run(() => exportScannerEncounter({ ...options, itemId: item.id }))}
                   selected={selectedIds.has(item.id)}
                   onSelect={(event) => toggleSelect(event, index, item.id)}
@@ -733,6 +741,11 @@ function LibraryCard({
   onExport,
   item,
   showEvidence,
+  folders,
+  onSaveBounds,
+  onOpenEditor,
+  onFeedback,
+  onAddToFolder,
   selected,
   onSelect,
   onRename,
@@ -745,6 +758,11 @@ function LibraryCard({
 }: {
   item: LibraryItem;
   showEvidence: boolean;
+  folders: LibraryFolder[];
+  onOpenEditor?: (version: string | null) => Promise<unknown>;
+  onSaveBounds: (bounds: EncounterBounds | null) => Promise<unknown>;
+  onFeedback: (action: string) => Promise<unknown>;
+  onAddToFolder: (folderId: string) => Promise<unknown>;
   onExport: (options: Omit<Parameters<typeof exportScannerEncounter>[0], "itemId">) => Promise<unknown>;
   selected: boolean;
   onSelect: (event: MouseEvent) => void;
@@ -770,12 +788,31 @@ function LibraryCard({
   const [captions, setCaptions] = useState(true);
   const exportAs = async (orientation: "horizontal" | "vertical") => {
     setExporting(true);
-    try { await onExport({ orientation, layout, region, captions, version: versionId || null }); }
+    try { await onExport({ orientation, layout, region, captions, version: versionId && versionId !== "evidence" ? versionId : null }); }
     finally { setExporting(false); }
   };
   const encounter = item.encounter;
   const versions = encounter?.editorial?.versions ?? [];
-  const range = versions.find((version) => version.id === versionId) ?? encounter;
+  const defaultRange = item.encounterBounds ?? encounter;
+  const range = versionId === "evidence" ? encounter : versions.find((version) => version.id === versionId) ?? defaultRange;
+  const [startDraft, setStartDraft] = useState("");
+  const [endDraft, setEndDraft] = useState("");
+  const [feedback, setFeedback] = useState(item.encounterFeedback ?? "");
+  useEffect(() => {
+    if (!range) return;
+    setStartDraft(range.startSec.toFixed(2));
+    setEndDraft(range.endSec.toFixed(2));
+  }, [range?.startSec, range?.endSec]);
+
+  async function saveBounds(bounds: EncounterBounds | null) {
+    await onSaveBounds(bounds);
+    setVersionId("");
+    const player = video.current;
+    if (player && Number.isFinite(player.duration)) {
+      player.pause();
+      player.currentTime = Math.max(0, Math.min(bounds?.startSec ?? encounter?.startSec ?? 0, player.duration));
+    }
+  }
   return (
     <li
       className={[
@@ -833,6 +870,54 @@ function LibraryCard({
           <p><strong>{highlightClassification(encounter)}</strong> · {encounter.startSec.toFixed(2)}–{encounter.endSec.toFixed(2)} s</p>
           <p>{encounter.editorial?.explanation ?? encounter.reason}</p>
           {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
+          {onOpenEditor && canPreview && !trashed && (
+            <button type="button" className="secondary" onClick={() => void onOpenEditor(versionId && versionId !== "evidence" ? versionId : null)}>Open in editor</button>
+          )}
+          {showEvidence && !trashed && (
+            <>
+              <details>
+                <summary>Edit highlight boundaries</summary>
+                <label>Start (seconds) <input aria-label="Highlight start (seconds)" type="number" min={0} step={0.01}
+                  value={startDraft} onChange={(event) => setStartDraft(event.target.value)} /></label>
+                <label>End (seconds) <input aria-label="Highlight end (seconds)" type="number" min={0} step={0.01}
+                  value={endDraft} onChange={(event) => setEndDraft(event.target.value)} /></label>
+                <button type="button" className="ghost" onClick={() => {
+                  const start = Math.max(0, Number(startDraft) - 1);
+                  setStartDraft(start.toFixed(2));
+                }}>Expand start by 1 second</button>
+                <button type="button" className="ghost" onClick={() => {
+                  const end = Math.min(video.current?.duration || Infinity, Number(endDraft) + 1);
+                  setEndDraft(end.toFixed(2));
+                }}>Expand end by 1 second</button>
+                <button type="button" className="secondary" disabled={!startDraft || !endDraft}
+                  onClick={() => void saveBounds({ startSec: Number(startDraft), endSec: Number(endDraft) })}>Save boundaries</button>
+                <button type="button" className="ghost" onClick={() => void saveBounds(null)}>Reset boundaries</button>
+              </details>
+              <details>
+                <summary>Creator feedback</summary>
+                <select aria-label="Creator feedback" value={feedback} onChange={(event) => setFeedback(event.target.value)}>
+                  <option value="">Choose feedback</option>
+                  <option value="post-worthy">Post-worthy</option>
+                  <option value="starts-too-early">Starts too early</option>
+                  <option value="starts-too-late">Starts too late</option>
+                  <option value="nothing-interesting">Nothing interesting</option>
+                </select>
+                <button type="button" className="ghost" disabled={!feedback}
+                  onClick={() => void onFeedback(feedback)}>Save feedback</button>
+                {item.encounterFeedback && <p role="status">Feedback saved</p>}
+              </details>
+              {folders.length > 0 && (
+                <label>Save to folder
+                  <select aria-label="Save highlight to folder" value="" onChange={(event) => {
+                    if (event.target.value) void onAddToFolder(event.target.value);
+                  }}>
+                    <option value="">Choose folder</option>
+                    {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+                  </select>
+                </label>
+              )}
+            </>
+          )}
           {showEvidence && (
             <details>
               <summary>Evidence timeline</summary>
@@ -841,7 +926,7 @@ function LibraryCard({
                   {encounter.evidenceTimeline.map((point, index) => (
                     <li key={index}>
                       <button type="button" className="ghost" disabled={!canPreview} onClick={() => {
-                        setVersionId("");
+                        setVersionId("evidence");
                         const player = video.current;
                         if (player && Number.isFinite(player.duration)) {
                           player.pause();
@@ -866,6 +951,16 @@ function LibraryCard({
               <button type="button" className="secondary" disabled={exporting} onClick={() => void exportAs("horizontal")}>Export horizontal</button>
               <button type="button" className="secondary" disabled={exporting} onClick={() => void exportAs("vertical")}>Export vertical</button>
             </div>
+          )}
+          {item.encounterBounds && (
+            <button type="button" className="secondary" aria-pressed={!versionId} onClick={() => {
+              setVersionId("");
+              const player = video.current;
+              if (player && Number.isFinite(player.duration)) {
+                player.pause();
+                player.currentTime = Math.min(item.encounterBounds!.startSec, player.duration);
+              }
+            }}>Custom boundaries</button>
           )}
           {versions.map((version) => (
             <button key={version.id} type="button" className="secondary" aria-pressed={version.id === versionId} onClick={() => {

@@ -18,6 +18,7 @@ import {
   listWorkspace,
   onTippyEvent,
   openProject,
+  projectFromHighlight,
   pickVideo,
   submitTippy,
   undoShortChange,
@@ -459,7 +460,12 @@ export function App() {
               onOpen={(id) => void handleOpen(id)}
             />
           ) : null}
-          {route.name === "highlights" ? <LibraryView highlights /> : null}
+          {route.name === "highlights" ? <LibraryView highlights onOpenHighlight={async (itemId, version) => {
+            const opened = await projectFromHighlight(itemId, version);
+            setProject(opened);
+            setRoute({ name: "project", projectId: opened.projectId });
+            await refreshWorkspace();
+          }} /> : null}
           {route.name === "library" ? (
             <LibraryView
               projectId={project?.projectId ?? null}

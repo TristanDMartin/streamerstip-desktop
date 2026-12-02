@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppMeta,
   AssemblyLayout,
+  EncounterBounds,
   LibraryCatalog,
   LibraryFolder,
   Project,
@@ -108,6 +109,18 @@ export function onTippyEvent(
 export interface ObsChatSignal {
   idempotencyKey?: string;
   phrase?: string;
+}
+
+export function projectFromHighlight(itemId: string, version: string | null): Promise<Project> {
+  return invoke<Project>("project_from_highlight", { itemId, version });
+}
+
+export function saveHighlightBounds(itemId: string, bounds: EncounterBounds | null): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("save_highlight_bounds", { itemId, bounds });
+}
+
+export function recordHighlightFeedback(itemId: string, action: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("record_highlight_feedback", { itemId, action });
 }
 
 export function exportScannerEncounter(options: {

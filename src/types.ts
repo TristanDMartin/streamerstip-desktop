@@ -230,6 +230,7 @@ export interface Job {
 }
 
 export interface Project {
+  originEncounterId?: string | null;
   schemaVersion: number;
   projectId: string;
   name: string;
@@ -340,6 +341,8 @@ export interface LibraryFolder {
   createdAt: string;
 }
 
+export interface EncounterBounds { startSec: number; endSec: number }
+
 export interface LibraryItem {
   id: string;
   kind: LibraryItemKind;
@@ -357,6 +360,8 @@ export interface LibraryItem {
   aspect?: LibraryAspect;
   thumbnailPath?: string | null;
   encounterId?: string | null;
+  encounterBounds?: EncounterBounds | null;
+  encounterFeedback?: string | null;
   encounter?: {
     id: string;
     startSec: number;

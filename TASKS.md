@@ -134,10 +134,10 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Dedicated AI Highlights workspace uses the existing desktop cards and accepts existing Quick Cut, Social Cut and Full Moment versions when the scanner supplies them.
 - [x] Source-linked OCR and speech evidence timeline. Windows verified cached OCR text and seeking to its timestamp.
 - [ ] Extend the timeline to other scanner evidence types and verify with creator footage.
-- [ ] Expand Start, Expand End, and manual boundary edits persist and follow the clip into Director and the editor.
-- [ ] Creator feedback actions from the legacy review surface use the canonical feedback store.
+- [x] Expand Start, Expand End and manual boundary edits save against the canonical highlight and are available to Director and the editor. Windows validated precise saved boundaries.
+- [x] Creator feedback persists in the canonical local moments.jsonl log and reloads on the highlight card.
 - [ ] Unified Processing Jobs view exposes scanner stage progress, cancel, interruption recovery and Resume Last Recording. Capture already has scanner progress and cancellation.
-- [ ] Edit captions against a scanner highlight in the existing editor and export the result. Current Director controls include a caption toggle.
+- [x] Open a source-backed highlight in the editor without restarting analysis, edit captions, export via Director and keep the encounter association. Windows synthetic flow verified.
 - [x] Native Explorer drop, both themes, and light theme persistence verified in Windows with synthetic media.
 - [ ] Operator acceptance with real gameplay.
 - [ ] Professionally composed webcam, gameplay and captions in vertical exports. See Phase 06A.

@@ -69,7 +69,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
   const usesCamera = ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
   const rendered = project.exports.filter((item) => item.sequenceId === sequence?.sequenceId).at(-1);
   const duration = Math.max(
-    media?.probe?.durationMs ?? 0,
+    project.originEncounterId ? 0 : media?.probe?.durationMs ?? 0,
     ...clips.map((clip) => clipEnd(clip)),
     1000,
   );
@@ -109,7 +109,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
   const preview =
     media?.proxyPath && previewOrigin
       ? `${previewOrigin}/v/${encodeURIComponent(media.proxyPath)}`
-      : "";
+      : media && project.originEncounterId ? convertFileSrc(media.originalPath) : "";
   const latest = project.tippyContext.versions.at(-1);
 
   useEffect(() => {

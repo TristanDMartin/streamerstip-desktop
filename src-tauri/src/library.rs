@@ -59,6 +59,17 @@ pub struct LibraryItem {
     pub encounter: Option<crate::scanner_library::ScannerEncounter>,
     #[serde(default)]
     pub encounter_id: Option<String>,
+    #[serde(default)]
+    pub encounter_bounds: Option<EncounterBounds>,
+    #[serde(default)]
+    pub encounter_feedback: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EncounterBounds {
+    pub start_sec: f64,
+    pub end_sec: f64,
 }
 
 fn default_aspect() -> String {
@@ -376,7 +387,7 @@ impl LibraryStore {
                 duration_ms: Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64),
                 thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
                 missing: !Path::new(source).is_file(), aspect: ASPECT_UNKNOWN.into(),
-                encounter: Some(row), encounter_id: None,
+                encounter: Some(row), encounter_id: None, encounter_bounds: None, encounter_feedback: None,
             });
         }
         for (encounter_id, path, probe) in assets {
@@ -395,17 +406,52 @@ impl LibraryStore {
         self.persist()
     }
 
+    pub fn save_encounter_bounds(
+        &mut self, id: &str, bounds: Option<EncounterBounds>,
+    ) -> DesktopResult<LibrarySnapshot> {
+        let item = self.item_mut(id)?;
+        if item.encounter.is_none() || item.trashed_at.is_some() {
+            return Err(DesktopError::Message("Select an active scanner encounter.".into()));
+        }
+        item.encounter_bounds = bounds;
+        self.persist()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn record_encounter_feedback(&mut self, id: &str, action: &str) -> DesktopResult<LibrarySnapshot> {
+        use std::io::Write;
+        if !matches!(action, "post-worthy" | "starts-too-early" | "starts-too-late" | "nothing-interesting") {
+            return Err(DesktopError::Message("Choose a supported feedback option.".into()));
+        }
+        let item = self.item_mut(id)?;
+        let row = item.encounter.as_ref().filter(|_| item.trashed_at.is_none())
+            .ok_or_else(|| DesktopError::Message("Select an active scanner encounter.".into()))?;
+        let root = row.job_dir.as_deref().and_then(Path::parent).and_then(Path::parent)
+            .ok_or_else(|| DesktopError::Message("The encounter has no source job.".into()))?;
+        let folder = root.join("feedback");
+        fs::create_dir_all(&folder)?;
+        let event = serde_json::json!({
+            "at": now_iso(), "id": row.id, "action": action, "sourcePath": item.source_path,
+            "aiBounds": { "startSec": row.start_sec, "endSec": row.end_sec },
+        });
+        let mut log = fs::OpenOptions::new().create(true).append(true).open(folder.join("moments.jsonl"))?;
+        log.write_all(format!("{event}\n").as_bytes())?;
+        log.sync_data()?;
+        item.encounter_feedback = Some(action.to_string());
+        self.persist()?;
+        Ok(self.snapshot())
+    }
+
     pub fn index_director_project_export(
         &mut self, project_id: &str, media_id: &str, path: &str,
-        probe: &crate::media::ProbeInfo, thumbnail: &Path,
+        probe: &crate::media::ProbeInfo, thumbnail: &Path, encounter_id: Option<&str>,
     ) -> DesktopResult<()> {
         let title = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Director export");
         self.upsert_path(KIND_EXPORT, title, path, Some(project_id), Some(media_id),
             Some(probe.width), Some(probe.height), Some(probe.duration_ms));
-        if thumbnail.is_file() {
-            if let Some(item) = self.catalog.items.iter_mut().find(|item| item.source_path == path) {
-                item.thumbnail_path = Some(thumbnail.to_string_lossy().into_owned());
-            }
+        if let Some(item) = self.catalog.items.iter_mut().find(|item| item.source_path == path) {
+            item.encounter_id = encounter_id.map(str::to_owned);
+            if thumbnail.is_file() { item.thumbnail_path = Some(thumbnail.to_string_lossy().into_owned()); }
         }
         self.persist()
     }
@@ -519,6 +565,8 @@ impl LibraryStore {
             aspect: aspect_from_dimensions(width, height),
             encounter: None,
             encounter_id: None,
+            encounter_bounds: None,
+            encounter_feedback: None,
         });
     }
 
@@ -910,6 +958,8 @@ mod tests {
             aspect: ASPECT_UNKNOWN.into(),
             encounter: None,
             encounter_id: None,
+            encounter_bounds: None,
+            encounter_feedback: None,
         });
         store.persist().unwrap();
         let first_id = store.catalog.items[0].id.clone();
