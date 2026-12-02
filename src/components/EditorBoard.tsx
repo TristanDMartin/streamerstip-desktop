@@ -1,5 +1,6 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Waveform } from "./Waveform";
+import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
 import { useEffect, useRef, useState } from "react";
 
 import type { AssemblyLayout, EditorClip, Project, TimelineEdit } from "../types";
@@ -15,7 +16,8 @@ const PUNCH_MS = 800;
 const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8,
   captionFont: "Arial", captionColor: "#ffffff", captionPosition: "bottom", captionOutline: 3, captionShadow: 0, audioGain: 100, audioMuted: false, fadeInMs: 0, fadeOutMs: 0, audioTrack: 0,
 };
-const PROFILE_KEY = "tippy-creator-layout";
+const PROFILE_KEY = "tippy-creator-layouts-by-source";
+const LEGACY_PROFILE_KEY = "tippy-creator-layout";
 
 interface EditorBoardProps {
   project: Project;
@@ -62,10 +64,15 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
     catch { return DEFAULT_COMPOSITION; }
   });
   useEffect(() => { localStorage.setItem(compositionKey, JSON.stringify(composition)); }, [compositionKey, composition]);
-  const [savedProfile, setSavedProfile] = useState<AssemblyLayout | null>(() => {
-    try { return JSON.parse(localStorage.getItem(PROFILE_KEY) ?? "null"); }
-    catch { return null; }
+  const geometry = sourceGeometry(media?.probe);
+  const [profiles, setProfiles] = useState(() => readCompositionProfiles(localStorage.getItem(PROFILE_KEY)));
+  const [legacyProfile] = useState<Partial<AssemblyLayout> | null>(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(LEGACY_PROFILE_KEY) ?? "null");
+      return value && typeof value.layout === "string" ? value : null;
+    } catch { return null; }
   });
+  const savedProfile = matchingCompositionProfile(profiles, geometry);
   const usesCamera = ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
   const rendered = project.exports.filter((item) => item.sequenceId === sequence?.sequenceId).at(-1);
   const duration = Math.max(
@@ -549,12 +556,21 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
             </label>
           ))
         )}
-        <button type="button" className="ghost" onClick={() => {
-          localStorage.setItem(PROFILE_KEY, JSON.stringify(composition));
-          setSavedProfile(composition);
+        <button type="button" className="ghost" disabled={!geometry || (usesCamera && !composition.facecam.trim())} onClick={() => {
+          if (!geometry) return;
+          const next = saveCompositionProfile(profiles, geometry, composition);
+          localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+          setProfiles(next);
         }}>Save creator layout</button>
         <button type="button" className="ghost" disabled={!savedProfile}
-          onClick={() => savedProfile && setComposition({ ...DEFAULT_COMPOSITION, ...savedProfile })}>Use saved layout</button>
+          onClick={() => savedProfile && setComposition({ ...DEFAULT_COMPOSITION, ...savedProfile.settings })}>Use saved layout</button>
+        {geometry && profiles.length > 0 && !savedProfile && <p className="notice">No saved crop matches {geometry}. Preview the full frame or set a new crop.</p>}
+        {legacyProfile && !savedProfile && <button type="button" className="ghost" onClick={() => {
+          setComposition({ ...DEFAULT_COMPOSITION, ...legacyProfile });
+          setNote("Confirm the crop in the composition preview before saving it for this source.");
+        }}>Load previous layout for review</button>}
+        <button type="button" className="ghost" onClick={() =>
+          setComposition({ ...composition, layout: "blurred", facecam: "", gameplay: "" })}>Use safe full-frame layout</button>
       </fieldset>
       <fieldset className="editor-tools">
         <legend>Director captions and audio</legend>

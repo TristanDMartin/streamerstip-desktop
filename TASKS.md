@@ -81,7 +81,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 ## Phase 06A — Professional vertical composition and intelligent auto-reframing
 
 - [x] Manual webcam and gameplay crops, stacked and floating layouts, gameplay-only and blurred options. Visually verified synthetic output frames.
-- [ ] Reliable automatic webcam detection, subject-aware reframing, interactive instant preview, and real-gameplay visual acceptance.
+- [x] Source dimensions gate saved crop reuse. Safe full-frame fallback and camera-aware caption safe zones.
+- [ ] Reliable automatic webcam detection, same-resolution scene-layout changes, subject-aware reframing, and real-gameplay visual acceptance.
 - [ ] Visual matrix in `ACCEPTANCE_TESTS.md`
 
 ## Phase 07 — Detailed AI Highlights experience

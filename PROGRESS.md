@@ -97,3 +97,7 @@ Windows composition preview played the actual Director render without indexing i
 ## Highlight editing handoff
 
 Actual Windows QA opened cached OCR evidence, saved a 7.0–11.0 second highlight range, filed it in a folder, logged creator feedback and opened a source-backed project with zero analysis jobs. Splitting and ripple deleting retained 7.0–8.2 and 9.4–11.0 seconds. Undo, redo, caption editing, floating composition, export playback and vertical library indexing passed. The export retained its canonical encounter ID. Reopening after restart restored the editor, caption, layout, bounds and feedback. The native build, typecheck, 74 frontend tests and 79 Rust tests passed. Release remains NO-GO.
+
+## Phase 06A source-aware layout safeguards
+
+Windows verified reuse on matching geometry, rejected applying a landscape profile to portrait media, and selected the safe full-frame fallback. An actual Director frame showed the top caption below the 30 percent camera panel. Geometry matching does not detect scene-layout changes with identical dimensions. The existing optional YuNet probe is present without model weights in the checked local directories, and its face candidates do not classify creator webcam versus in-game faces. The existing fresh-recording blind review remains the quality acceptance path.

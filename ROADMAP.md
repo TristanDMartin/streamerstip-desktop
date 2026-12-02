@@ -21,7 +21,7 @@ Existing prototype work on `cursor/obs-replay-prototype-a23e` is **incomplete in
 | 04 | Professional timeline editor | `not_started` | Thin editor exists. **Not** complete |
 | 05 | Professional editing tools | `not_started` | Captions / layout / audio inspector incomplete. Whisper optional. 200ms caption sync is a **target**, not a result |
 | 06 | Intelligent Director and export | `not_started` | Shorts export exists. No Director renderer in this repo |
-| 06A | Professional vertical composition and intelligent auto-reframing | `not_started` | Center crop only. `desktopAutoReframe` default false |
+| 06A | Professional vertical composition and intelligent auto-reframing | `in_progress` | Shared Director layouts, manual crops, source-aware profiles, safe fallback and rendered preview. Reliable automatic webcam detection and creator footage acceptance remain open. |
 | 07 | Detailed AI Highlights experience | `not_started` | Moment Scout exists. No evidence workspace |
 | 08 | Processing engine and reliability | `in_progress` | Partial scanner reliability validated at `abe7b2ef`. Tauri bridge wired. Windows acceptance pending. |
 | 09 | Gameplay and editorial intelligence quality | `blocked` | No independent annotations / held-out recordings in this session |
