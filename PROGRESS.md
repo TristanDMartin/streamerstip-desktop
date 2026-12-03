@@ -161,3 +161,11 @@ The editor can suggest a stable rectangular corner inset for creator confirmatio
 The scanner reports first persisted recommendation, per-stage wall times, output bytes, archive/checkpoint reuse, and scanner-process CPU time and peak RSS. A completed cache hit returns its own ready time. Child-process resource accounting, GPU utilization and fresh across-category performance remain open. No fresh footage is authorized in the intake folder. Standalone packaging and clean-machine validation remain open. Release remains NO-GO.
 
 The final Windows build suggested the expected corner inset on a generated five-second fixture and left the crop unchanged until confirmed. It abstained on a separate existing layout fixture.
+
+## Phase 12 offline Windows packaging
+
+The Windows executable can discover an adjacent bundled runtime before starting Tauri. The offline installer builder checks a supplied runtime and model payload, exports tracked canonical scanner/Director code, and refuses to build an NSIS installer without local tooling. Windows checks passed for the missing-payload guard and loading the staged engine from outside its checkout. The founder launcher retains workstation provider discovery. A complete portable Python/model/WebView2 payload and cached NSIS tools were unavailable for end-to-end packaging or a clean install. First-run storage selection, dependency recovery and packaged restart remain open.
+
+The scanner now samples host-wide GPU use asynchronously when NVIDIA tooling is present. A five-second generated engineering clip completed with two GPU samples and an OCR startup measurement. OCR and SigLIP outputs have model initialization fields. The Director reports total wall time and leaves unsupported Windows encoder CPU/peak memory measurements unavailable. In a generated render, a known embedded inset overlapping a blurred gameplay crop resolved to full frame. Borderless creator identification, semantic framing and Windows child-process accounting remain open.
+
+The shared approval mutation contract defines account-derived ownership, idempotent retries and optimistic revisions for approved, rejected and pending decisions. Transport and account synchronization remain disabled. The authorized originals directory is empty. Fresh discovery and competitive evaluation remain blocked. Release remains NO-GO.

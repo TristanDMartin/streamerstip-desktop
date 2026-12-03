@@ -609,6 +609,9 @@ pub fn run() {
                 Box::new(media::FfmpegMediaEngine),
                 Box::new(speech::WhisperCli::discover()),
             )?;
+            if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
+                state.flags.desktop_vod_intelligence = true;
+            }
             match preview::serve(dir) {
                 Ok(origin) => {
                     log::log_line(&state.log_path, "info", &format!("preview server {origin}"));

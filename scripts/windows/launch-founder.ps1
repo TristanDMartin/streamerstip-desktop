@@ -45,6 +45,13 @@ if (-not $SpeechPython -and -not $env:TIPPY_FASTER_WHISPER_PYTHON) {
 if ($SpeechPython) {
     $env:TIPPY_FASTER_WHISPER_PYTHON = (Resolve-Path -LiteralPath $SpeechPython).Path
 }
+$localTools = Join-Path (Split-Path $desktop -Parent) 'tippy-vod-tools'
+foreach ($provider in @{ TIPPY_OCR_PYTHON = 'ocr-cpu'; TIPPY_VISION_PYTHON = 'vision' }.GetEnumerator()) {
+    $candidate = Join-Path $localTools "$($provider.Value)\Scripts\python.exe"
+    if (-not [Environment]::GetEnvironmentVariable($provider.Key) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        [Environment]::SetEnvironmentVariable($provider.Key, $candidate, 'Process')
+    }
+}
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 if ($CheckRecording) {

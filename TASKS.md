@@ -203,3 +203,13 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [ ] Validate touch swipe on physical hardware, account synchronization, automatic creator-camera identification and composition across categories.
 - [ ] Bundle local runtimes/models and validate a standalone Windows installer in a clean environment.
 - [ ] Measure fresh performance and quality with authorized media. Include child-process resource use, GPU utilization, and model initialization.
+
+## Offline installer and integration preparation
+
+- [x] Adjacent Windows runtime discovery and local installer staging with verified missing-payload guard.
+- [x] Canonical scanner starts from an exported source tree outside its checkout.
+- [x] Host GPU telemetry and OCR startup measurement exercised on generated engineering footage. Director duration reported on a blurred-preset fallback render.
+- [x] Account-scoped, revisioned approval mutation contract prepared locally. External execution remains disabled.
+- [ ] Build an installer from a complete redistributable offline payload and local NSIS tools. Validate storage selection, first-run recovery, offline processing and app restart on a clean Windows installation.
+- [ ] Complete creator identification, borderless and semantic framing, and Windows child-process resource accounting.
+- [ ] Fresh multi-category quality evaluation and competitive testing on authorized footage.
