@@ -177,3 +177,11 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Windows edited a recommendation boundary, opened the source-backed project and exported, indexed and played a vertical clip with archived captions.
 - [ ] Remove duplicate webcam imagery from Balanced composite framing and validate automatic framing on authorized footage.
 - [ ] Validate fresh positive discovery and editorial quality across categories. Measure time to first highlight, CPU/GPU utilization and storage for a fresh long-recording run.
+
+## Windows composition and editorial confidence
+
+- [x] Rebuild and relaunch the founder Windows executable. Verify scanner reason and editorial explanation in the rebuilt interface with an isolated cached profile.
+- [x] Preserve the full source when a selected embedded webcam cannot be separated from gameplay. Verify Balanced fallback on the cached recording and generated engineering cases for a safe crop, Floating, camera-free and independent camera.
+- [x] Retain a death notice with a nearby frustrated reaction for editorial review without automatic promotion.
+- [ ] Validate automatic embedded-camera discovery, gameplay framing and editor preview parity across presets on authorized footage.
+- [ ] Validate fresh discovery with independent review across categories and collect cold/warm performance and resource measurements.
