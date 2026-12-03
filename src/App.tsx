@@ -451,6 +451,8 @@ export function App() {
               chatEnabled={meta?.flags.desktopChatReplay ?? false}
               vodEnabled={meta?.flags.desktopVodIntelligence ?? false}
               vodScannerCli={meta?.vodScannerCli ?? ""}
+              vodWorkDir={meta?.dataDir ? meta.dataDir + "/vod" : ""}
+              recordingPath={project?.media[0]?.originalPath ?? ""}
             />
           ) : null}
           {route.name === "projects" ? (

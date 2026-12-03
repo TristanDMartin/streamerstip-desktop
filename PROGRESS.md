@@ -125,3 +125,7 @@ The isolated OBS 32.0.4 profile exposed asynchronous activation of its replay bu
 ## P0 Windows playback stabilization
 
 WebView2 returned readyState 4 and played audio while reporting zero video width on the legacy MPEG-4 Part 2 project proxy and a cross-drive MKV with a percent-encoded name. The media server returned HTTP 206 for range requests. Studio now uses the original when supported, pauses audio-only failures, and offers validated H.264 Media Foundation playback copies. Temporary copies are validated before replacement, and the cached copy preserves the fixture two audio tracks. Windows verified five source formats, seeking, cached highlight, composition and export playback, folder filing and Trash restore, and reuse after restart. Typecheck, native build, 78 frontend and 79 Rust tests passed. The founder originals directory contained no fresh gameplay. The shared Director and work.mp4 were not modified. Release remains NO-GO.
+
+## Founder alpha readiness
+
+The Windows launcher opened a clean persistent founder profile with local VOD intelligence enabled and cloud rendering disabled. Native Capture Browse opened, and processing remained disabled without selection and consent. Windows build and three focused Capture and scanner-planning tests passed. The only explicitly authorized named recording found was work.mp4, which was not processed. The founder run log and blank competitor scorecard live in ACCEPTANCE_TESTS.md. External beta and release remain NO-GO.

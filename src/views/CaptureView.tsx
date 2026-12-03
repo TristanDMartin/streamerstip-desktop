@@ -32,6 +32,8 @@ interface CaptureViewProps {
   chatEnabled: boolean;
   vodEnabled: boolean;
   vodScannerCli?: string;
+  vodWorkDir?: string;
+  recordingPath?: string;
 }
 
 const idleObservation: ObsObservation = {
@@ -47,6 +49,8 @@ export function CaptureView({
   chatEnabled,
   vodEnabled,
   vodScannerCli = "",
+  vodWorkDir = "",
+  recordingPath = "",
 }: CaptureViewProps) {
   const app = useMemo(
     () => new TippyApp({ deviceId, hostname: "this-pc" }),
@@ -408,6 +412,8 @@ export function CaptureView({
       <VodPanel
         enabled={vodEnabled}
         defaultScannerCli={vodScannerCli}
+        defaultWorkDir={vodWorkDir}
+        recordingPath={recordingPath}
         ownerId={deviceId}
         mode={mode}
         activity={activity}

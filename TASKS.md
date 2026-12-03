@@ -159,3 +159,9 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] Reproduced and repaired audio-only WebView2 playback on legacy proxy and cross-drive MKV routes. Five local codec fixtures, cache restart, Recordings, editor, library orientations, cached AI Highlight, composition and restored export checked.
 - [ ] Founder workflow on fresh authorized gameplay, long OBS seeking and full version coverage. Comparable external runs require separate authorization.
+
+## Founder alpha handoff
+
+- [x] Windows founder launcher and persistent local profile, scanner folder default, native media selection, and explicit local analysis consent.
+- [ ] First fresh authorized gameplay run, including Quick/Social/Full and creator review, followed by long OBS playback measurements.
+- [ ] Standalone provisioning and authorized competitor runs.

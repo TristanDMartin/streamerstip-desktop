@@ -79,3 +79,21 @@ Use the same matching rule and sample count for precision, recall, false positiv
 | MKV, MPEG-4 Part 2, 640?360, 30 fps, two AAC tracks, E: drive and punctuation in path | Validated H.264 copy, both audio tracks retained, seek and reuse after restart passed |
 
 Windows playback repair requires a local FFmpeg build with Media Foundation H.264 encoding (h264_mf). The local debug build was launched with that dependency on its process PATH. These short synthetic results do not establish sustained playback or seeking on long recordings, hardware-decoder coverage, arbitrary OBS encodings, or playback of each editorial variant.
+
+## Founder alpha run record
+
+Record the authorized source identity and duration, application commit, scanner job ID, import and processing times, peak GPU and CPU readings (or unavailable), recommendation count, and artifacts. Record playback-copy size, time to first picture, seek latency and whether reopening reused the same copy. Track Quick, Social and Full separately. Enter independent reviewer notes for boundaries, framing, caption accuracy and sync, and posting preference.
+
+| Measure | Tippy Studio | Eklipse | Medal | OpusClip |
+| --- | --- | --- | --- | --- |
+| Discovery and relevance | | | | |
+| Clip boundaries | | | | |
+| Webcam framing and gameplay visibility | | | | |
+| Caption quality and timing | | | | |
+| Editing effort and elapsed time | | | | |
+| Export reliability and finished quality | | | | |
+| Would post | | | | |
+
+Leave untested or unavailable results empty. Use comparable source footage and settings, record measured evidence separately from scores, and keep intake and processing local until external authorization exists.
+
+To launch the local Windows founder build, run scripts/windows/launch-founder.ps1 from PowerShell. It uses a dedicated persistent profile under LocalAppData/Tippy Studio Founder. Open a project or choose a recording in Capture, confirm local analysis, and start the scanner. Select an independently authorized fresh recording for the scored run.

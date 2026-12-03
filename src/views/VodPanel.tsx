@@ -1,3 +1,4 @@
+import { pickVideo } from "../api";
 import { useEffect, useMemo, useState } from "react";
 
 import { createLocalEditGrant } from "../obs/captureContracts";
@@ -9,6 +10,8 @@ import { VodDesk, type SidecarRunner } from "../obs/vodDesk";
 interface VodPanelProps {
   enabled: boolean;
   defaultScannerCli?: string;
+  defaultWorkDir?: string;
+  recordingPath?: string;
   ownerId: string;
   mode: ProcessingMode;
   activity: ObsObservation;
@@ -30,6 +33,8 @@ const EMPTY_ACTIVITY: ObsObservation = {
 export function VodPanel({
   enabled,
   defaultScannerCli = "",
+  defaultWorkDir = "",
+  recordingPath = "",
   ownerId,
   mode,
   activity,
@@ -45,14 +50,15 @@ export function VodPanel({
     gpu: UNKNOWN_GPU,
   });
   const [folder, setFolder] = useState("");
-  const [files, setFiles] = useState("");
+  const [files, setFiles] = useState(recordingPath);
   const [cli, setCli] = useState(defaultScannerCli);
   useEffect(() => {
     if (defaultScannerCli.trim()) {
       setCli(defaultScannerCli);
     }
   }, [defaultScannerCli]);
-  const [workDir, setWorkDir] = useState("");
+  const [workDir, setWorkDir] = useState(defaultWorkDir);
+  useEffect(() => setWorkDir(current => current || defaultWorkDir), [defaultWorkDir]);
   const [authorized, setAuthorized] = useState(false);
   const [audioTrack, setAudioTrack] = useState(0);
   const [processing, setProcessing] = useState(false);
@@ -110,8 +116,17 @@ export function VodPanel({
       </label>
       <label>
         Recordings, one path per line
-        <textarea value={files} onChange={(event) => setFiles(event.target.value)} />
+        <textarea value={files} disabled={processing} onChange={(event) => {
+          setFiles(event.target.value);
+          setAuthorized(false);
+        }} />
       </label>
+      <button type="button" className="secondary" disabled={processing || !enabled} onClick={async () => {
+        try {
+          const path = await pickVideo();
+          if (path) { setFiles(path); setAuthorized(false); }
+        } catch (error) { setProgress(String(error)); }
+      }}>Browse recording</button>
       <label>
         Scanner CLI
         <input value={cli} onChange={(event) => setCli(event.target.value)} />
