@@ -33,6 +33,20 @@ Acceptance requires actual playable clips captured from authorized OBS sessions 
 
 Blocker (exact): OBS Studio binary present at `C:\Program Files\obs-studio\bin\64bit\obs64.exe`, process not running; obs-websocket `server_enabled` is `false` in `%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`. StreamReady checkout missing at `E:\Streamready` (contracts inspected from `TristanDMartin/Streamready` on GitHub only). Do not mark Phase 1 accepted until live playable clips are verified.
 
+## Completion Phase 2 — Lightweight recording analysis (accepted 2026-12-03)
+
+Economical candidate nomination across speech, audio, scene, OCR, visual, and available audience signals. Adaptive windows preserve surrounding context. No expensive temporal/SigLIP/LLM reasoning.
+
+| Characteristic | Input | Windows | Coverage | Wall | Modalities | Expensive reasoning |
+| --- | --- | --- | --- | --- | --- | --- |
+| Silent gameplay excerpt (75s) | `…/silent-development-excerpt.mp4` | 2 | 0.422 (31.6s/75s) | 2.9s | scene, visual | false |
+| Synthetic positive fixture (60s) | `…/fixtures/positive-fixture.mp4` | 1 | 1.0 (60s/60s) | 2.0s | audio, visual | false |
+| Short spoken clip (4.6s) raw | `…/spoken-test.mp4` | 0 | 0 | 0.7s | none | false |
+| Short spoken + speech/OCR/audience | same + injected available signals | 1 | 1.0 | 0.6s | speech, ocr, audience | false |
+| Unit multimodal suite | synthetic hits | ≥3 windows | >0 | n/a | all six | false |
+
+Evidence artifacts: `E:\Tippy-Test-Media\jobs\phase2-lightweight\*\lightweight-nominate.json`. Desktop live processing plans `job … --lightweight true` against tippy-vod. work.mp4 was not special-cased.
+
 ## Unit (required for Phase 00/01 slices)
 
 | Area | Command | Pass means |

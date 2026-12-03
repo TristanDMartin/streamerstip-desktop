@@ -94,14 +94,21 @@ export function planDesktopJob(input: {
   if (!Number.isSafeInteger(input.audioTrack) || input.audioTrack < 0 || !input.ownerId.trim()) return { ok: false, reason: 'invalid_job_options' }
   if (isInside(input.paths.workDir, parentOf(input.filePath))) return { ok: false, reason: 'output_inside_source' }
   const decision = decideDesktopProcessing({ requestedMode: input.mode, obs: input.activity, gpu: UNKNOWN_GPU })
-  if (input.resources?.suspendProcessing || !decision.allowTranscription || input.activity.recording || input.activity.streaming) {
+  const lightweight = input.mode === 'live'
+  // Live mode runs economical nomination only (no full ASR/Director). Full jobs still need transcription headroom.
+  if (input.resources?.suspendProcessing || input.activity.recording || input.activity.streaming) {
     return { ok: false, reason: 'resources_suspended' }
   }
-  return { ok: true, run: command(input.paths, [
+  if (!lightweight && !decision.allowTranscription) {
+    return { ok: false, reason: 'resources_suspended' }
+  }
+  const args = [
     'job', '--file', input.filePath, '--out', input.paths.workDir, '--owner', input.ownerId,
     '--desktop-local', 'true', '--consent', 'creator_authorized_local_file',
     '--audio-track', String(input.audioTrack),
-  ]) }
+  ]
+  if (lightweight) args.push('--lightweight', 'true')
+  return { ok: true, run: command(input.paths, args) }
 }
 
 export function planScan(input: {

@@ -183,3 +183,7 @@ Confirmed desktop HEAD `4f2b04b` and tippy-vod HEAD `5660f4d7`. Inspected both c
 ## Completion Phase 1 — Lightweight live clipping (2026-12-03)
 
 Implemented missing live-clipping software on `codex/phase08-product-integration` without rebuilding the existing OBS capture path: adaptive chat keyword/emote monitoring (`chatSignals.ts`), latency compensation (`latency.ts`), automatic clip queue (`clipQueue.ts`), and StreamReady-aligned readiness findings (`streamReady.ts` + Capture UI). Empty/inactive chat supported. `npm run typecheck` and `npm test` (92) passed. Real playable OBS acceptance blocked: OBS not running; obs-websocket `server_enabled: false`. Phase 1 not accepted. No push. Release remains NO-GO.
+
+## Completion Phase 2 — Lightweight recording analysis (2026-12-03)
+
+tippy-vod: `lightweightNominate.ts`, `planLightweightJob`, CLI `nominate`, desktop-local `--lightweight`. Desktop live mode wires economical nomination via `planDesktopJob`. Measured coverage/workload on silent, positive, and spoken fixtures (plus unit multimodal). Typecheck/tests green. Phase 2 accepted. Phase 1 remains blocked. No push. Release remains NO-GO.

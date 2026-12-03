@@ -26,6 +26,17 @@ test('uses the existing offline scanner job with stable resume options', () => {
   ])
 })
 
+test('live processing mode requests economical lightweight nomination', () => {
+  const result = planDesktopJob({ ...request, mode: 'live' })
+  expect(result.ok).toBe(true)
+  if (!result.ok) return
+  expect(result.run.argv.slice(3)).toEqual([
+    'job', '--file', request.filePath, '--out', request.paths.workDir, '--owner', request.ownerId,
+    '--desktop-local', 'true', '--consent', 'creator_authorized_local_file', '--audio-track', '1',
+    '--lightweight', 'true',
+  ])
+})
+
 test('rejects unapproved files, output inside recordings and active capture', () => {
   expect(planDesktopJob({ ...request, authorized: false })).toEqual({ ok: false, reason: 'not_authorized' })
   expect(planDesktopJob({ ...request, paths: { ...request.paths, workDir: 'E:/recordings/jobs' } }))

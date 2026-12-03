@@ -44,7 +44,7 @@ Bases confirmed on this workstation: desktop `codex/phase08-product-integration`
 | --- | --- | --- | --- | --- |
 | 0 | Integration audit | `accepted` (architecture + dependency map verified 2026-12-03) | 00 accuracy | Inspect-only; no rebuild |
 | 1 | Lightweight live clipping | `blocked` (OBS WebSocket disabled / not running on this PC) | 10 | Software path implemented locally; playable real-OBS acceptance pending |
-| 2 | Lightweight recording analysis | `not_started` | 08 nomination | Canonical scanner checkout |
+| 2 | Lightweight recording analysis | `accepted` (2026-12-03 measured nomination) | 08 nomination | tippy-vod `nominate` / live `--lightweight`; see ACCEPTANCE_TESTS |
 | 3 | Advanced local intelligence | `not_started` | 08 residual + 09 | Phase 2 surfaces; held-out labels for acceptance |
 | 4 | Claude integration | `not_started` | 11 AI gateway | Auth/entitlements; mocked first; live API gated |
 | 5 | Unified intelligence routing | `not_started` | 08 routing | Phases 2–4 pieces; offline fallback without Claude |
