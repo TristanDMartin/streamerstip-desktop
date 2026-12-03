@@ -170,3 +170,10 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] Configured imports hand off to the canonical scanner after explicit consent. Fixed Windows speech discovery and accept usable partial scanner manifests.
 - [ ] Validate recommendation quality on diverse fresh recordings and long-session throughput. Full category-aware editorial and composition acceptance remains open.
+
+## Cached positive highlight acceptance
+
+- [x] Windows reused a compatible canonical cache, indexed its encounters and displayed a Top Highlight. A separate needs-review encounter played its Quick, Social and Full versions.
+- [x] Windows edited a recommendation boundary, opened the source-backed project and exported, indexed and played a vertical clip with archived captions.
+- [ ] Remove duplicate webcam imagery from Balanced composite framing and validate automatic framing on authorized footage.
+- [ ] Validate fresh positive discovery and editorial quality across categories. Measure time to first highlight, CPU/GPU utilization and storage for a fresh long-recording run.

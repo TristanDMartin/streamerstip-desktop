@@ -875,7 +875,10 @@ function LibraryCard({
       {encounter && (
         <div onClick={(event) => event.stopPropagation()}>
           <p><strong>{highlightClassification(encounter)}</strong> · {encounter.startSec.toFixed(2)}–{encounter.endSec.toFixed(2)} s</p>
-          <p>{encounter.editorial?.explanation ?? encounter.reason}</p>
+          <p>{encounter.reason}</p>
+          {encounter.editorial?.explanation && encounter.editorial.explanation !== encounter.reason && (
+            <p className="notice">{encounter.editorial.explanation}</p>
+          )}
           {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
           {onOpenEditor && canPreview && !trashed && (
             <button type="button" className="secondary" onClick={() => void onOpenEditor(versionId && versionId !== "evidence" ? versionId : null)}>Open in editor</button>
