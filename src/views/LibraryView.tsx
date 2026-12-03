@@ -388,6 +388,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
             <option value="all">All media</option>
             <option value="recordings">Recordings</option>
             <option value="favorites">Favorites</option>
+            <option value="approved">Approved highlights</option>
             <option value="unfiled">Unfiled</option>
             <option value="trash">Trash</option>
             {ASPECT_FILTERS.map((aspect) => (
@@ -472,6 +473,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   key={item.id}
                   item={item}
                   showEvidence={highlights}
+                  useApprovedRange={filter === "approved"}
                   folders={folders}
                   onOpenEditor={onOpenHighlight ? (version) => run(() => onOpenHighlight(item.id, version)) : undefined}
                   onSaveBounds={(bounds) => run(() => saveHighlightBounds(item.id, bounds))}
@@ -743,6 +745,7 @@ function LibraryCard({
   onExport,
   item,
   showEvidence,
+  useApprovedRange,
   folders,
   onSaveBounds,
   onOpenEditor,
@@ -760,6 +763,7 @@ function LibraryCard({
 }: {
   item: LibraryItem;
   showEvidence: boolean;
+  useApprovedRange: boolean;
   folders: LibraryFolder[];
   onOpenEditor?: (version: string | null) => Promise<unknown>;
   onSaveBounds: (bounds: EncounterBounds | null) => Promise<unknown>;
@@ -796,7 +800,7 @@ function LibraryCard({
   };
   const encounter = item.encounter;
   const versions = encounter?.editorial?.versions ?? [];
-  const defaultRange = item.encounterBounds ?? encounter;
+  const defaultRange = (useApprovedRange ? item.encounterDecision?.bounds : undefined) ?? item.encounterBounds ?? encounter;
   const range = versionId === "evidence" ? encounter : versions.find((version) => version.id === versionId) ?? defaultRange;
   const [startDraft, setStartDraft] = useState("");
   const [endDraft, setEndDraft] = useState("");

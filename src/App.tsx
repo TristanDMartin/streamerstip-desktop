@@ -45,6 +45,7 @@ import type { LibraryFilter } from "./lib/library";
 import { CaptureView } from "./views/CaptureView";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { HomeView } from "./views/HomeView";
+import { ApprovalsView } from "./views/ApprovalsView";
 import { LibraryView } from "./views/LibraryView";
 import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
@@ -55,6 +56,7 @@ type Route =
   | { name: "project"; projectId: string }
   | { name: "capture" }
   | { name: "highlights" }
+  | { name: "review" }
   | { name: "library"; filter: LibraryFilter }
   | { name: "placeholder"; id: PlaceholderDestinationId };
 
@@ -366,6 +368,7 @@ export function App() {
               (item.id === "projects" &&
                 (route.name === "projects" || route.name === "project")) ||
               (item.id === "capture" && route.name === "capture") ||
+              (target.kind === "review" && route.name === "review") ||
               (target.kind === "highlights" && route.name === "highlights") ||
               (target.kind === "library" &&
                 route.name === "library" &&
@@ -401,6 +404,7 @@ export function App() {
                   if (target.kind === "capture") {
                     setRoute({ name: "capture" });
                   }
+                  if (target.kind === "review") setRoute({ name: "review" });
                   if (target.kind === "highlights") {
                     setRoute({ name: "highlights" });
                   }
@@ -462,12 +466,17 @@ export function App() {
               onOpen={(id) => void handleOpen(id)}
             />
           ) : null}
-          {route.name === "highlights" ? <LibraryView highlights onOpenHighlight={async (itemId, version) => {
-            const opened = await projectFromHighlight(itemId, version);
-            setProject(opened);
-            setRoute({ name: "project", projectId: opened.projectId });
-            await refreshWorkspace();
-          }} /> : null}
+          {(route.name === "highlights" || route.name === "review") && (() => {
+            const openHighlight = async (itemId: string, version: string | null) => {
+              const opened = await projectFromHighlight(itemId, version);
+              setProject(opened);
+              setRoute({ name: "project", projectId: opened.projectId });
+              await refreshWorkspace();
+            };
+            return route.name === "review"
+              ? <ApprovalsView onOpenHighlight={openHighlight} />
+              : <LibraryView highlights onOpenHighlight={openHighlight} />;
+          })()}
           {route.name === "library" ? (
             <LibraryView
               projectId={project?.projectId ?? null}

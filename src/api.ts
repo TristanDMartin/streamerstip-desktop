@@ -131,6 +131,10 @@ export function saveHighlightBounds(itemId: string, bounds: EncounterBounds | nu
   return invoke<LibraryCatalog>("save_highlight_bounds", { itemId, bounds });
 }
 
+export function decideHighlight(itemId: string, decision: "approved" | "rejected" | null, version: string | null): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("decide_highlight", { itemId, decision, version });
+}
+
 export function recordHighlightFeedback(itemId: string, action: string): Promise<LibraryCatalog> {
   return invoke<LibraryCatalog>("record_highlight_feedback", { itemId, action });
 }

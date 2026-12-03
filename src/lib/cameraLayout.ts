@@ -31,3 +31,38 @@ export function matchesCameraBorder(reference: number[], candidate: number[] | n
   const evidence = reference.filter(Boolean).length;
   return evidence >= 16 && reference.filter((value, i) => value !== 0 && value === candidate[i]).length >= evidence * 0.85;
 }
+
+/** Suggest a stable corner inset. A border alone cannot identify a creator camera. */
+export function suggestCameraInset(frames: number[][]): string | null {
+  if (frames.length < 3 || frames.some(frame => frame.length !== SAMPLE_WIDTH * SAMPLE_HEIGHT)) return null;
+  const candidates: Array<{ crop: string; score: number; x: number; y: number }> = [];
+  for (const right of [false, true]) {
+    for (const bottom of [false, true]) {
+      for (let dx = 0; dx <= 20; dx += 4) {
+        for (let dy = 0; dy <= 12; dy += 3) {
+          for (let w = 20; w <= 56; w += 4) {
+            for (let h = 12; h <= 36; h += 3) {
+              const x = right ? SAMPLE_WIDTH - dx - w : dx;
+              const y = bottom ? SAMPLE_HEIGHT - dy - h : dy;
+              const crop = [x / SAMPLE_WIDTH, y / SAMPLE_HEIGHT, w / SAMPLE_WIDTH, h / SAMPLE_HEIGHT]
+                .map(value => (100 * value).toFixed(4)).join(",");
+              const signature = cameraBorderSignature(frames, crop);
+              if (!signature) continue;
+              const changes = [0.25, 0.5, 0.75].flatMap(px => [0.25, 0.5, 0.75].map(py => {
+                const index = Math.round(y + py * h) * SAMPLE_WIDTH + Math.round(x + px * w);
+                const levels = frames.map(frame => frame[index]);
+                return Math.max(...levels) - Math.min(...levels);
+              })).filter(delta => delta >= 12).length;
+              if (changes >= 4) candidates.push({ crop, score: signature.filter(Boolean).length, x: x + w / 2, y: y + h / 2 });
+            }
+          }
+        }
+      }
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  if (!best || candidates.some(candidate => candidate.score >= best.score - 3 &&
+    Math.hypot(candidate.x - best.x, candidate.y - best.y) > 18)) return null;
+  return best.crop;
+}

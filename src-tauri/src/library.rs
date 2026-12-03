@@ -63,6 +63,8 @@ pub struct LibraryItem {
     pub encounter_bounds: Option<EncounterBounds>,
     #[serde(default)]
     pub encounter_feedback: Option<String>,
+    #[serde(default)]
+    pub encounter_decision: Option<EncounterDecision>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -70,6 +72,15 @@ pub struct LibraryItem {
 pub struct EncounterBounds {
     pub start_sec: f64,
     pub end_sec: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EncounterDecision {
+    pub decision: String,
+    pub version: Option<String>,
+    pub bounds: EncounterBounds,
+    pub decided_at: String,
 }
 
 fn default_aspect() -> String {
@@ -387,7 +398,7 @@ impl LibraryStore {
                 duration_ms: Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64),
                 thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
                 missing: !Path::new(source).is_file(), aspect: ASPECT_UNKNOWN.into(),
-                encounter: Some(row), encounter_id: None, encounter_bounds: None, encounter_feedback: None,
+                encounter: Some(row), encounter_id: None, encounter_bounds: None, encounter_feedback: None, encounter_decision: None,
             });
         }
         for (encounter_id, path, probe) in assets {
@@ -415,6 +426,21 @@ impl LibraryStore {
         }
         item.encounter_bounds = bounds;
         self.persist()?;
+        Ok(self.snapshot())
+    }
+
+    pub fn save_encounter_decision(
+        &mut self, id: &str, decision: Option<EncounterDecision>,
+    ) -> DesktopResult<LibrarySnapshot> {
+        let item = self.item_mut(id)?;
+        if item.encounter.is_none() || item.trashed_at.is_some() {
+            return Err(DesktopError::Message("Select an active scanner encounter.".into()));
+        }
+        let previous = std::mem::replace(&mut item.encounter_decision, decision);
+        if let Err(error) = self.persist() {
+            self.item_mut(id)?.encounter_decision = previous;
+            return Err(error);
+        }
         Ok(self.snapshot())
     }
 
@@ -566,7 +592,7 @@ impl LibraryStore {
             encounter: None,
             encounter_id: None,
             encounter_bounds: None,
-            encounter_feedback: None,
+            encounter_feedback: None, encounter_decision: None,
         });
     }
 
@@ -959,7 +985,7 @@ mod tests {
             encounter: None,
             encounter_id: None,
             encounter_bounds: None,
-            encounter_feedback: None,
+            encounter_feedback: None, encounter_decision: None,
         });
         store.persist().unwrap();
         let first_id = store.catalog.items[0].id.clone();

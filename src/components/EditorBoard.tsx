@@ -1,7 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { CompatibleVideo } from "./CompatibleVideo";
 import { Waveform } from "./Waveform";
-import { cameraBorderSignature, matchesCameraBorder } from "../lib/cameraLayout";
+import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
 import { useEffect, useRef, useState } from "react";
@@ -84,6 +84,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
   });
   const savedProfile = matchingCompositionProfile(profiles, geometry);
   const [checkingLayout, setCheckingLayout] = useState(false);
+  const [insetSuggestion, setInsetSuggestion] = useState<string | null>(null);
   const independentCamera = Boolean(composition.cameraSource && !composition.cameraSource.hidden);
   const usesCamera = !composition.cameraSource && ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
   function changeLayer(key: "cameraSource" | "audioSource", change: Partial<IndependentSource>) {
@@ -617,6 +618,22 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
         {usesCamera && <label>Webcam crop (%) <input value={composition.facecam}
           placeholder="x,y,width,height" onChange={(event) =>
             setComposition({ ...composition, facecam: event.target.value })} /></label>}
+        {usesCamera && <button type="button" className="ghost" disabled={checkingLayout || !geometry} onClick={async () => {
+          setCheckingLayout(true);
+          setInsetSuggestion(null);
+          try {
+            const found = suggestCameraInset(await sampleSourceLayout(project.projectId));
+            setInsetSuggestion(found);
+            setNote(found ? "Studio found a possible inset. Confirm it contains your webcam before applying."
+              : "Studio could not identify a stable inset. You can enter a crop or keep the full frame.");
+          } catch (error) { setNote(String(error)); }
+          finally { setCheckingLayout(false); }
+        }}>Find possible inset</button>}
+        {usesCamera && insetSuggestion && <button type="button" className="ghost" onClick={() => {
+          setComposition(previous => ({ ...previous, facecam: insetSuggestion }));
+          setInsetSuggestion(null);
+          setNote("Inset crop applied. Check the composition preview before exporting.");
+        }}>Use suggested inset ({insetSuggestion})</button>}
         {(composition.layout !== "full" || independentCamera) && <label>Gameplay crop (%) <input value={composition.gameplay}
           placeholder="Optional x,y,width,height" onChange={(event) =>
             setComposition({ ...composition, gameplay: event.target.value })} /></label>}

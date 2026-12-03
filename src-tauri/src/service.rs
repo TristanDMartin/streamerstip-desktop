@@ -1577,6 +1577,23 @@ fn encounter_range(item: &crate::library::LibraryItem, version: Option<&str>) ->
     Ok(crate::library::EncounterBounds { start_sec, end_sec })
 }
 
+pub fn decide_highlight(
+    state: &AppState, item_id: &str, decision: Option<String>, version: Option<String>,
+) -> DesktopResult<crate::library::LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    let record = if let Some(decision) = decision {
+        if !matches!(decision.as_str(), "approved" | "rejected") {
+            return Err(DesktopError::Message("Choose Approve or Reject.".into()));
+        }
+        let item = library.snapshot().items.into_iter()
+            .find(|item| item.id == item_id && !item.trashed_at.is_some())
+            .ok_or_else(|| DesktopError::Message("The active encounter is unavailable.".into()))?;
+        let bounds = encounter_range(&item, version.as_deref())?;
+        Some(crate::library::EncounterDecision { decision, version, bounds, decided_at: now_iso() })
+    } else { None };
+    library.save_encounter_decision(item_id, record)
+}
+
 pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&str>) -> DesktopResult<Project> {
     let item = lock(&state.library).snapshot().items.into_iter()
         .find(|item| item.id == item_id && item.trashed_at.is_none())

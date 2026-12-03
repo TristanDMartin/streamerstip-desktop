@@ -375,6 +375,12 @@ export interface LibraryItem {
   encounterId?: string | null;
   encounterBounds?: EncounterBounds | null;
   encounterFeedback?: string | null;
+  encounterDecision?: {
+    decision: "approved" | "rejected";
+    version: string | null;
+    bounds: EncounterBounds;
+    decidedAt: string;
+  } | null;
   encounter?: {
     id: string;
     startSec: number;
@@ -387,6 +393,7 @@ export interface LibraryItem {
     editorial?: {
       tier?: string;
       factual?: string;
+      dimensions?: { payoff?: string };
       explanation?: string;
       versions?: Array<{ id: string; label: string; startSec: number; endSec: number }>;
     } | null;

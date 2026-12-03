@@ -1,5 +1,5 @@
 ﻿import { expect, it } from "vitest";
-import { cameraBorderSignature, matchesCameraBorder, SAMPLE_HEIGHT, SAMPLE_WIDTH } from "./cameraLayout";
+import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset, SAMPLE_HEIGHT, SAMPLE_WIDTH } from "./cameraLayout";
 
 const crop = "65,10,25,20";
 function scene(offset: number, fill: number): number[] {
@@ -23,3 +23,12 @@ it("rejects same-resolution relocation, an intermittent region, and missing evid
   expect(cameraBorderSignature([scene(0, 30), scene(0, 30), scene(0, 30)], crop)).toBeNull();
 });
 
+
+it("suggests a stable moving-content corner inset while leaving changing locations unassigned", () => {
+  const samples = [scene(0, 80), scene(0, 105), scene(0, 130)];
+  const suggestion = suggestCameraInset(samples);
+  expect(suggestion).not.toBeNull();
+  expect(cameraBorderSignature(samples, suggestion!)).not.toBeNull();
+  expect(suggestCameraInset([scene(0, 80), scene(-18, 105), scene(-42, 130)])).toBeNull();
+  expect(suggestCameraInset([scene(0, 80), scene(0, 80), scene(0, 80)])).toBeNull();
+});

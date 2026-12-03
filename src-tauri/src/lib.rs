@@ -419,6 +419,11 @@ async fn save_highlight_bounds(
 }
 
 #[tauri::command]
+fn decide_highlight(state: State<'_, AppState>, item_id: String, decision: Option<String>, version: Option<String>) -> Result<LibrarySnapshot, String> {
+    service::decide_highlight(state.inner(), &item_id, decision, version).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn record_highlight_feedback(state: State<'_, AppState>, item_id: String, action: String) -> Result<LibrarySnapshot, String> {
     service::record_highlight_feedback(state.inner(), &item_id, &action).map_err(|err| err.to_string())
 }
@@ -676,6 +681,7 @@ pub fn run() {
             save_highlight_bounds,
             project_from_highlight,
             record_highlight_feedback,
+            decide_highlight,
             director_export_assembly,
             sample_source_layout,
             cancel_director_render,

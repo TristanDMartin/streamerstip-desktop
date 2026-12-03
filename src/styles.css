@@ -1959,3 +1959,6 @@ textarea:focus,
   background: var(--glass-fill-strong);
 }
 .preview-frame { position: relative; }
+.approval-card { max-width: 48rem; }
+.approval-card .library-preview { width: 100%; max-height: min(52vh, 32rem); object-fit: contain; }
+.approval-swipe { touch-action: pan-y; user-select: none; padding: .8rem; text-align: center; cursor: grab; }

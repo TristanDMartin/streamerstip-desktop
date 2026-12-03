@@ -194,3 +194,12 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Founder launcher exposes existing offline runtime health checks without creating a new profile.
 - [ ] Fresh creator evaluation across content categories. Blocked on authorized previously unseen footage and independent review.
 - [ ] Automatic camera and framing acceptance across real layouts, standalone dependency and model provisioning, and approval workflow acceptance.
+
+## Local approval and instrumentation
+
+- [x] Windows local approval workflow with source-backed versions, swipe and keyboard alternatives, undo, persistence, canonical library filtering and selected-version editing.
+- [x] Editor can suggest a stable corner inset for creator confirmation on generated engineering fixtures.
+- [x] Scanner records persisted-recommendation latency, scanner-process CPU/peak RSS, output bytes, and archive/checkpoint/completed-job reuse.
+- [ ] Validate touch swipe on physical hardware, account synchronization, automatic creator-camera identification and composition across categories.
+- [ ] Bundle local runtimes/models and validate a standalone Windows installer in a clean environment.
+- [ ] Measure fresh performance and quality with authorized media. Include child-process resource use, GPU utilization, and model initialization.

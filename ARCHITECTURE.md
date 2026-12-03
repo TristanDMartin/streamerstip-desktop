@@ -66,3 +66,7 @@ Media engine: system FFmpeg, `mpeg4` + native `aac`, not `libx264`, not a vendor
 ## UI shell
 
 Comfort-glass in `src/styles.css`. Nav today: Home, Projects, Capture, Create, Review, Planner, Analytics, Library, Brand Kit. Library is a real view. Review / Planner / Analytics / Brand Kit are empty destinations. Founder Phase 02 is Professional application interface — not started; do not rip out Home / Projects / Capture until that phase.
+
+## Local highlight approval records
+
+The native library stores an optional encounter decision beside the canonical encounter. The record contains an approved or rejected decision, selected editorial version when present, the source range reviewed, and a decision timestamp. Restoring a clip to the queue clears that decision. The approved library view uses the saved range. Review has no publication side effect. A future authorized synchronization should use the scoped canonical encounter identity and preserve decision/bounds semantics without exposing a local filesystem path.
