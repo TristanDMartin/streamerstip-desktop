@@ -2,7 +2,8 @@
 param(
     [string]$ScannerRoot,
     [string]$DataDir = (Join-Path $env:LOCALAPPDATA 'Tippy Studio Founder'),
-    [string]$MediaBin
+    [string]$MediaBin,
+    [string]$SpeechPython
 )
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -51,6 +52,13 @@ if (-not (Test-Path -LiteralPath $flags)) {
 $env:TIPPY_DATA_DIR = $DataDir
 $env:TIPPY_STREAMERSTIP_REACT_ROOT = $ScannerRoot
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $DataDir 'webview'
+if (-not $SpeechPython -and -not $env:TIPPY_FASTER_WHISPER_PYTHON) {
+    $candidate = Join-Path (Split-Path $desktop -Parent) 'tippy-vod-tools\.venv\Scripts\python.exe'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $SpeechPython = $candidate }
+}
+if ($SpeechPython) {
+    $env:TIPPY_FASTER_WHISPER_PYTHON = (Resolve-Path -LiteralPath $SpeechPython).Path
+}
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue

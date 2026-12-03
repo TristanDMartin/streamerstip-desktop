@@ -129,3 +129,7 @@ WebView2 returned readyState 4 and played audio while reporting zero video width
 ## Founder alpha readiness
 
 The Windows launcher opened a clean persistent founder profile with local VOD intelligence enabled and cloud rendering disabled. Native Capture Browse opened, and processing remained disabled without selection and consent. Windows build and three focused Capture and scanner-planning tests passed. The only explicitly authorized named recording found was work.mp4, which was not processed. The founder run log and blank competitor scorecard live in ACCEPTANCE_TESTS.md. External beta and release remain NO-GO.
+
+## Universal processing reliability
+
+The recorded work.mp4 Transcript failure reported missing legacy Whisper and Clip Scout reported a failed prerequisite. The original probed as 1080p H.264/AAC with an eligible canonical saved cache. It was not retranscribed. Configured imports skip duplicate legacy intelligence and hand off explicitly to the canonical scanner. The founder launcher locates the existing faster-whisper virtual environment, and the resolver checks Windows python.exe. Windows ran the canonical scanner from the actual project UI on a short cross-drive multi-audio fixture with punctuation, then reused the same transcript. A local speech outage produced usable partial results, and resuming with the runtime restored retained the OCR checkpoint. The Windows build, three focused frontend tests, and 80 Rust tests passed. Diverse editorial outcomes and release remain unverified.

@@ -35,6 +35,7 @@ interface ProjectViewProps {
   seekMs: number | null;
   onSeek: (ms: number) => void;
   onImport: () => Promise<void>;
+  onAnalyze?: () => void;
   onExport: (mediaId: string) => Promise<void>;
   onCreateShort: (momentId: string) => Promise<void>;
   onPauseJob: (jobId: string) => Promise<void>;
@@ -57,6 +58,7 @@ export function ProjectView({
   seekMs,
   onSeek,
   onImport,
+  onAnalyze,
   onExport,
   onCreateShort,
   onPauseJob,
@@ -82,6 +84,7 @@ export function ProjectView({
         </div>
         <div className="header-meta">
           <span className="pill">{privacyLabel(project.tippyContext.privacyMode)}</span>
+          {media && onAnalyze && <button type="button" className="secondary" onClick={onAnalyze}>Analyze for AI Highlights</button>}
           <span data-testid="autosave">Autosaved {formatWhen(project.updatedAt)}</span>
           <button
             type="button"

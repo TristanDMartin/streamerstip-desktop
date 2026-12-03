@@ -220,7 +220,11 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     let mut project = store.load_project(project_id)?;
     let media_id = append_video(&mut project, source);
     record_version(&mut project, "Imported video");
-    Orchestrator.enqueue(&mut project, &media_id, &crate::runtime::plan_import());
+    let mut plan = crate::runtime::plan_import();
+    if state.flags.desktop_vod_intelligence {
+        plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
+    }
+    Orchestrator.enqueue(&mut project, &media_id, &plan);
     store.save_project(&project, true)?;
     let project_id = project.project_id.clone();
     drop(store);

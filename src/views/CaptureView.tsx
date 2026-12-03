@@ -63,7 +63,7 @@ export function CaptureView({
   const [consent, setConsent] = useState(false);
   const [localEditChecked, setLocalEditChecked] = useState(false);
   const [hotkeyNote, setHotkeyNote] = useState("Registering the global shortcut.");
-  const [mode, setMode] = useState<ProcessingMode>("live");
+  const [mode, setMode] = useState<ProcessingMode>(vodEnabled ? "balanced" : "live");
   const [activity, setActivity] = useState<ObsObservation>(idleObservation);
   const [resourceNote, setResourceNote] = useState("Processing is suspended until CPU and memory are measured.");
   const [suspendProcessing, setSuspendProcessing] = useState(true);

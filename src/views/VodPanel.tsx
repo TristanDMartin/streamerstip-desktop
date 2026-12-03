@@ -80,7 +80,18 @@ export function VodPanel({
     try {
       const result = await desk.process({ filePath: listed[0], ownerId, authorized, audioTrack, mode, activity,
         resources: { suspendProcessing }, onLine: setProgress });
-      setProgress(result.ok ? "Local processing complete. The job report is in the work folder." : result.reason);
+      const stdout = result.result?.stdout?.trim();
+      let partial = false;
+      if (stdout) {
+        try { partial = JSON.parse(stdout.split("\n").at(-1) ?? "{}").complete === false; }
+        catch { /* Existing cached jobs may print no summary. */ }
+      }
+      setProgress(result.ok
+        ? partial ? "Partial highlights are available. Resume after restoring any unavailable local components."
+          : "Local processing complete. Open AI Highlights to review the results."
+        : result.reason === "resources_suspended"
+          ? "Analysis is paused. Choose Balanced processing when OBS is idle and system resources are available."
+          : result.reason);
       if (result.ok && result.result?.stdout) setOutputs(result.result.stdout.trim().split("\n"));
     } catch (error) {
       setProgress(String(error));

@@ -77,7 +77,8 @@ pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>>
         let entry = entry?;
         if !entry.file_type()?.is_dir() { continue; }
         let dir = entry.path();
-        if !dir.join("complete.json").is_file() { continue; }
+        let partial = dir.join("usable.json").is_file() && dir.join("job.json").is_file();
+        if !dir.join("complete.json").is_file() && !partial { continue; }
         let Ok(identity) = read_json::<Identity>(&dir.join("source-identity.json")) else { continue; };
         if identity.owner_id != job.owner || identity.audio_track != job.audio_track || identity.source.size != size || (identity.source.mtime_ms - mtime_ms).abs() > 2.0 ||
            fs::canonicalize(identity.source.source_path).ok().as_ref() != Some(&source) { continue; }
@@ -117,7 +118,7 @@ pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>>
             }
         }
     }
-    if !matched { return Err(DesktopError::Message("No completed scanner manifest matched the recording".into())); }
+    if !matched { return Err(DesktopError::Message("No usable scanner manifest matched the recording".into())); }
     Ok(rows)
 }
 
@@ -204,6 +205,10 @@ mod tests {
         ]}));
         let job = ScannerJob { source, root: root.into(), owner: "owner".into(), audio_track: 0 };
         assert!(load_encounters(&job).is_err());
+        put("usable.json", json!({}));
+        assert!(load_encounters(&job).is_err());
+        put("job.json", json!({}));
+        assert_eq!(load_encounters(&job).unwrap().len(), 1);
         put("complete.json", json!({}));
         let rows = load_encounters(&job).unwrap();
         assert_eq!(rows.len(), 1);

@@ -491,6 +491,7 @@ export function App() {
               seekMs={seek?.ms ?? null}
               onSeek={requestSeek}
               onImport={handleImport}
+              onAnalyze={meta?.flags.desktopVodIntelligence && meta.vodScannerCli ? () => setRoute({ name: "capture" }) : undefined}
               onExport={handleExport}
               onCreateShort={handleCreateShort}
               onPauseJob={async (jobId) => {

@@ -107,7 +107,7 @@ pub fn wait(id: &str) -> Result<String, String> {
             let running = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
             drop(map);
             let output = running.output.join().map_err(|_| "sidecar_failed".to_string())?;
-            return if status.success() { Ok(String::from_utf8_lossy(&output).into_owned()) }
+            return if status.success() || (running.scanner.is_some() && status.code() == Some(2) && !output.is_empty()) { Ok(String::from_utf8_lossy(&output).into_owned()) }
                 else { Err(format!("sidecar_exit:{}", status.code().unwrap_or(-1))) };
         }
         drop(map);
@@ -141,7 +141,7 @@ fn validate(program: &str, args: &[String]) -> Result<(), String> {
     }
     for arg in args {
         let lower = arg.to_ascii_lowercase();
-        if lower.contains("://") || lower.contains("twitch.tv") || arg.chars().any(|ch| matches!(ch, '\n' | '\r' | ';' | '|' | '&')) {
+        if lower.contains("://") || lower.contains("twitch.tv") || arg.chars().any(|ch| matches!(ch, '\n' | '\r') || (command != "job" && matches!(ch, ';' | '|' | '&'))) {
             return Err("remote_refused".to_string());
         }
     }

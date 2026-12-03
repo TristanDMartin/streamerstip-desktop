@@ -165,3 +165,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Windows founder launcher and persistent local profile, scanner folder default, native media selection, and explicit local analysis consent.
 - [ ] First fresh authorized gameplay run, including Quick/Social/Full and creator review, followed by long OBS playback measurements.
 - [ ] Standalone provisioning and authorized competitor runs.
+
+## Canonical recording analysis
+
+- [x] Configured imports hand off to the canonical scanner after explicit consent. Fixed Windows speech discovery and accept usable partial scanner manifests.
+- [ ] Validate recommendation quality on diverse fresh recordings and long-session throughput. Full category-aware editorial and composition acceptance remains open.
