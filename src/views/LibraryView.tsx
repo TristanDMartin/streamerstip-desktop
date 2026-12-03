@@ -371,7 +371,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
             Classification
             <select value={classificationFilter} onChange={(event) => setClassificationFilter(event.target.value)}>
               <option value="">All classifications</option>
-              {["Top Highlight", "Potential Highlight", "Needs Review", "Rejected"].map((label) => (
+              {["Top Highlight", "Historical Highlight", "Potential Highlight", "Needs Review", "Rejected"].map((label) => (
                 <option key={label}>{label}</option>
               ))}
             </select>
@@ -734,7 +734,7 @@ function FolderNode({
 }
 
 function highlightClassification(encounter: NonNullable<LibraryItem["encounter"]>): string {
-  if (encounter.outcome === "recommended") return "Top Highlight";
+  if (encounter.outcome === "recommended") return encounter.editorialPolicyVersion === 2 ? "Top Highlight" : "Historical Highlight";
   if (encounter.outcome === "false-positive") return "Rejected";
   return encounter.editorial?.tier === "potential-highlight" ? "Potential Highlight" : "Needs Review";
 }
@@ -879,6 +879,8 @@ function LibraryCard({
           {encounter.editorial?.explanation && encounter.editorial.explanation !== encounter.reason && (
             <p className="notice">{encounter.editorial.explanation}</p>
           )}
+          {encounter.historicalReason && <p>Original recommendation: {encounter.historicalReason}</p>}
+          {highlightClassification(encounter) === "Historical Highlight" && <p>Saved recommendation from an earlier editorial policy.</p>}
           {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
           {onOpenEditor && canPreview && !trashed && (
             <button type="button" className="secondary" onClick={() => void onOpenEditor(versionId && versionId !== "evidence" ? versionId : null)}>Open in editor</button>

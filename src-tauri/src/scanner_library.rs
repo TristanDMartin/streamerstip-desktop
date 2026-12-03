@@ -19,6 +19,10 @@ pub struct ScannerEncounter {
     pub start_sec: f64,
     pub end_sec: f64,
     pub outcome: String,
+    #[serde(default)]
+    pub editorial_policy_version: Option<u32>,
+    #[serde(default)]
+    pub historical_reason: Option<String>,
     pub reason: String,
     #[serde(default)]
     pub editorial: Option<serde_json::Value>,
@@ -47,6 +51,28 @@ pub struct EvidencePoint {
 struct Manifest {
     source_path: PathBuf,
     rows: Vec<ScannerEncounter>,
+    #[serde(default)]
+    editorial_policy_version: Option<u32>,
+}
+
+const EDITORIAL_POLICY_VERSION: u32 = 2;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorialReassessment {
+    policy_version: u32,
+    source_path: PathBuf,
+    rows: Vec<ReassessedRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReassessedRow {
+    id: String,
+    start_sec: f64,
+    end_sec: f64,
+    original_reason: String,
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -84,12 +110,31 @@ pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>>
            fs::canonicalize(identity.source.source_path).ok().as_ref() != Some(&source) { continue; }
         let manifest: Manifest = read_json(&dir.join("library-rows.json"))?;
         if fs::canonicalize(manifest.source_path)? != source { continue; }
+        let reassessment = read_json::<EditorialReassessment>(&dir.join("editorial-reassessment.json"))
+            .ok().filter(|saved| manifest.editorial_policy_version.is_none() &&
+                saved.policy_version == EDITORIAL_POLICY_VERSION &&
+                fs::canonicalize(&saved.source_path).ok().as_ref() == Some(&source));
         let frame_cache = read_json::<Vec<serde_json::Value>>(&dir.join("ocr.checkpoint.json")).unwrap_or_default();
         matched = true;
         for mut row in manifest.rows {
             if valid_id(&row.id) && row.start_sec.is_finite() && row.end_sec.is_finite() &&
                row.start_sec >= 0.0 && row.end_sec > row.start_sec &&
                matches!(row.outcome.as_str(), "recommended" | "needs-review" | "false-positive") {
+                row.editorial_policy_version = manifest.editorial_policy_version;
+                row.historical_reason = None;
+                if row.outcome == "recommended" {
+                    if let Some(updated) = reassessment.as_ref().and_then(|saved| saved.rows.iter().find(|candidate|
+                        candidate.id == row.id && candidate.start_sec == row.start_sec &&
+                        candidate.end_sec == row.end_sec && candidate.original_reason == row.reason)) {
+                        row.historical_reason = Some(std::mem::replace(&mut row.reason, updated.reason.clone()));
+                        row.editorial_policy_version = Some(EDITORIAL_POLICY_VERSION);
+                        row.outcome = "needs-review".into();
+                        if let Some(editorial) = row.editorial.as_mut().and_then(|value| value.as_object_mut()) {
+                            editorial.insert("tier".into(), serde_json::Value::String("needs-review".into()));
+                            editorial.remove("explanation");
+                        }
+                    }
+                }
                 let canonical_dir = fs::canonicalize(&dir)?;
                 row.thumbnail_path = row.evidence.as_ref().and_then(|value| value.get("frames"))
                     .and_then(|value| value.as_array()).and_then(|frames| frames.iter().find_map(|frame| {
@@ -200,7 +245,7 @@ mod tests {
             "sourcePath":source, "size":metadata.len(), "mtimeMs":ms
         }}));
         put("library-rows.json", json!({"sourcePath":source, "rows":[
-            {"id":"candidate-1","startSec":1.0,"endSec":3.0,"outcome":"needs-review","reason":"fixture"},
+            {"id":"candidate-1","startSec":1.0,"endSec":3.0,"outcome":"recommended","reason":"fixture"},
             {"id":"../escape","startSec":1.0,"endSec":3.0,"outcome":"recommended","reason":"invalid"}
         ]}));
         let job = ScannerJob { source, root: root.into(), owner: "owner".into(), audio_track: 0 };
@@ -214,6 +259,20 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "candidate-1");
         assert_eq!(rows[0].job_dir.as_ref(), Some(&dir));
+        assert_eq!(rows[0].editorial_policy_version, None);
+        let original = fs::read(dir.join("library-rows.json")).unwrap();
+        let reassessed = |reason: &str| json!({"policyVersion":2,"sourcePath":job.source,"rows":[
+            {"id":"candidate-1","startSec":1.0,"endSec":3.0,"originalReason":reason,"reason":"Unverified payoff"}
+        ]});
+        put("editorial-reassessment.json", reassessed("stale"));
+        assert_eq!(load_encounters(&job).unwrap()[0].outcome, "recommended");
+        put("editorial-reassessment.json", reassessed("fixture"));
+        let updated = &load_encounters(&job).unwrap()[0];
+        assert_eq!(updated.outcome, "needs-review");
+        assert_eq!(updated.editorial_policy_version, Some(2));
+        assert_eq!(updated.historical_reason.as_deref(), Some("fixture"));
+        assert_eq!(fs::read(dir.join("library-rows.json")).unwrap(), original);
+
         let output = root.join("rendered-clips/director/candidate-1/version-1");
         fs::create_dir_all(&output).unwrap();
         fs::write(output.join("vertical.mp4"), b"export fixture").unwrap();

@@ -185,3 +185,12 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] Retain a death notice with a nearby frustrated reaction for editorial review without automatic promotion.
 - [ ] Validate automatic embedded-camera discovery, gameplay framing and editor preview parity across presets on authorized footage.
 - [ ] Validate fresh discovery with independent review across categories and collect cold/warm performance and resource measurements.
+
+## Editorial policy and readiness
+
+- [x] Standalone scanner typecheck after clean offline install with locked Node typings.
+- [x] Historical recommendations are identified in the Windows library. Compatible cached uncertainty can be reassessed while preserving the original manifest.
+- [x] Windows Balanced and Floating preview/export parity verified by decoded A/V hash for a cached composite project.
+- [x] Founder launcher exposes existing offline runtime health checks without creating a new profile.
+- [ ] Fresh creator evaluation across content categories. Blocked on authorized previously unseen footage and independent review.
+- [ ] Automatic camera and framing acceptance across real layouts, standalone dependency and model provisioning, and approval workflow acceptance.

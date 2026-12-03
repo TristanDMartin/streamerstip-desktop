@@ -1507,7 +1507,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         "source": media.original_path, "ownerId": project.owner_id, "consentId": id, "watchDesktop": true,
         "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
         "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
-        "facecam": if layout == "full" { "" } else { &settings.facecam },
+        "facecam": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.facecam },
         "gameplay": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.gameplay },
         "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
         "captionFont": settings.caption_font,

@@ -381,6 +381,8 @@ export interface LibraryItem {
     endSec: number;
     outcome: "recommended" | "needs-review" | "false-positive";
     reason: string;
+    editorialPolicyVersion?: number | null;
+    historicalReason?: string | null;
     evidenceTimeline?: Array<{ atSec: number; kind: string; text: string }>;
     editorial?: {
       tier?: string;
