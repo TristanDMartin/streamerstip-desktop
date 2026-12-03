@@ -106,6 +106,18 @@ Have an independent reviewer identify worthwhile moments and expected start/end 
 
 ### Offline Windows installer acceptance
 
-The build workstation runs scripts/windows/build-offline-installer.ps1 with an explicit local OfflinePayload directory and a new OutputDir. StageOnly verifies the payload and stages the canonical engine without running the installer compiler. The supplied payload must contain the Node, FFmpeg and FFprobe binaries in bin, relocatable Python with its dependencies in python, the required offline Hugging Face models in models/huggingface, fixed WebView2 in webview2, and THIRD_PARTY_NOTICES.txt. The NSIS build also requires the local Tauri NSIS compiler and plugin. Installer creation does not provision missing payloads over the network.
+The build workstation runs scripts/windows/build-offline-installer.ps1 with an explicit local OfflinePayload directory and a new OutputDir. StageOnly verifies the payload and stages the canonical engine without running the installer compiler. StageOnly requires the Node, FFmpeg and FFprobe binaries in bin, the three relocatable Python providers in python, and offline Hugging Face models in models/huggingface. An installer build also requires Fixed Version WebView2 in webview2, reviewed THIRD_PARTY_NOTICES.txt, and the local Tauri NSIS compiler and plugin. Installer creation does not provision missing payloads over the network.
 
 In a clean Windows environment with network disconnected, run the installer, launch Studio without adding tools to PATH, select adequate storage, import authorized engineering media, process highlights and render an export. Restart and confirm the saved library. Use an isolated copy with one missing dependency to verify actionable setup recovery. Record installer hash, tool/model versions and all outcomes.
+
+### Windows packaging inventory and remaining inputs
+
+The Windows build workstation has MSVC, the Windows SDK, Node 26.13.1, FFmpeg/FFprobe 9.1, and CPython 3.12.10. Its speech, OCR and vision packages are installed in three distinct developer environments. Local caches include the faster-whisper small.en, SigLIP and pinned Qwen3-VL weights. Use separate relocatable provider directories under python/speech, python/ocr and python/vision to retain their compatible dependencies. The staged bin, Python and model trees total about 13.8 GB uncompressed. Stock NSIS has a 2 GB executable limit, so the full runtime needs a separate local provisioning payload within the installation flow. [NSIS size limit](https://nsis.sourceforge.io/I_get_an_error_when_compiling_large_installers)
+
+| Missing input | Version and size | License and official source |
+| --- | --- | --- |
+| Tauri NSIS toolchain archive | NSIS 3.11, 2.25 MB | NSIS zlib/libpng with component exceptions. [Archive](https://github.com/tauri-apps/binary-releases/releases/expanded_assets/nsis-3.11) · [License](https://nsis.sourceforge.io/License) |
+| Tauri NSIS plugin | 0.5.3, 33.5 KB | MIT or Apache-2.0. [Release](https://github.com/tauri-apps/nsis-tauri-utils/releases/expanded_assets/nsis_tauri_utils-v0.5.3) · [License sources](https://github.com/tauri-apps/nsis-tauri-utils) |
+| Fixed Version x64 WebView2 | Select a supported version for the installer and record it at build time. Microsoft documents over 250 MB of installed binaries. The exact download size depends on the selected version. | Microsoft redistribution terms at download. [Official download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) · [Distribution guide](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) |
+
+The installed Evergreen runtime is available for a same-machine engineering smoke test. Redistribution notices for the final payload, large offline provisioning, and isolated install/uninstall remain separate acceptance requirements. No assets were downloaded.

@@ -4,7 +4,9 @@ const REQUIRED: &[&str] = &[
     "bin/node.exe",
     "bin/ffmpeg.exe",
     "bin/ffprobe.exe",
-    "python/python.exe",
+    "python/speech/python.exe",
+    "python/ocr/python.exe",
+    "python/vision/python.exe",
     "engine/services/tippy-vod-scanner/src/cli.ts",
     "engine/services/tippy-vod-scanner/src/desktopAssembly.ts",
     "engine/services/tippy-vod-scanner/src/desktopDirector.ts",
@@ -26,9 +28,12 @@ pub fn configure() {
     env::set_var("PATH", path);
     env::set_var("TIPPY_PACKAGED_RUNTIME", &runtime);
     env::set_var("TIPPY_STREAMERSTIP_REACT_ROOT", runtime.join("engine"));
-    let python = runtime.join("python/python.exe");
-    for provider in ["TIPPY_FASTER_WHISPER_PYTHON", "TIPPY_OCR_PYTHON", "TIPPY_VISION_PYTHON"] {
-        env::set_var(provider, &python);
+    for (provider, directory) in [
+        ("TIPPY_FASTER_WHISPER_PYTHON", "speech"),
+        ("TIPPY_OCR_PYTHON", "ocr"),
+        ("TIPPY_VISION_PYTHON", "vision"),
+    ] {
+        env::set_var(provider, runtime.join("python").join(directory).join("python.exe"));
     }
     env::set_var("HF_HOME", runtime.join("models/huggingface"));
     env::set_var("HUGGINGFACE_HUB_CACHE", runtime.join("models/huggingface/hub"));

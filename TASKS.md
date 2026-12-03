@@ -213,3 +213,8 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [ ] Build an installer from a complete redistributable offline payload and local NSIS tools. Validate storage selection, first-run recovery, offline processing and app restart on a clean Windows installation.
 - [ ] Complete creator identification, borderless and semantic framing, and Windows child-process resource accounting.
 - [ ] Fresh multi-category quality evaluation and competitive testing on authorized footage.
+
+## Portable runtime verification
+
+- [x] Stage the existing runtimes and models, verify development-environment independence on Windows, process and export a generated fixture, and reopen after restart.
+- [ ] Provision the large offline payload from the consumer installation flow and verify clean install, storage selection, interruption recovery and uninstall.

@@ -17,40 +17,57 @@ if ($output.StartsWith($payloadPrefix, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Choose an output folder outside the offline payload.'
 }
 
-foreach ($file in 'bin/node.exe','bin/ffmpeg.exe','bin/ffprobe.exe','python/python.exe','webview2/msedgewebview2.exe','THIRD_PARTY_NOTICES.txt') {
+foreach ($file in 'bin/node.exe','bin/ffmpeg.exe','bin/ffprobe.exe','python/speech/python.exe','python/ocr/python.exe','python/vision/python.exe') {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) {
         throw "Offline payload is missing $file."
     }
 }
 
-$env:HF_HOME = Join-Path $payload 'models/huggingface'
-$env:HUGGINGFACE_HUB_CACHE = Join-Path $env:HF_HOME 'hub'
-$env:HF_HUB_OFFLINE = '1'
-$env:TRANSFORMERS_OFFLINE = '1'
-$pythonCheck = @(
-    'import sys',
-    'from pathlib import Path',
-    'from huggingface_hub import hf_hub_download',
-    'from rapidocr_onnxruntime import RapidOCR',
-    'from faster_whisper import WhisperModel',
-    'from transformers import Qwen3VLForConditionalGeneration, SiglipVisionModel',
-    'import torch',
-    'root = Path(sys.executable).resolve().parent',
-    'if not Path(sys.base_prefix).resolve().is_relative_to(root): raise SystemExit("Python base runtime is outside the portable tree")',
-    'for module in ("rapidocr_onnxruntime", "faster_whisper", "transformers", "torch", "huggingface_hub"):',
-    '    imported = Path(sys.modules[module].__file__).resolve()',
-    '    if not imported.is_relative_to(root): raise SystemExit(f"{module} resolved outside the portable Python tree: {imported}")',
-    'RapidOCR()',
-    'hf_hub_download("Systran/faster-whisper-small.en", "model.bin", local_files_only=True)',
-    'hf_hub_download("google/siglip-base-patch16-224", "model.safetensors", local_files_only=True)',
-    'hf_hub_download("Qwen/Qwen3-VL-2B-Instruct", "config.json", revision="89644892e4d85e24eaac8bacfd4f463576704203", local_files_only=True)',
-    'hf_hub_download("Qwen/Qwen3-VL-2B-Instruct", "model.safetensors", revision="89644892e4d85e24eaac8bacfd4f463576704203", local_files_only=True)'
-) -join [Environment]::NewLine
-$pythonCheck | & (Join-Path $payload 'python/python.exe') -I -
-if ($LASTEXITCODE) { throw 'Portable Python, OCR or offline model verification failed.' }
+function Test-PythonProviders([string]$root) {
+    $env:HF_HOME = Join-Path $root 'models/huggingface'
+    $env:HF_HUB_CACHE = Join-Path $env:HF_HOME 'hub'
+    $env:HUGGINGFACE_HUB_CACHE = $env:HF_HUB_CACHE
+    $env:HF_HUB_OFFLINE = '1'
+    $env:TRANSFORMERS_OFFLINE = '1'
+    $common = @(
+        'import sys',
+        'from pathlib import Path',
+        'root = Path(sys.executable).resolve().parent',
+        'if not Path(sys.base_prefix).resolve().is_relative_to(root): raise SystemExit("Python base runtime is outside the portable tree")',
+        'def require_local(module):',
+        '    if not Path(module.__file__).resolve().is_relative_to(root): raise SystemExit(f"{module.__name__} resolved outside portable Python")'
+    )
+    $checks = @{
+        speech = @(
+            'import faster_whisper',
+            'require_local(faster_whisper)',
+            'from huggingface_hub import hf_hub_download',
+            'hf_hub_download("Systran/faster-whisper-small.en", "model.bin", local_files_only=True)'
+        )
+        ocr = @(
+            'import rapidocr_onnxruntime',
+            'require_local(rapidocr_onnxruntime)',
+            'rapidocr_onnxruntime.RapidOCR()'
+        )
+        vision = @(
+            'import torch, transformers',
+            'require_local(torch)',
+            'require_local(transformers)',
+            'from transformers import Qwen3VLForConditionalGeneration, SiglipVisionModel',
+            'from huggingface_hub import hf_hub_download',
+            'hf_hub_download("google/siglip-base-patch16-224", "model.safetensors", local_files_only=True)',
+            'hf_hub_download("Qwen/Qwen3-VL-2B-Instruct", "model.safetensors", revision="89644892e4d85e24eaac8bacfd4f463576704203", local_files_only=True)'
+        )
+    }
+    foreach ($provider in 'speech','ocr','vision') {
+        ($common + $checks[$provider]) -join [Environment]::NewLine | & (Join-Path $root "python/$provider/python.exe") -I -
+        if ($LASTEXITCODE) { throw "Offline Python verification failed for $provider under $root." }
+    }
+}
+Test-PythonProviders $payload
 
 $node = Join-Path $payload 'bin/node.exe'
-& $node --experimental-strip-types --eval 'process.exit(Number(process.versions.node.split(".")[0]) < 22 ? 1 : 0)'
+& $node --experimental-strip-types --eval 'process.exit(parseInt(process.versions.node,10) < 22 ? 1 : 0)'
 if ($LASTEXITCODE) { throw 'The offline Node runtime must support TypeScript stripping.' }
 $encoders = & (Join-Path $payload 'bin/ffmpeg.exe') -hide_banner -encoders
 if ($LASTEXITCODE -ne 0 -or ($encoders -join [Environment]::NewLine) -notmatch '\bh264_mf\b' -or
@@ -61,25 +78,38 @@ if ($LASTEXITCODE -ne 0 -or ($encoders -join [Environment]::NewLine) -notmatch '
 if ($LASTEXITCODE) { throw 'The offline FFprobe binary could not start.' }
 
 if (-not $StageOnly) {
+    if (-not (Test-Path -LiteralPath (Join-Path $payload 'THIRD_PARTY_NOTICES.txt') -PathType Leaf)) {
+        throw 'The installer requires reviewed third-party redistribution notices.'
+    }
     $nsis = Join-Path $env:LOCALAPPDATA 'tauri/NSIS'
-    $compiler = Join-Path $nsis 'makensis.exe'
-    $plugin = Get-ChildItem -LiteralPath $nsis -Filter 'nsis_tauri_utils.dll' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not (Test-Path -LiteralPath $compiler -PathType Leaf) -or -not $plugin) {
-        throw 'The offline Tauri NSIS toolchain is missing. Use -StageOnly until the toolchain is available locally.'
+    $plugin = 'Plugins/x86-unicode/additional/nsis_tauri_utils.dll'
+    # Match the installed Tauri CLI's offline cache requirements before invoking it.
+    $requiredNsisFiles = @(
+        'makensis.exe','Bin/makensis.exe','Stubs/lzma-x86-unicode','Stubs/lzma_solid-x86-unicode',
+        $plugin,'Include/MUI2.nsh','Include/FileFunc.nsh','Include/x64.nsh','Include/nsDialogs.nsh',
+        'Include/WinMessages.nsh','Include/Win/COM.nsh','Include/Win/Propkey.nsh','Include/Win/RestartManager.nsh'
+    )
+    $missing = $requiredNsisFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $nsis $_) -PathType Leaf) }
+    if ($missing) { throw "Offline Tauri NSIS cache is incomplete: $($missing -join ', '). Use -StageOnly to stage the engine." }
+    if ((Get-FileHash -Algorithm SHA1 -LiteralPath (Join-Path $nsis $plugin)).Hash -ne '75197FEE3C6A814FE035788D1C34EAD39349B860') {
+        throw 'Offline Tauri NSIS plugin does not match the version pinned by the local Tauri CLI.'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $payload 'webview2/msedgewebview2.exe') -PathType Leaf)) {
+        throw 'The offline payload lacks the extracted Fixed Version x64 WebView2 redistributable.'
     }
 }
 
 $runtime = Join-Path $output 'tippy-runtime'
 $engine = Join-Path $runtime 'engine'
 New-Item -ItemType Directory -Path $engine -Force | Out-Null
-foreach ($entry in 'bin', 'python', 'models', 'THIRD_PARTY_NOTICES.txt') {
-    Copy-Item -LiteralPath (Join-Path $payload $entry) -Destination $runtime -Recurse
+foreach ($entry in 'bin', 'python', 'models') {
+    & robocopy.exe (Join-Path $payload $entry) (Join-Path $runtime $entry) /E /XJ /R:1 /W:1 /NP /NFL /NDL /NJH /NJS | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Could not stage $entry from the offline payload." }
 }
-$env:HF_HOME = Join-Path $runtime 'models/huggingface'
-$env:HUGGINGFACE_HUB_CACHE = Join-Path $env:HF_HOME 'hub'
-$pythonCheck | & (Join-Path $runtime 'python/python.exe') -I -
-if ($LASTEXITCODE) { throw 'The staged Python and models could not load after relocation.' }
 $node = Join-Path $runtime 'bin/node.exe'
+if (Test-Path -LiteralPath (Join-Path $payload 'THIRD_PARTY_NOTICES.txt')) {
+    Copy-Item -LiteralPath (Join-Path $payload 'THIRD_PARTY_NOTICES.txt') -Destination $runtime
+}
 $sourcePaths = @(
     'services/tippy-vod-scanner/src', 'services/tippy-vod-scanner/providers', 'services/tippy-vod-scanner/package.json',
     'services/tippy-media/src', 'services/tippy-media/providers', 'services/tippy-media/package.json', 'contracts/runner', 'lib/tippy'
@@ -91,7 +121,15 @@ if ($LASTEXITCODE) { throw 'Could not stage the canonical engine from its local 
 if ($LASTEXITCODE) { throw 'Could not extract the canonical engine.' }
 & $node --experimental-strip-types (Join-Path $engine 'services/tippy-vod-scanner/src/cli.ts') help | Out-Null
 if ($LASTEXITCODE) { throw 'The staged scanner could not load outside its checkout.' }
+Test-PythonProviders $runtime
 if ($StageOnly) { Get-Item -LiteralPath $runtime; exit 0 }
+
+# Avoid compressing a multi-gigabyte runtime into the stock NSIS executable.
+$embeddedBytes = ((Get-ChildItem -LiteralPath $runtime,(Join-Path $payload 'webview2') -Recurse -File |
+    Measure-Object Length -Sum).Sum)
+if ($embeddedBytes -ge 2GB) {
+    throw "The staged payload is $embeddedBytes bytes. The stock NSIS executable cannot be used for this full payload. Keep the staged runtime separate for the offline provisioning flow."
+}
 
 $resources = @{}
 $resources[$runtime.Replace('\', '/') + '/'] = 'tippy-runtime/'
