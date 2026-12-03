@@ -2,6 +2,19 @@
 
 Distinguish **unit** (CI / `npm test` / `cargo test`) from **runtime** (human on a machine with media, OBS, or FFmpeg). Caption sync ≤ 200ms is a **target**, not a measured result.
 
+## Completion Phase 0 — Integration audit (accepted 2026-12-03)
+
+| Check | Evidence | Result |
+| --- | --- | --- |
+| Desktop HEAD | `E:\streamerstip-desktop-codex` on `codex/phase08-product-integration` | `4f2b04bb5d6294b750b34cd01154a0d5d64e7e09` |
+| tippy-vod HEAD | `E:\tippy-vod-codex-integration` on `codex/tippy-vod-integration` | `5660f4d77d8213c377ea13bd37def88bb68f9c97` |
+| Architecture verified | Canonical paths + dependency map in `ARCHITECTURE.md` | PASS |
+| Phase dependency map | Completion 0–10 ↔ founder 00–13/06A in `ROADMAP.md` | PASS |
+| No rebuild of working components | Inspect-only audit; docs integration only | PASS |
+| Docs integrated | `ROADMAP.md`, `TASKS.md`, `PRODUCT_SPEC.md`, `ARCHITECTURE.md`, this file | PASS |
+
+Phase 0 does not claim runtime media, OBS, Claude, or packaging acceptance.
+
 ## Unit (required for Phase 00/01 slices)
 
 | Area | Command | Pass means |

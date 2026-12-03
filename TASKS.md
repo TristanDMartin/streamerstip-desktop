@@ -17,6 +17,7 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 - [x] README pointer to AGENTS.md and ROADMAP.md
 - [x] Existing docs kept: `README.md`, `docs/ADR-001-desktop-stack.md`, `docs/INTEGRATION.md`, `docs/TEST_REPORT.md`, `docs/WINDOWS_BUILD_AND_DEVICE_TEST.md`
 - [x] Phase 00 accepted (docs)
+- [x] Completion Phase 0 integration audit (2026-12-03): canonical paths + dependency map in `ARCHITECTURE.md` / `ROADMAP.md`; bases `4f2b04b` + `5660f4d7` verified
 
 ## Phase 01 — Professional media management
 
@@ -218,3 +219,19 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] Stage the existing runtimes and models, verify development-environment independence on Windows, process and export a generated fixture, and reopen after restart.
 - [ ] Provision the large offline payload from the consumer installation flow and verify clean install, storage selection, interruption recovery and uninstall.
+
+## Completion program checklist (overlay)
+
+Does not remap founder numbers. See `ROADMAP.md` mapping table.
+
+- [x] Phase 0 — Integration audit: completed vs missing connections, duplicate paths, dependencies, canonical execution paths documented; no working components rebuilt
+- [ ] Phase 1 — Lightweight live clipping (founder 10)
+- [ ] Phase 2 — Lightweight recording analysis (founder 08 nomination)
+- [ ] Phase 3 — Advanced local intelligence (founder 08/09)
+- [ ] Phase 4 — Claude integration mocked then authorized (founder 11)
+- [ ] Phase 5 — Unified intelligence routing (founder 08)
+- [ ] Phase 6 — Intelligent Director completion (founder 06/06A)
+- [ ] Phase 7 — Creator experience end-to-end (founder 07 + Approvals + 11 seam)
+- [ ] Phase 8 — Multi-category acceptance (founder 09/13)
+- [ ] Phase 9 — Competitive validation (founder 13)
+- [ ] Phase 10 — Final packaging / clean install (founder 12)

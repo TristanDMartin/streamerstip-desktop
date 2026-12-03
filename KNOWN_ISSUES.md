@@ -12,7 +12,7 @@ There was no trash before Phase 01. Original source recordings still cannot be p
 
 ## Models not in this repo
 
-No **SigLIP**, **Qwen**, **OCR**, or **Director**. Local Moment Scout is transcript heuristics. Whisper.cpp is **optional**; without `whisper-cli` and a ggml model, transcription fails closed and the rest of import continues.
+No **SigLIP**, **Qwen**, or **OCR** weights inside the desktop crate. Local Moment Scout is transcript heuristics. Whisper.cpp is **optional**; without `whisper-cli` and a ggml model, the legacy Scout path fails closed and the rest of import continues. The **canonical Director** and scanner providers live in the tippy-vod checkout (`desktopDirector.ts` / `desktopAssembly.ts` + tippy-media); desktop spawns them when the React root is configured and `desktopVodIntelligence` is enabled.
 
 ## OBS
 

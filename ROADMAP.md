@@ -33,3 +33,25 @@ Existing prototype work on `cursor/obs-replay-prototype-a23e` is **incomplete in
 | 13 | Product acceptance, competitive validation and beta | `not_started` | Release **NO-GO** |
 
 Next: support additional picture and audio layers through the existing Director and verify export reliability. Real gameplay quality requires the existing independent blind review on fresh authorized footage.
+
+## Completion program (overlay — does not replace founder phases)
+
+Unified intelligence and product completion track from 2026-12-03. Preserve Tippy AI identity, one Tauri app, one canonical intelligence pipeline, one shared highlight contract, one Intelligent Director, one media library, one approval system, and one consumer install. Do not create separate apps or duplicate pipelines. Work stays local unless separately authorized. Release remains NO-GO until product acceptance is complete.
+
+Bases confirmed on this workstation: desktop `codex/phase08-product-integration` @ `4f2b04b`; shared scanner/Director `codex/tippy-vod-integration` @ `5660f4d7` (streamerstipReact worktree).
+
+| Completion | Name | Status | Maps onto founder | Depends on |
+| --- | --- | --- | --- | --- |
+| 0 | Integration audit | `accepted` (architecture + dependency map verified 2026-12-03) | 00 accuracy | Inspect-only; no rebuild |
+| 1 | Lightweight live clipping | `not_started` | 10 | OBS/chat/audio paths; StreamReady readiness |
+| 2 | Lightweight recording analysis | `not_started` | 08 nomination | Canonical scanner checkout |
+| 3 | Advanced local intelligence | `not_started` | 08 residual + 09 | Phase 2 surfaces; held-out labels for acceptance |
+| 4 | Claude integration | `not_started` | 11 AI gateway | Auth/entitlements; mocked first; live API gated |
+| 5 | Unified intelligence routing | `not_started` | 08 routing | Phases 2–4 pieces; offline fallback without Claude |
+| 6 | Intelligent Director | `in_progress` (shared Director wired; auto-framing open) | 06 + 06A | Highlight contract + tippy-vod Director |
+| 7 | Creator experience | `in_progress` (local Approvals/AI Highlights exist) | 07 + library + 11 seam | Phases 2/3/6 outputs in catalog |
+| 8 | Multi-category acceptance | `not_started` | 09 + 13 quality | Phases 3/6/7; diverse authorized media |
+| 9 | Competitive validation | `not_started` | 13 | Phase 8; competitor uploads separately authorized |
+| 10 | Final packaging | `not_started` | 12 | Engine/Director/StreamReady ready for clean install |
+
+Canonical paths (detail in `ARCHITECTURE.md`): live OBS clip → library; recording → scanner `job` → encounters → Approvals/AI Highlights → `desktopDirector.ts`; editor → `desktopAssembly.ts`. Rust Moment Scout/Shorts remain legacy prototype and must not grow a second Director.

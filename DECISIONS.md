@@ -26,7 +26,14 @@ Interfaces exist (`src-tauri/src/ai.rs`). They do not call a network. Whisper is
 
 ## React repo path
 
-`TIPPY_STREAMERSTIP_REACT_ROOT` (env) or `streamerstipReactRoot` in `flags.json` resolves `…/services/tippy-vod-scanner/src/cli.ts`. Canonical scanner branch: `cursor/tippy-vod-scanner-fcb2` on streamerstipReact (`b0e60ac5`). Remote `codex/tippy-vod-integration` on desktop does not exist (404).
+`TIPPY_STREAMERSTIP_REACT_ROOT` (env) or `streamerstipReactRoot` in `flags.json` resolves `…/services/tippy-vod-scanner/src/cli.ts`.
+
+Completion-program bases (verified 2026-12-03 on this workstation):
+
+- Desktop: `codex/phase08-product-integration` @ `4f2b04b` (`E:\streamerstip-desktop-codex`)
+- Shared scanner/Director: `codex/tippy-vod-integration` @ `5660f4d7` (`E:\tippy-vod-codex-integration`, streamerstipReact worktree)
+
+Related worktree `E:\tippy-vod-scanner-fcb2` on `cursor/tippy-vod-scanner-fcb2` remains available but is not the completion-program base. Remote `codex/tippy-vod-integration` on the **desktop** GitHub repo is not required (scanner lives in streamerstipReact).
 
 ## Single renderer rule
 

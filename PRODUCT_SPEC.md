@@ -2,17 +2,28 @@
 
 Local desktop app for a streamer to keep media on this PC, find moments, draft vertical Shorts, and edit them. StreamersTip web (planner, academy, analytics, Tippy chat) and the Flutter app stay separate. This spec is the founder producer plan reconciled against this repo. It is not a claim of CapCut, Descript, or Opus Clip parity.
 
+## Product objective (completion program)
+
+Complete Tippy Studio powered by StreamersTip as one unified intelligent content production application. Automatically discover worthwhile moments, understand context, create professional videos, and present them for creator approval. Preserve existing functionality and the approved design. Do not restart development or replace the master roadmap in `ROADMAP.md`.
+
+Three complementary workflows:
+
+1. Lightweight live clipping (chatbot, audio/visual signals, manual markers, OBS replay).
+2. Local recording analysis (lightweight discovery + advanced local intelligence via the shared scanner).
+3. Optional Claude-enhanced reasoning through the existing StreamersTip AI backend (mocked first; live spend separately authorized).
+
 ## In this repo today
 
 Working prototype infrastructure, not accepted producer phases:
 
 - Projects with atomic JSON, jobs, import, FFmpeg proxy/export (`mpeg4` / `aac`)
-- Local scene/silence/transcript/Moment Scout/Shorts draft (center 9:16 crop, captions, Bold theme)
+- Local scene/silence/transcript/Moment Scout/Shorts draft (center 9:16 crop, captions, Bold theme) — legacy parallel path
 - Thin timeline editor (two video, two audio, captions, crop, punch-in, cut/crossfade, overlay, volume)
 - Tippy team cards, Review Changes on a Short, packaging title/hook, QA checks
-- OBS replay capture in-process (mock-tested; real OBS hardware test blocked)
-- Comfort-glass Home shell
+- OBS replay capture in-process (mock-tested; real OBS consumer acceptance still open)
+- Comfort-glass Home shell; AI Highlights and local Approvals views
 - Persistent media library catalog + Library view (Phase 01, in progress)
+- Sidecar bridge to shared tippy-vod scanner/Director when `desktopVodIntelligence` is enabled
 
 Placeholders: Review, Planner, Analytics, Brand Kit.
 
@@ -32,11 +43,11 @@ OBS on this PC only (`127.0.0.1`). Replay buffer save. No Twitch clip download. 
 
 ### Edit and Shorts
 
-A real editor is still founder Phase 04 (Professional timeline editor). The thin timeline is not that phase. Phase 05 (Professional editing tools) is captions / layout / audio inspector — incomplete. Phase 06 is Intelligent Director and export: Shorts export exists; there is no Director renderer in this repo. Face-aware reframing is refused while Local First and `desktopAutoReframe` is false.
+A real editor is still founder Phase 04 (Professional timeline editor). The thin timeline is not that phase. Phase 05 (Professional editing tools) is captions / layout / audio inspector — incomplete. Phase 06 is Intelligent Director and export: the canonical Director lives in streamerstipReact (`desktopDirector.ts` / `desktopAssembly.ts` + tippy-media). Desktop spawns those workers; it does not embed a second renderer. Rust Shorts remain a legacy center-crop path. Face-aware reframing stays refused while Local First and `desktopAutoReframe` is false.
 
 ### AI
 
-Scout and transcript run locally. Whisper.cpp is optional; import continues without it. SigLIP, Qwen, OCR, and a Director model are **not** in this repo. Do not call paid APIs.
+Canonical recording intelligence is the shared tippy-vod scanner (speech, OCR, vision providers, editorial assessment). Local Moment Scout and optional Whisper.cpp remain prototype infrastructure in this repo. SigLIP, Qwen, and OCR models are **not** shipped inside the desktop crate; they are consumed via the scanner checkout or packaged engine. Do not call paid APIs without separate authorization.
 
 ### Identity and publishing
 
@@ -48,7 +59,7 @@ Exact numbers are in `ROADMAP.md`. Do not remap them (Director is 06, OBS is 10,
 
 ## Phase 06A — Professional vertical composition and intelligent auto-reframing
 
-Immediately after founder Phase 06 (Intelligent Director and export). Not started.
+Immediately after founder Phase 06 (Intelligent Director and export). In progress for manual layouts and safe fallback; automatic webcam discovery acceptance remains open.
 
 Required, when that phase is in scope:
 
