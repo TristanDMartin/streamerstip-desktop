@@ -15,6 +15,24 @@ Distinguish **unit** (CI / `npm test` / `cargo test`) from **runtime** (human on
 
 Phase 0 does not claim runtime media, OBS, Claude, or packaging acceptance.
 
+## Completion Phase 1 — Lightweight live clipping
+
+Acceptance requires actual playable clips captured from authorized OBS sessions using different supported event signals. Engineering tests alone do not accept the phase.
+
+| Signal | Software expectation | Runtime status on this PC |
+| --- | --- | --- |
+| Manual Save moment | Saves replay; enqueues clip; dedupes | Unit/mock PASS; live OBS **BLOCKED** |
+| Global hotkey | Same as manual when shortcut registered | Unit/mock PASS; live OBS **BLOCKED** |
+| Chat keyword (`!clip`, configurable) | Adaptive accept when chat flag on | Unit/mock PASS; live OBS **BLOCKED** |
+| Chat emote burst | Accepts when chat busy and emote density high | Unit/mock PASS; live OBS **BLOCKED** |
+| Empty/inactive chat | Does not block manual/audio; ignores empty chat posts | Unit/mock PASS |
+| Audio spike | Calibrated sustained threshold fires one save | Unit/mock PASS; live OBS **BLOCKED** |
+| Latency compensation | Clip window shifted earlier by configured ms | Unit PASS |
+| Dedup / auto queue | Window, file, chat key, and queue dedupe | Unit/mock PASS |
+| StreamReady-aligned readiness | Capture shows PASS/WARN/FAIL/NOT_TESTED/UNSUPPORTED findings; Tippy never sends stream/record commands | Unit PASS; live OBS **BLOCKED** |
+
+Blocker (exact): OBS Studio binary present at `C:\Program Files\obs-studio\bin\64bit\obs64.exe`, process not running; obs-websocket `server_enabled` is `false` in `%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json`. StreamReady checkout missing at `E:\Streamready` (contracts inspected from `TristanDMartin/Streamready` on GitHub only). Do not mark Phase 1 accepted until live playable clips are verified.
+
 ## Unit (required for Phase 00/01 slices)
 
 | Area | Command | Pass means |

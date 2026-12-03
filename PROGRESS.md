@@ -179,3 +179,7 @@ The payload is about 13.8 GB before compression. Consumer provisioning of the se
 ## Completion Phase 0 — Integration audit (2026-12-03)
 
 Confirmed desktop HEAD `4f2b04b` and tippy-vod HEAD `5660f4d7`. Inspected both checkouts without rebuilding working components. Documented completed surfaces, missing connections, duplicate Scout/Shorts vs canonical scanner/Director paths, and the dependency map in `ARCHITECTURE.md`. Integrated the completion overlay into `ROADMAP.md`, `TASKS.md`, `PRODUCT_SPEC.md`, `ARCHITECTURE.md`, and `ACCEPTANCE_TESTS.md`. Phase 0 acceptance: architecture + phase dependency map verified. No push. Release remains NO-GO.
+
+## Completion Phase 1 — Lightweight live clipping (2026-12-03)
+
+Implemented missing live-clipping software on `codex/phase08-product-integration` without rebuilding the existing OBS capture path: adaptive chat keyword/emote monitoring (`chatSignals.ts`), latency compensation (`latency.ts`), automatic clip queue (`clipQueue.ts`), and StreamReady-aligned readiness findings (`streamReady.ts` + Capture UI). Empty/inactive chat supported. `npm run typecheck` and `npm test` (92) passed. Real playable OBS acceptance blocked: OBS not running; obs-websocket `server_enabled: false`. Phase 1 not accepted. No push. Release remains NO-GO.

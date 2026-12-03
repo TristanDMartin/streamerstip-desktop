@@ -71,7 +71,29 @@ function status(overrides: Partial<AppStatus>): AppStatus {
     lastMessage: null,
     lastCode: null,
     guidance: null,
+    latencyMs: 2500,
+    eventKeywords: ['!clip'],
+    chatInactive: true,
+    emptyChatSupported: true,
+    clipQueue: [],
     candidates: [],
     ...overrides,
   }
 }
+
+test('weak chat noise is ignored while empty chat still leaves manual capture available', async () => {
+  await withObs({}, async (fixture) => {
+    await connect(fixture)
+    const empty = fixture.app.ingestChat({ idempotencyKey: 'empty-1', phrase: '   ' }, true)
+    assert.equal(empty.accepted, false)
+    assert.equal(empty.reason, 'empty')
+    const noise = fixture.app.ingestChat({ idempotencyKey: 'noise-1', phrase: 'nice' }, true)
+    assert.equal(noise.accepted, false)
+    assert.equal(noise.reason, 'no_match')
+    assert.equal(fixture.app.status().emptyChatSupported, true)
+    const manual = await fixture.app.saveMoment('manual')
+    assert.equal(manual.ok, true)
+    assert.equal(fixture.app.status().clipQueue.length, 1)
+  })
+})
+

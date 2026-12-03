@@ -1,4 +1,9 @@
 import type { AppStatus } from './app'
+import {
+  evaluateStreamReadyCapture,
+  type StreamReadyCaptureReport,
+  type StreamReadyFinding,
+} from './streamReady'
 
 export interface ReadinessItem {
   id: 'obs_connected' | 'replay_buffer' | 'disk' | 'local_only'
@@ -10,9 +15,17 @@ export interface ReadinessItem {
 export interface ReadinessReport {
   ready: boolean
   items: ReadinessItem[]
+  streamReady: StreamReadyCaptureReport
 }
 
-export function obsReadiness(status: AppStatus): ReadinessReport {
+export function obsReadiness(
+  status: AppStatus,
+  options: {
+    streaming?: boolean | null
+    recording?: boolean | null
+    tiktokLiveStudioRunning?: boolean
+  } = {},
+): ReadinessReport {
   const items: ReadinessItem[] = [
     {
       id: 'local_only',
@@ -39,5 +52,23 @@ export function obsReadiness(status: AppStatus): ReadinessReport {
       detail: status.diskFreeMb === null ? 'Disk space not reported yet' : `${Math.round(status.diskFreeMb)} MB free`,
     },
   ]
-  return { ready: items.every((item) => item.ok), items }
+  const streamReady = evaluateStreamReadyCapture({
+    host: status.host,
+    connected: status.connected,
+    obsVersion: status.obsVersion,
+    replayActive: status.replayActive,
+    diskState: status.diskState,
+    diskFreeMb: status.diskFreeMb,
+    streaming: options.streaming ?? null,
+    recording: options.recording ?? null,
+    usesInstantReplay: true,
+    tiktokLiveStudioRunning: options.tiktokLiveStudioRunning === true,
+  })
+  return {
+    ready: items.every((item) => item.ok) && streamReady.readyForClipping,
+    items,
+    streamReady,
+  }
 }
+
+export type { StreamReadyFinding }

@@ -114,8 +114,27 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 
 - [x] In-process OBS capture + mock tests
 - [x] Windows authenticated to isolated OBS 32.0.4, started its replay buffer and saved one synthetic replay from a simulated local chat event.
+- [x] Adaptive chat keyword/emote monitoring, event keywords, latency compensation, automatic clip queue, empty/inactive-chat support, and StreamReady-aligned readiness findings in Capture (completion Phase 1 software).
 - [ ] Live Twitch chat, creator OBS setup, and real hardware capture acceptance.
 - [ ] VOD sidecar on (`desktopVodIntelligence` default false)
+
+## Completion Phase 1 — Lightweight live clipping
+
+- [x] Inspect existing OBS capture; reuse TippyApp / CaptureView / obs_local chat port
+- [x] Concrete acceptance criteria in `ACCEPTANCE_TESTS.md`
+- [x] Real-time local chatbot ingest with adaptive keyword + emote detection
+- [x] Event keywords configurable in Capture
+- [x] Audio spike path retained (calibrate + enable)
+- [x] Manual markers + global hotkey retained
+- [x] OBS replay capture path retained
+- [x] Latency compensation on clip windows
+- [x] Deduplication (window + file keys + chat idempotency + queue dedupe)
+- [x] Automatic clip queue on successful saves
+- [x] Empty/inactive chat supported (manual/audio/hotkey still work; weak chat ignored)
+- [x] StreamReady-aligned readiness findings integrated into Capture (no second app; Streamready inspected via GitHub, not cloned)
+- [x] Targeted Vitest coverage for new modules + existing capture suite
+- [ ] Actual application acceptance: playable clips from authorized OBS sessions across supported event signals — **BLOCKED** on this PC: OBS not running; `%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json` has `server_enabled: false`
+- [ ] Phase 1 accepted — **do not check** while blocked
 
 ## Phase 11 — StreamersTip ecosystem integration
 
@@ -225,7 +244,7 @@ Check only with evidence in this repo. `[x]` = present. `[ ]` = not done. Founde
 Does not remap founder numbers. See `ROADMAP.md` mapping table.
 
 - [x] Phase 0 — Integration audit: completed vs missing connections, duplicate paths, dependencies, canonical execution paths documented; no working components rebuilt
-- [ ] Phase 1 — Lightweight live clipping (founder 10)
+- [ ] Phase 1 — Lightweight live clipping (founder 10) — software implemented; real-OBS acceptance blocked
 - [ ] Phase 2 — Lightweight recording analysis (founder 08 nomination)
 - [ ] Phase 3 — Advanced local intelligence (founder 08/09)
 - [ ] Phase 4 — Claude integration mocked then authorized (founder 11)

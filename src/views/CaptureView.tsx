@@ -71,8 +71,15 @@ export function CaptureView({
   const connected = useRef(false);
   connected.current = status.connected;
   const [inputName, setInputName] = useState("");
+  const [latencyMs, setLatencyMs] = useState(2500);
+  const [keywordText, setKeywordText] = useState("!clip, clip that, clip it, highlight, pog, hype");
+  const [tiktokRunning, setTiktokRunning] = useState(false);
   const [inventory, setInventory] = useState<StoredClip[]>(() => loadInventory());
-  const report = obsReadiness(status);
+  const report = obsReadiness(status, {
+    streaming: activity.streaming,
+    recording: activity.recording,
+    tiktokLiveStudioRunning: tiktokRunning,
+  });
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -179,6 +186,11 @@ export function CaptureView({
       </header>
       <section className="panel" data-testid="obs-readiness">
         <h2>Pre-stream check</h2>
+        <p data-testid="streamready-ready">
+          {report.streamReady.readyForClipping
+            ? "StreamReady-aligned clipping checks passed."
+            : "StreamReady-aligned clipping checks are not ready."}
+        </p>
         <ul>
           {report.items.map((item) => (
             <li key={item.id}>
@@ -186,6 +198,22 @@ export function CaptureView({
             </li>
           ))}
         </ul>
+        <h3>StreamReady findings</h3>
+        <ul data-testid="streamready-findings">
+          {report.streamReady.findings.map((finding) => (
+            <li key={finding.id}>
+              {finding.status} · {finding.summary} {finding.detail}
+            </li>
+          ))}
+        </ul>
+        <label>
+          <input
+            type="checkbox"
+            checked={tiktokRunning}
+            onChange={(event) => setTiktokRunning(event.target.checked)}
+          />
+          TikTok Live Studio is also running on this PC
+        </label>
       </section>
       <section className="panel">
         <h2>OBS WebSocket</h2>
@@ -232,6 +260,36 @@ export function CaptureView({
       <section className="panel">
         <h2>Save moment</h2>
         <p>{hotkeyNote}</p>
+        <p data-testid="empty-chat-support">
+          Empty or inactive chat is supported. Manual, hotkey, and calibrated audio still capture without chat activity.
+        </p>
+        <label>
+          Chat/OBS latency compensation (ms)
+          <input
+            type="number"
+            min={0}
+            max={15000}
+            value={latencyMs}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              setLatencyMs(next)
+              app.setLatencyMs(next)
+              setStatus(app.status())
+            }}
+          />
+        </label>
+        <label>
+          Event keywords
+          <input
+            value={keywordText}
+            onChange={(event) => {
+              const next = event.target.value
+              setKeywordText(next)
+              app.setEventKeywords(next.split(","))
+              setStatus(app.status())
+            }}
+          />
+        </label>
         <label>
           <input
             type="checkbox"
@@ -302,8 +360,11 @@ export function CaptureView({
         <h2>On this PC</h2>
         <p>
           {chatEnabled
-            ? "Chat replay is on. A local request to 127.0.0.1:4736 can save one replay. Twitch chat is not read here."
+            ? "Chat replay is on. Adaptive keyword and emote monitoring accepts local Tippy bot posts on 127.0.0.1:4736. Twitch chat is not read here."
             : "Chat replay is off. Turn on desktopChatReplay in flags.json before the Tippy bot may ask this PC to save."}
+        </p>
+        <p data-testid="chat-activity">
+          Chat is {status.chatInactive ? "inactive or empty" : "busy"}. Latency compensation {status.latencyMs} ms.
         </p>
         <button
           type="button"
@@ -317,6 +378,14 @@ export function CaptureView({
         >
           Simulate chat event
         </button>
+        <h3>Automatic clip queue</h3>
+        <ul data-testid="clip-queue">
+          {status.clipQueue.map((item) => (
+            <li key={item.idempotencyKey}>
+              {item.trigger} · queued · {item.localPath}
+            </li>
+          ))}
+        </ul>
         <ul data-testid="capture-inventory">
           {inventory.map((item) => (
             <li key={item.idempotencyKey}>

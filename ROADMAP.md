@@ -27,7 +27,7 @@ Existing prototype work on `cursor/obs-replay-prototype-a23e` is **incomplete in
 | 07 | Detailed AI Highlights experience | `in_progress` | Cached evidence, boundary edits, feedback and editor handoff verified on Windows. |
 | 08 | Processing engine and reliability | `in_progress` | Partial scanner reliability validated at `abe7b2ef`. Tauri bridge wired. Windows acceptance pending. |
 | 09 | Gameplay and editorial intelligence quality | `blocked` | No independent annotations / held-out recordings in this session |
-| 10 | Live gameplay capture and OBS | `blocked` (real-OBS hardware) | Code + mock tests exist. VOD sidecar flag off |
+| 10 | Live gameplay capture and OBS | `blocked` (OBS WebSocket `server_enabled: false`; OBS not running) | Capture path + StreamReady-aligned readiness + adaptive chat/audio/manual/queue exist. Real playable acceptance pending |
 | 11 | StreamersTip ecosystem integration | `not_started` | Account seam only. Planner placeholder |
 | 12 | Installation and first-run | `not_started` | Unsigned CI builds exist. Not a creator installer |
 | 13 | Product acceptance, competitive validation and beta | `not_started` | Release **NO-GO** |
@@ -43,7 +43,7 @@ Bases confirmed on this workstation: desktop `codex/phase08-product-integration`
 | Completion | Name | Status | Maps onto founder | Depends on |
 | --- | --- | --- | --- | --- |
 | 0 | Integration audit | `accepted` (architecture + dependency map verified 2026-12-03) | 00 accuracy | Inspect-only; no rebuild |
-| 1 | Lightweight live clipping | `not_started` | 10 | OBS/chat/audio paths; StreamReady readiness |
+| 1 | Lightweight live clipping | `blocked` (OBS WebSocket disabled / not running on this PC) | 10 | Software path implemented locally; playable real-OBS acceptance pending |
 | 2 | Lightweight recording analysis | `not_started` | 08 nomination | Canonical scanner checkout |
 | 3 | Advanced local intelligence | `not_started` | 08 residual + 09 | Phase 2 surfaces; held-out labels for acceptance |
 | 4 | Claude integration | `not_started` | 11 AI gateway | Auth/entitlements; mocked first; live API gated |

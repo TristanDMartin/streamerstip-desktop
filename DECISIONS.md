@@ -43,6 +43,10 @@ Phase 06/06A export must use tippy-media (sidecar/shared package). Do not extend
 
 See `docs/INTEGRATION_COMPATIBILITY.md` and the table in `ARCHITECTURE.md`.
 
+## StreamReady readiness (no second app)
+
+Tippy Capture integrates StreamReady-aligned finding statuses (PASS/WARN/FAIL/NOT_TESTED/UNSUPPORTED) from the `TristanDMartin/Streamready` contracts (GitHub-inspected 2026-12-03). Tippy does not launch StreamReady as a second desktop app, does not send StartStream/StopStream/StartRecord/StopRecord, and treats Instant Replay as required for live clipping (`usesInstantReplay: true`).
+
 ## Storage
 
 JSON project store + `library.json`. No SQLite in this phase. Atomic writes follow `src-tauri/src/atomic.rs`.

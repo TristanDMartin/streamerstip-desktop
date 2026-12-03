@@ -16,7 +16,7 @@ No **SigLIP**, **Qwen**, or **OCR** weights inside the desktop crate. Local Mome
 
 ## OBS
 
-Capture is implemented against a mock WebSocket in Vitest. **Real OBS was not run in CI or in this agent.** Hardware test is **BLOCKED** until the streaming-PC runbook in `docs/WINDOWS_BUILD_AND_DEVICE_TEST.md` / `docs/TEST_REPORT.md` is filled by a human. Chat replay and VOD intelligence flags stay off.
+Capture is implemented against a mock WebSocket in Vitest. On this Gaming PC (2026-12-03): OBS Studio is installed, the process is not running, and obs-websocket has `server_enabled: false`, so Completion Phase 1 live playable-clip acceptance is **BLOCKED**. Do not flip that setting from an agent session without creator consent. Chat replay and VOD intelligence flags stay off by default. StreamReady is not checked out at `E:\Streamready`; Tippy embeds aligned readiness findings only.
 
 ## Rust toolchain
 

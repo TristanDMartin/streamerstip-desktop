@@ -1,5 +1,11 @@
 import { AudioTrigger, peakMul, readMeterInputs, type CalibrationResult } from './audioTrigger'
 import {
+  evaluateChatSignal,
+  type ChatActivitySample,
+  DEFAULT_EVENT_KEYWORDS,
+} from './chatSignals'
+import { enqueueClip, type QueuedClip } from './clipQueue'
+import {
   ADOPT_SLACK_MS,
   DEFAULT_REPLAY_SECONDS,
   DUPLICATE_WINDOW_MS,
@@ -13,6 +19,7 @@ import {
   type ClipCandidate,
   type SaveTrigger,
 } from './contract'
+import { clampLatencyMs, compensateClipWindow, DEFAULT_CHAT_LATENCY_MS } from './latency'
 import { diskDecision } from './policy'
 import { CaptureError, type FailureCode } from './errors'
 import {
@@ -57,12 +64,19 @@ export interface AppStatus {
   lastMessage: string | null
   lastCode: string | null
   guidance: string | null
+  latencyMs: number
+  eventKeywords: string[]
+  chatInactive: boolean
+  emptyChatSupported: true
+  clipQueue: QueuedClip[]
   candidates: Array<{
     localPath: string
     fileSizeBytes: number
     trigger: SaveTrigger
     idempotencyKey: string
     triggerTimestamp: number
+    clipStartTimestamp: number
+    clipEndTimestamp: number
     momentRunsNow: false
   }>
 }
@@ -83,6 +97,7 @@ export type StatFile = (filePath: string) => Promise<FileInfo | null>
 export interface ChatSignal {
   idempotencyKey: string
   phrase: string
+  emotes?: string[]
 }
 
 export interface AppOptions {
@@ -92,7 +107,9 @@ export interface AppOptions {
   lowDiskMb?: number
   duplicateWindowMs?: number
   replayLengthSeconds?: number
+  latencyMs?: number
   hotkey?: string
+  eventKeywords?: string[]
   statFile?: StatFile
 }
 
@@ -119,6 +136,10 @@ export class TippyApp {
   private hotkey: string
   private readonly statFile: StatFile
   private readonly chatKeys = new Set<string>()
+  private readonly chatActivity: ChatActivitySample[] = []
+  private clipQueue: QueuedClip[] = []
+  private latencyMs: number
+  private eventKeywords: string[]
   private keepAlive = false
   private reconnectAttempt = 0
   private reconnecting = false
@@ -133,6 +154,8 @@ export class TippyApp {
     this.lowDiskMb = options.lowDiskMb ?? LOW_DISK_MB
     this.duplicateWindowMs = options.duplicateWindowMs ?? DUPLICATE_WINDOW_MS
     this.replayLengthSeconds = clampReplayLength(options.replayLengthSeconds ?? DEFAULT_REPLAY_SECONDS)
+    this.latencyMs = clampLatencyMs(options.latencyMs ?? DEFAULT_CHAT_LATENCY_MS)
+    this.eventKeywords = [...(options.eventKeywords ?? DEFAULT_EVENT_KEYWORDS)]
     this.hotkey = options.hotkey ?? 'Ctrl+Shift+F9'
     this.session.onDropped = () => {
       this.replayActive = null
@@ -285,9 +308,29 @@ export class TippyApp {
     const key = signal.idempotencyKey.trim()
     if (!key) return { accepted: false, reason: 'missing_key' }
     if (this.chatKeys.has(key)) return { accepted: false, reason: 'duplicate' }
+    const nowMs = this.now()
+    this.chatActivity.push({ atMs: nowMs })
+    while (this.chatActivity.length > 64) this.chatActivity.shift()
+    const decision = evaluateChatSignal({
+      phrase: signal.phrase,
+      emotes: signal.emotes,
+      keywords: this.eventKeywords,
+      recentEvents: this.chatActivity,
+      nowMs,
+    })
+    if (!decision.accept) return { accepted: false, reason: decision.reason }
     this.chatKeys.add(key)
     void this.saveMoment('chat')
-    return { accepted: true, reason: 'queued' }
+    return { accepted: true, reason: `queued:${decision.reason}` }
+  }
+
+  setLatencyMs(latencyMs: number): void {
+    this.latencyMs = clampLatencyMs(latencyMs)
+  }
+
+  setEventKeywords(keywords: readonly string[]): void {
+    const cleaned = keywords.map((keyword) => keyword.trim()).filter((keyword) => keyword.length > 0)
+    this.eventKeywords = cleaned.length > 0 ? cleaned : [...DEFAULT_EVENT_KEYWORDS]
   }
 
   async saveMoment(trigger: SaveTrigger): Promise<SaveResult> {
@@ -402,12 +445,19 @@ export class TippyApp {
       lastMessage: this.lastMessage,
       lastCode: this.lastCode,
       guidance,
+      latencyMs: this.latencyMs,
+      eventKeywords: [...this.eventKeywords],
+      chatInactive: this.chatActivity.filter((event) => this.now() - event.atMs <= 15_000).length < 8,
+      emptyChatSupported: true,
+      clipQueue: [...this.clipQueue],
       candidates: this.journal.items.map((candidate) => ({
         localPath: candidate.localPath,
         fileSizeBytes: candidate.fileSizeBytes,
         trigger: candidate.trigger,
         idempotencyKey: candidate.idempotencyKey,
         triggerTimestamp: candidate.triggerTimestamp,
+        clipStartTimestamp: candidate.clipStartTimestamp,
+        clipEndTimestamp: candidate.clipEndTimestamp,
         momentRunsNow: false as const,
       })),
     }
@@ -516,7 +566,11 @@ export class TippyApp {
     if (existing) {
       return { ok: true, duplicate: true, adopted, message: DUPLICATE_MESSAGE, candidate: existing }
     }
-    const lengthMs = this.replayLengthSeconds * 1000
+    const window = compensateClipWindow({
+      triggerTimestamp: when,
+      replayLengthSeconds: this.replayLengthSeconds,
+      latencyMs: this.latencyMs,
+    })
     const candidate: ClipCandidate = {
       source: 'obs_replay',
       localPath: filePath,
@@ -524,8 +578,8 @@ export class TippyApp {
       fileModifiedAtMs: info.mtimeMs,
       trigger,
       triggerTimestamp: when,
-      clipStartTimestamp: when - lengthMs,
-      clipEndTimestamp: when,
+      clipStartTimestamp: window.clipStartTimestamp,
+      clipEndTimestamp: window.clipEndTimestamp,
       idempotencyKey,
       rightsStatus: 'creator_owned',
       deviceId: this.deviceId,
@@ -537,6 +591,16 @@ export class TippyApp {
       replayLengthSeconds: this.replayLengthSeconds,
       moment: planLocalMoment({ localPath: filePath, replayLengthSeconds: this.replayLengthSeconds }),
     }
+    this.clipQueue = [...enqueueClip(this.clipQueue, {
+      localPath: candidate.localPath,
+      fileSizeBytes: candidate.fileSizeBytes,
+      trigger: candidate.trigger,
+      idempotencyKey: candidate.idempotencyKey,
+      triggerTimestamp: candidate.triggerTimestamp,
+      clipStartTimestamp: candidate.clipStartTimestamp,
+      clipEndTimestamp: candidate.clipEndTimestamp,
+      queuedAt: this.now(),
+    })]
     const message = adopted
       ? ADOPTED_MESSAGE
       : `Saved ${info.size} bytes. The file stays on this PC: ${filePath}`
