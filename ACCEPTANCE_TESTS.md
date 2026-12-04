@@ -79,7 +79,7 @@ Studio e2e playable outputs (`E:\Tippy-Test-Media\jobs\phase3-e2e-studio\…\ren
 - `…-local-reaction-1500\…\{horizontal,vertical}.mp4` (~10.00s)
 - `…-local-reaction-6500\…\{horizontal,vertical}.mp4` (~10.00s)
 
-Desktop native acceptance artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\`. Founder P0s: duplicate library cards (~11 items for one reaction sequence) and 10s clip preview showing source duration (~0:10/0:45). Fixes land in tippy-vod encounter/render identity + desktop ClipRangeVideo / highlight dedupe. Release NO-GO until Windows app re-acceptance of the 8 gates above.
+Desktop native acceptance artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\`. Founder P0s (duplicate cards + source-duration preview) fixed and **re-verified 2026-12-03** in Tippy Studio (`TIPPY_DATA_DIR=…\phase3-desktop-gui\appdata`, Vite `:1420`, CDP `:9223`): AI Highlights **2** unique cards; 10s clip clock **0:00/0:10** (source still 45s); seek/version switch pass; restart no library growth. Evidence: `artifacts\p0-native-verify-report.json` + `p0-0*.png`. Driver: `scripts\windows\phase3-p0-native-verify.mjs`. Phase 3 remains open for coordinator close; Phase 4 blocked; Release **NO-GO**.
 
 ## Unit (required for Phase 00/01 slices)
 
