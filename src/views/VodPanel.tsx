@@ -67,6 +67,7 @@ export function VodPanel({
   const [selected, setSelected] = useState<string[]>([]);
   const [outputs, setOutputs] = useState<string[]>([]);
   const [category, setCategory] = useState("");
+  const [contentProfile, setContentProfile] = useState("gaming");
   const desk = useMemo(() => new VodDesk(browserSidecar, {
     nodePath: "node",
     scannerCli: cli,
@@ -79,6 +80,7 @@ export function VodPanel({
     setProgress("Processing locally. Reuse the same recording and options to resume.");
     try {
       const result = await desk.process({ filePath: listed[0], ownerId, authorized, audioTrack, mode, activity,
+        contentProfile: mode === "live" ? undefined : contentProfile,
         resources: { suspendProcessing }, onLine: setProgress });
       const stdout = result.result?.stdout?.trim();
       let partial = false;
@@ -165,6 +167,18 @@ export function VodPanel({
       </button>
       <label>Processing audio track (zero-based)
         <input type="number" min="0" step="1" value={audioTrack} onChange={(event) => setAudioTrack(Number(event.target.value))} />
+      </label>
+      <label>
+        Content profile
+        <select value={contentProfile} onChange={(event) => setContentProfile(event.target.value)} disabled={processing || mode === "live"}>
+          <option value="gaming">gaming</option>
+          <option value="podcast">podcast</option>
+          <option value="reaction">reaction</option>
+          <option value="tutorial">tutorial</option>
+          <option value="educational">educational</option>
+          <option value="silent_gameplay">silent_gameplay</option>
+          <option value="other">other</option>
+        </select>
       </label>
       <button type="button" className="secondary" disabled={processing || listed.length !== 1 || !authorized || !enabled}
         onClick={() => void processRecording()}>Process or resume recording</button>

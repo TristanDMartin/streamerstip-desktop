@@ -187,3 +187,7 @@ Implemented missing live-clipping software on `codex/phase08-product-integration
 ## Completion Phase 2 — Lightweight recording analysis (2026-12-03)
 
 tippy-vod: `lightweightNominate.ts`, `planLightweightJob`, CLI `nominate`, desktop-local `--lightweight`. Desktop live mode wires economical nomination via `planDesktopJob`. Measured coverage/workload on silent, positive, and spoken fixtures (plus unit multimodal). Typecheck/tests green. Phase 2 accepted. Phase 1 remains blocked. No push. Release remains NO-GO.
+
+## Completion Phase 3 — Advanced local intelligence (2026-12-03)
+
+tippy-vod: `contentProfile.ts`, `localIntelligence.ts`, `observeEducational`, job `--content-profile`, library surfacing with uncertainty. Desktop: VodPanel content profile + `planDesktopJob` `--content-profile`. Fresh desktop-local discovery on loud_reaction clip (2 recommended visual-only + speech/visual needs-review). Silent gameplay kept recommendations from unsupported speech at zero in library temporal rows. Phase 3 accepted. Phase 1 remains blocked. No push. Release remains NO-GO.

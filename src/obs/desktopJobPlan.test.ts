@@ -44,3 +44,12 @@ test('rejects unapproved files, output inside recordings and active capture', ()
   expect(planDesktopJob({ ...request, activity: { ...request.activity, recording: true } }))
     .toEqual({ ok: false, reason: 'resources_suspended' })
 })
+
+test('balanced mode forwards content-profile for Phase 3 local intelligence', () => {
+  const result = planDesktopJob({ ...request, contentProfile: 'educational' })
+  expect(result.ok).toBe(true)
+  if (!result.ok) return
+  expect(result.run.argv.slice(3)).toContain('--content-profile')
+  expect(result.run.argv.slice(3)).toContain('educational')
+  expect(result.run.argv.slice(3)).not.toContain('--lightweight')
+})

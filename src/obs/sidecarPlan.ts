@@ -86,6 +86,8 @@ export function planDesktopJob(input: {
   mode: ProcessingMode
   activity: ObsObservation
   resources?: { suspendProcessing: boolean }
+  /** Phase 3 creator category adaptation for tippy-vod local intelligence. */
+  contentProfile?: string
 }): PlanResult {
   const gate = gatePaths(input.enabled, input.paths)
   if (!gate.ok) return gate
@@ -108,6 +110,7 @@ export function planDesktopJob(input: {
     '--audio-track', String(input.audioTrack),
   ]
   if (lightweight) args.push('--lightweight', 'true')
+  else if (input.contentProfile?.trim()) args.push('--content-profile', input.contentProfile.trim())
   return { ok: true, run: command(input.paths, args) }
 }
 

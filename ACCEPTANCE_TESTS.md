@@ -47,6 +47,20 @@ Economical candidate nomination across speech, audio, scene, OCR, visual, and av
 
 Evidence artifacts: `E:\Tippy-Test-Media\jobs\phase2-lightweight\*\lightweight-nominate.json`. Desktop live processing plans `job … --lightweight true` against tippy-vod. work.mp4 was not special-cased.
 
+## Completion Phase 3 — Advanced local intelligence (accepted 2026-12-03)
+
+Local editorial understanding with Whisper, OCR, visual observations, content-profile adaptation, and canonical evidence. Uncertainty preserved; educational Q&A does not auto-recommend.
+
+| Path | Input | Result |
+| --- | --- | --- |
+| Desktop-local reaction | `smp-loud_reaction-1800-1800s.mp4`, `--content-profile reaction` | complete; 38 Whisper words; 4 library rows; **2 recommended** visual-only with uncertainty; speech + temporal needs-review |
+| Silent gameplay | `silent-development-excerpt.mp4`, `--content-profile silent_gameplay` | complete; 0 speech words; 4 temporal needs-review; no speech-inflated recommendations |
+| Unit profiles | synthetic speech/visual/educational/gaming | 6/6 pass — speech-only podcast ok; silent blocks speech classify; educational stays needs-review; gaming victory ok |
+
+Editorial review: reaction clip speech (“Wait, what just happened?”, door commentary) correctly needs review without unsupported promotion; visual-only recommends note unknown payoff. Educational producer verifies structure with `significance: unknown` so `recommend` stays false.
+
+Artifacts: `E:\Tippy-Test-Media\jobs\phase3-local-intelligence\`. Phase 1 still blocked on OBS.
+
 ## Unit (required for Phase 00/01 slices)
 
 | Area | Command | Pass means |
