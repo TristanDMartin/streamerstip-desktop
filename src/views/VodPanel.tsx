@@ -113,7 +113,10 @@ export function VodPanel({
             : result.reason);
       if (result.ok && result.result?.stdout) setOutputs(result.result.stdout.trim().split("\n"));
     } catch (error) {
-      setProgress(String(error));
+      const message = String(error);
+      setProgress(/cancelled|canceled|sidecar_missing|AbortError/i.test(message)
+        ? "Analysis canceled. Click Process or resume recording to continue from the last checkpoint when Processing can run."
+        : message);
     } finally {
       setProcessing(false);
     }
@@ -179,7 +182,12 @@ export function VodPanel({
       <button type="button" className="secondary" onClick={() => void runScan()}>
         Scan
       </button>
-      <button type="button" className="secondary" onClick={() => desk.cancel()}>
+      <button type="button" className="secondary" onClick={() => {
+        desk.cancel();
+        if (processing) {
+          setProgress("Cancel requested. Waiting for the local analysis process to stop…");
+        }
+      }}>
         Cancel
       </button>
       <label>Processing audio track (zero-based)
@@ -358,6 +366,11 @@ const browserSidecar: SidecarRunner = async (run, signal, onLine) => {
   try {
     const stdout = await invoke<string>("sidecar_wait", { id });
     return { code: 0, stdout };
+  } catch (error) {
+    if (signal.aborted || /sidecar_missing/i.test(String(error))) {
+      throw new Error("cancelled");
+    }
+    throw error;
   } finally {
     clearInterval(progressTimer);
     signal.removeEventListener("abort", abort);
