@@ -470,13 +470,19 @@ export function CaptureView({
         <button
           type="button"
           className="secondary"
+          data-testid="check-system-resources"
           onClick={() => {
             void sampleResources(app, status.connected, resourceState, setActivity, setResourceNote, setSuspendProcessing);
           }}
         >
-          Check OBS output
+          Check system resources
         </button>
         <p>{resourceNote}</p>
+        {suspendProcessing ? (
+          <p className="notice" data-testid="resource-recovery-hint">
+            Analysis will not start while suspended. Free CPU/memory, keep processing on Balanced, then click Check system resources until it says Processing can run, and press Process again. An analysis that already started keeps running.
+          </p>
+        ) : null}
       </section>
       <VodPanel
         enabled={vodEnabled}
@@ -546,7 +552,8 @@ function resourceNoteFor(decision: ResourceDecision): string {
     ? " Network drops are logged and do not suspend processing."
     : "";
   if (!decision.suspendProcessing) return `Processing can run. Policy ${decision.policy}.${network}`;
-  return `Processing is suspended (${decision.reasons.join(", ")}). Policy ${decision.policy}.${network}`;
+  const reasons = decision.reasons.length ? decision.reasons.join(", ") : "waiting for a stable sample";
+  return `Processing is suspended (${reasons}). Click Check system resources after the machine settles. Policy ${decision.policy}.${network}`;
 }
 
 async function readHost(): Promise<HostReading> {

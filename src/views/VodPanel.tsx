@@ -92,7 +92,7 @@ export function VodPanel({
         ? partial ? "Partial highlights are available. Resume after restoring any unavailable local components."
           : "Local processing complete. Open AI Highlights to review the results."
         : result.reason === "resources_suspended"
-          ? "Analysis is paused. Choose Balanced processing when OBS is idle and system resources are available."
+          ? "Analysis did not start because system resources are suspended. Use Check system resources in Settings until Processing can run, then try Process again."
           : result.reason);
       if (result.ok && result.result?.stdout) setOutputs(result.result.stdout.trim().split("\n"));
     } catch (error) {
