@@ -1696,8 +1696,21 @@ pub fn export_scanner_encounter(
         let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
         return Err(DesktopError::Message(format!("Director export failed: {detail}")));
     }
-    let path = out.join(format!("{orientation}.mp4"));
-    let _ = state.engine.create_thumbnail(&path, &out.join("thumbnail.jpg"), 0);
+    // Canonical Director may allocate a unique sibling leaf on collision; prefer stdout path.
+    let stdout_path = String::from_utf8_lossy(&result.stdout).trim().to_string();
+    let path = {
+        let from_stdout = PathBuf::from(&stdout_path);
+        if from_stdout.is_file() {
+            from_stdout
+        } else {
+            let candidate = out.join(format!("{orientation}.mp4"));
+            if candidate.is_file() { candidate } else {
+                return Err(err("Director export did not produce a playable video"));
+            }
+        }
+    };
+    let render_dir = path.parent().unwrap_or(out.as_path());
+    let _ = state.engine.create_thumbnail(&path, &render_dir.join("thumbnail.jpg"), 0);
     let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
     lock(&state.library).ingest_scanner(&item.source_path, Vec::new(),
         vec![(row.id.clone(), path.to_string_lossy().into_owned(), probe)])

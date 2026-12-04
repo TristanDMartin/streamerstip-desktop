@@ -25,6 +25,16 @@ pub struct ScannerEncounter {
     pub historical_reason: Option<String>,
     pub reason: String,
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub why_worth_clipping: Option<String>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
     pub editorial: Option<serde_json::Value>,
     #[serde(default)]
     pub job_dir: Option<PathBuf>,
@@ -279,5 +289,30 @@ mod tests {
         assert!(director_assets(root, &["candidate-1".into()]).is_empty());
         fs::write(output.join("vertical.mp4.trim.json"), br#"{"encounterId":"candidate-1"}"#).unwrap();
         assert_eq!(director_assets(root, &["candidate-1".into()]).len(), 1);
+    }
+
+    #[test]
+    fn phase3_e2e_studio_job_loads_encounters_and_director_assets_when_present() {
+        let root = PathBuf::from(r"E:\Tippy-Test-Media\jobs\phase3-e2e-studio\work");
+        let source = PathBuf::from(r"E:\Tippy-Test-Media\extracted-clips\work\smp-loud_reaction-1800-1800s.mp4");
+        if !root.is_dir() || !source.is_file() {
+            return;
+        }
+        let job = ScannerJob {
+            source,
+            root: root.clone(),
+            owner: "phase3-e2e".into(),
+            audio_track: 0,
+        };
+        let rows = load_encounters(&job).expect("phase3 e2e library rows should load");
+        assert!(rows.iter().any(|row| row.outcome == "recommended"));
+        assert!(rows.iter().any(|row| row.title.as_deref().is_some_and(|title| !title.is_empty())));
+        let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        let assets = director_assets(&root, &ids);
+        assert!(
+            assets.len() >= 3,
+            "expected linked Director exports, found {}",
+            assets.len()
+        );
     }
 }

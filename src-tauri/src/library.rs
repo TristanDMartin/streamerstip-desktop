@@ -392,8 +392,10 @@ impl LibraryStore {
                 item.encounter = Some(row);
                 continue;
             }
+            let title = row.title.clone().filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| format!("Encounter at {:.1}s", row.start_sec));
             self.catalog.items.push(LibraryItem {
-                id, kind: "encounter".into(), title: format!("Encounter at {:.1}s", row.start_sec),
+                id, kind: "encounter".into(), title,
                 source_path: source.into(), project_id: None, media_id: None, width: None, height: None,
                 duration_ms: Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64),
                 thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
@@ -1079,6 +1081,74 @@ mod tests {
         assert_eq!(snapshot.items.len(), 2);
         let again = index_all(&projects, &mut library).unwrap();
         assert_eq!(again.items.len(), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn phase3_ingest_persists_highlights_and_director_exports_across_reopen() {
+        let job_root = PathBuf::from(r"E:\Tippy-Test-Media\jobs\phase3-e2e-studio\work");
+        let source = PathBuf::from(r"E:\Tippy-Test-Media\extracted-clips\work\smp-loud_reaction-1800-1800s.mp4");
+        if !job_root.is_dir() || !source.is_file() {
+            return;
+        }
+        let job = crate::scanner_library::ScannerJob {
+            source: source.clone(),
+            root: job_root.clone(),
+            owner: "phase3-e2e".into(),
+            audio_track: 0,
+        };
+        let rows = crate::scanner_library::load_encounters(&job).expect("load e2e encounters");
+        let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        let assets = crate::scanner_library::director_assets(&job_root, &ids);
+        assert!(!rows.is_empty());
+        assert!(assets.len() >= 3);
+        let (dir, mut store) = store();
+        let probed: Vec<(String, String, crate::media::ProbeInfo)> = assets
+            .into_iter()
+            .map(|(id, path)| {
+                let orientation = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+                let (width, height) = if orientation == "vertical.mp4" { (1080, 1920) } else { (1920, 1080) };
+                (
+                    id,
+                    path.to_string_lossy().into_owned(),
+                    crate::media::ProbeInfo {
+                        duration_ms: 10_000,
+                        width,
+                        height,
+                        frame_rate: 30.0,
+                        video_codec: "h264".into(),
+                        audio_codec: "aac".into(),
+                        size_bytes: 1_000_000,
+                    },
+                )
+            })
+            .collect();
+        store
+            .ingest_scanner(&source.to_string_lossy(), rows.clone(), probed)
+            .expect("ingest scanner job into library");
+        let first = store.snapshot();
+        let encounter_count = first.items.iter().filter(|item| item.kind == "encounter").count();
+        let export_count = first.items.iter().filter(|item| item.kind == KIND_EXPORT && item.encounter_id.is_some()).count();
+        assert!(encounter_count >= 3, "expected AI Highlights encounters, found {encounter_count}");
+        assert!(export_count >= 3, "expected linked Director exports, found {export_count}");
+        assert!(first.items.iter().any(|item| {
+            item.kind == "encounter"
+                && item.title != format!("Encounter at {:.1}s", item.encounter.as_ref().map(|row| row.start_sec).unwrap_or(0.0))
+        }));
+        drop(store);
+        let mut reopened = LibraryStore::open(&dir).expect("reopen library after restart");
+        let second = reopened.snapshot();
+        assert_eq!(
+            second.items.iter().filter(|item| item.kind == "encounter").count(),
+            encounter_count
+        );
+        assert_eq!(
+            second.items.iter().filter(|item| item.kind == KIND_EXPORT && item.encounter_id.is_some()).count(),
+            export_count
+        );
+        assert!(second.items.iter().any(|item| {
+            item.kind == "encounter" && item.encounter.as_ref().is_some_and(|row| row.outcome == "recommended")
+        }));
         let _ = fs::remove_dir_all(dir);
     }
 }

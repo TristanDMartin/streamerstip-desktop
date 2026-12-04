@@ -49,23 +49,24 @@ Evidence artifacts: `E:\Tippy-Test-Media\jobs\phase2-lightweight\*\lightweight-n
 
 ## Completion Phase 3 — Advanced local intelligence (engineering accepted 2026-12-03)
 
-Whisper CUDA (`small.en`, ctranslate2 cuda_devices=1) + OCR/vision from `E:\tippy-vod-tools`. Lightweight nominate feeds advanced local intelligence. Titles, why-worth-clipping, confidence, Quick/Social/Full versions, evidence, and Intelligent Director mp4s produced for eligible rows.
+Whisper CUDA (`small.en`, ctranslate2 cuda_devices=1) + OCR/vision from `E:\tippy-vod-tools`. Lightweight nominate feeds advanced local intelligence. Titles, why-worth-clipping, confidence, Quick/Social/Full versions, evidence, and Intelligent Director H+V mp4s produced for eligible rows. Canonical `allocateDirectorOutputDir` claims unique exclusive render leaves (no creator-managed folders; no overwrite of existing media).
 
 | Path | Input | Wall | Result |
 | --- | --- | --- | --- |
-| Mixed reaction | `smp-loud_reaction-1800-1800s.mp4` | 108s | 38 Whisper words; **3 recommended**; titles from speech; Quick/Social/Full; **3 playable Director mp4s** (10s/34.6s/10s) |
+| Mixed reaction (studio e2e) | `smp-loud_reaction-1800-1800s.mp4` | **122.9s** | 38 Whisper words; **3 recommended** + 2 needs-review; titles/why/confidence; Quick/Social/Full; **6 playable H+V Director mp4s** with matching `*.trim.json` encounterIds |
+| Mixed reaction (earlier) | same | 108s | 3 recommended; 3 horizontal Director mp4s |
 | Speech-leaning podcast | `smp-quiet_speech-1742s.mp4` | 56s | 15 words; **0 recommended** (incomplete speech stays needs-review) |
 | Silent gameplay | `silent-development-excerpt.mp4` | 81s | 0 words; **0 recommended**; visual nominations held at needs-review |
-| Unit | speech/visual/edu/gaming/empty | n/a | 7/7 pass |
+| Unit | speech/visual/edu/gaming/empty + Director output dirs | n/a | localIntelligence 7/7; directorOutput 1/1 |
 
-Playable outputs (examples):
-- `…/reaction/rendered-clips/director/hl-local-reaction-1500/.../horizontal.mp4`
-- `…/reaction/rendered-clips/director/hl-local-reaction-2357/.../horizontal.mp4`
-- `…/reaction/rendered-clips/director/hl-local-reaction-6500/.../horizontal.mp4`
+Studio e2e playable outputs (`E:\Tippy-Test-Media\jobs\phase3-e2e-studio\…\rendered-clips\director\`):
+- `…-local-reaction-2357\r-mx8e2r7v-dfa200\{horizontal,vertical}.mp4` (34.64s)
+- `…-local-reaction-1500\r-mx8e37sx-0101c6\{horizontal,vertical}.mp4` (10.00s)
+- `…-local-reaction-6500\r-mx8e3dec-6906bf\{horizontal,vertical}.mp4` (10.00s)
 
-Desktop: `scanner_library` Rust ingest test pass; tippy-desktop preview server started. Full interactive AI Highlights UI walkthrough of these jobs was not completed in-session → **GUI session acceptance partial**.
+Desktop: `scanner_library` load+link test pass; `library` ingest→reopen persistence test pass (encounters + linked Director exports survive restart); sidecar_wait auto-ingests completed jobs into AI Highlights. Interactive WebView click-through of these jobs was not finished in-session → **GUI session acceptance partial**.
 
-Speech-only **recommended** on a real joke/story recording: not demonstrated (no suitable authorized joke fixture on disk); unit path passes. Phase 1 still OBS-blocked.
+Speech-only **recommended** on a real joke/story recording: not demonstrated (no suitable authorized joke fixture on disk); unit path passes. Fresh highlight quality on unauthorized long streams: unverified / blocked separately. Phase 1 still OBS-blocked. Release NO-GO. Do not start Phase 4 until founder clears Phase 3.
 
 ## Unit (required for Phase 00/01 slices)
 

@@ -387,6 +387,11 @@ export interface LibraryItem {
     endSec: number;
     outcome: "recommended" | "needs-review" | "false-positive";
     reason: string;
+    title?: string | null;
+    description?: string | null;
+    whyWorthClipping?: string | null;
+    confidence?: number | null;
+    path?: string | null;
     editorialPolicyVersion?: number | null;
     historicalReason?: string | null;
     evidenceTimeline?: Array<{ atSec: number; kind: string; text: string }>;
