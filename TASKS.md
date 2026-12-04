@@ -246,7 +246,7 @@ Does not remap founder numbers. See `ROADMAP.md` mapping table.
 - [x] Phase 0 — Integration audit: completed vs missing connections, duplicate paths, dependencies, canonical execution paths documented; no working components rebuilt
 - [ ] Phase 1 — Lightweight live clipping (founder 10) — software implemented; real-OBS acceptance blocked
 - [x] Phase 2 — Lightweight recording analysis (founder 08 nomination) — economical multimodal nominate + measured coverage/workload; desktop live mode wires `--lightweight`
-- [x] Phase 3 — Advanced local intelligence (founder 08/09) — content-adaptive local editorial; desktop content-profile wiring; fresh discovery on reaction clip
+- [x] Phase 3 — Advanced local intelligence (founder 08/09) — nominate→local intel; titles/versions/evidence; Director mp4s; zero-rec silent; GUI session partial
 - [ ] Phase 4 — Claude integration mocked then authorized (founder 11)
 - [ ] Phase 5 — Unified intelligence routing (founder 08)
 - [ ] Phase 6 — Intelligent Director completion (founder 06/06A)

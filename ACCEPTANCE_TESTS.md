@@ -47,19 +47,25 @@ Economical candidate nomination across speech, audio, scene, OCR, visual, and av
 
 Evidence artifacts: `E:\Tippy-Test-Media\jobs\phase2-lightweight\*\lightweight-nominate.json`. Desktop live processing plans `job … --lightweight true` against tippy-vod. work.mp4 was not special-cased.
 
-## Completion Phase 3 — Advanced local intelligence (accepted 2026-12-03)
+## Completion Phase 3 — Advanced local intelligence (engineering accepted 2026-12-03)
 
-Local editorial understanding with Whisper, OCR, visual observations, content-profile adaptation, and canonical evidence. Uncertainty preserved; educational Q&A does not auto-recommend.
+Whisper CUDA (`small.en`, ctranslate2 cuda_devices=1) + OCR/vision from `E:\tippy-vod-tools`. Lightweight nominate feeds advanced local intelligence. Titles, why-worth-clipping, confidence, Quick/Social/Full versions, evidence, and Intelligent Director mp4s produced for eligible rows.
 
-| Path | Input | Result |
-| --- | --- | --- |
-| Desktop-local reaction | `smp-loud_reaction-1800-1800s.mp4`, `--content-profile reaction` | complete; 38 Whisper words; 4 library rows; **2 recommended** visual-only with uncertainty; speech + temporal needs-review |
-| Silent gameplay | `silent-development-excerpt.mp4`, `--content-profile silent_gameplay` | complete; 0 speech words; 4 temporal needs-review; no speech-inflated recommendations |
-| Unit profiles | synthetic speech/visual/educational/gaming | 6/6 pass — speech-only podcast ok; silent blocks speech classify; educational stays needs-review; gaming victory ok |
+| Path | Input | Wall | Result |
+| --- | --- | --- | --- |
+| Mixed reaction | `smp-loud_reaction-1800-1800s.mp4` | 108s | 38 Whisper words; **3 recommended**; titles from speech; Quick/Social/Full; **3 playable Director mp4s** (10s/34.6s/10s) |
+| Speech-leaning podcast | `smp-quiet_speech-1742s.mp4` | 56s | 15 words; **0 recommended** (incomplete speech stays needs-review) |
+| Silent gameplay | `silent-development-excerpt.mp4` | 81s | 0 words; **0 recommended**; visual nominations held at needs-review |
+| Unit | speech/visual/edu/gaming/empty | n/a | 7/7 pass |
 
-Editorial review: reaction clip speech (“Wait, what just happened?”, door commentary) correctly needs review without unsupported promotion; visual-only recommends note unknown payoff. Educational producer verifies structure with `significance: unknown` so `recommend` stays false.
+Playable outputs (examples):
+- `…/reaction/rendered-clips/director/hl-local-reaction-1500/.../horizontal.mp4`
+- `…/reaction/rendered-clips/director/hl-local-reaction-2357/.../horizontal.mp4`
+- `…/reaction/rendered-clips/director/hl-local-reaction-6500/.../horizontal.mp4`
 
-Artifacts: `E:\Tippy-Test-Media\jobs\phase3-local-intelligence\`. Phase 1 still blocked on OBS.
+Desktop: `scanner_library` Rust ingest test pass; tippy-desktop preview server started. Full interactive AI Highlights UI walkthrough of these jobs was not completed in-session → **GUI session acceptance partial**.
+
+Speech-only **recommended** on a real joke/story recording: not demonstrated (no suitable authorized joke fixture on disk); unit path passes. Phase 1 still OBS-blocked.
 
 ## Unit (required for Phase 00/01 slices)
 
