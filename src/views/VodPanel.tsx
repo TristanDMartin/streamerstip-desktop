@@ -114,9 +114,13 @@ export function VodPanel({
       if (result.ok && result.result?.stdout) setOutputs(result.result.stdout.trim().split("\n"));
     } catch (error) {
       const message = String(error);
-      setProgress(/cancelled|canceled|sidecar_missing|AbortError/i.test(message)
-        ? "Analysis canceled. Click Process or resume recording to continue from the last checkpoint when Processing can run."
-        : message);
+      if (/cancelled|canceled|AbortError/i.test(message) && !/sidecar_missing/i.test(message)) {
+        setProgress("Analysis canceled. The local job was stopped. Click Process or resume recording to continue from the last checkpoint when Processing can run.");
+      } else if (/sidecar_missing/i.test(message)) {
+        setProgress("The analysis process is no longer running (missing sidecar). Nothing new was marked complete. Check Process or resume if a checkpoint remains.");
+      } else {
+        setProgress(message);
+      }
     } finally {
       setProcessing(false);
     }
@@ -367,8 +371,13 @@ const browserSidecar: SidecarRunner = async (run, signal, onLine) => {
     const stdout = await invoke<string>("sidecar_wait", { id });
     return { code: 0, stdout };
   } catch (error) {
-    if (signal.aborted || /sidecar_missing/i.test(String(error))) {
+    // Intentional cancel removes the job from the map, so wait often surfaces
+    // sidecar_missing *after* abort. Only call that canceled when we aborted.
+    if (signal.aborted) {
       throw new Error("cancelled");
+    }
+    if (/sidecar_missing/i.test(String(error))) {
+      throw new Error("sidecar_missing");
     }
     throw error;
   } finally {
