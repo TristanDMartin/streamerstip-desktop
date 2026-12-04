@@ -72,7 +72,7 @@ Desktop native acceptance (Tippy Studio, 2026-12-03 America/New_York) on authori
 - Sidecar fix: `job --content-profile` accepted (was `bad_desktop_job`).
 Artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\artifacts\`.
 
-Speech-only **recommended** on a real joke/story recording: not demonstrated (no suitable authorized joke fixture). Fresh long-form editorial quality: unverified / blocked separately. Phase 1 still OBS-blocked. Release NO-GO.
+Approve + reject + restart queues verified (approved + rejected both persist). Resource-monitor recovery copy clarified (`Check system resources`). Six export paths inspected: audio present; horizontal framing OK; vertical still letterboxed (Phase 6). Editorial quality kept open — baseline not post-perfect. Speech-only joke fixture still absent. Phase 1 OBS-blocked. Release NO-GO. Phase 3 engineering closed; Phase 4 mocked Claude started.
 
 ## Unit (required for Phase 00/01 slices)
 
