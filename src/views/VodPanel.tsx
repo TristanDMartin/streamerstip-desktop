@@ -3,6 +3,12 @@ import { useEffect, useMemo, useState } from "react";
 
 import { createLocalEditGrant } from "../obs/captureContracts";
 import { VOD_STEPS } from "../obs/mediaHandoff";
+import {
+  intelligenceModeLabel,
+  intelligenceModeUsesClaudeMock,
+  isIntelligenceMode,
+  type IntelligenceMode,
+} from "../obs/intelligenceMode";
 import { decideDesktopProcessing, UNKNOWN_GPU, type ObsObservation, type ProcessingMode } from "../obs/scheduler";
 import { planReplayManifest } from "../obs/sidecarPlan";
 import { VodDesk, type SidecarRunner } from "../obs/vodDesk";
@@ -68,19 +74,26 @@ export function VodPanel({
   const [outputs, setOutputs] = useState<string[]>([]);
   const [category, setCategory] = useState("");
   const [contentProfile, setContentProfile] = useState("gaming");
+  const [intelligenceMode, setIntelligenceMode] = useState<IntelligenceMode>("tippy-local");
+  const [evidenceShareConsent, setEvidenceShareConsent] = useState(false);
   const desk = useMemo(() => new VodDesk(browserSidecar, {
     nodePath: "node",
     scannerCli: cli,
     workDir,
   }, enabled), [cli, enabled, workDir]);
   const listed = files.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+  const claudeMock = intelligenceModeUsesClaudeMock(intelligenceMode);
 
   async function processRecording() {
     setProcessing(true);
-    setProgress("Processing locally. Reuse the same recording and options to resume.");
+    setProgress(claudeMock
+      ? "Tippy AI Enhanced (mocked Claude). No live API calls. Evidence stays on this PC."
+      : "Tippy Local processing. Reuse the same recording and options to resume.");
     try {
       const result = await desk.process({ filePath: listed[0], ownerId, authorized, audioTrack, mode, activity,
         contentProfile: mode === "live" ? undefined : contentProfile,
+        claudeMock,
+        evidenceShareConsent: claudeMock ? evidenceShareConsent : true,
         resources: { suspendProcessing }, onLine: setProgress });
       const stdout = result.result?.stdout?.trim();
       let partial = false;
@@ -90,10 +103,14 @@ export function VodPanel({
       }
       setProgress(result.ok
         ? partial ? "Partial highlights are available. Resume after restoring any unavailable local components."
-          : "Local processing complete. Open AI Highlights to review the results."
+          : claudeMock
+            ? "AI Enhanced (mock) complete. Open AI Highlights — recommendations use the same library and playback contracts."
+            : "Local processing complete. Open AI Highlights to review the results."
         : result.reason === "resources_suspended"
           ? "Analysis did not start because system resources are suspended. Use Check system resources in Settings until Processing can run, then try Process again."
-          : result.reason);
+          : result.reason === "evidence_consent_required"
+            ? "Tippy AI Enhanced needs explicit consent to prepare local evidence packages for mocked Claude (nothing is uploaded)."
+            : result.reason);
       if (result.ok && result.result?.stdout) setOutputs(result.result.stdout.trim().split("\n"));
     } catch (error) {
       setProgress(String(error));
@@ -180,9 +197,38 @@ export function VodPanel({
           <option value="other">other</option>
         </select>
       </label>
+      <label data-testid="intelligence-mode">
+        Intelligence
+        <select
+          value={intelligenceMode}
+          disabled={processing || mode === "live"}
+          onChange={(event) => {
+            if (isIntelligenceMode(event.target.value)) setIntelligenceMode(event.target.value);
+          }}
+        >
+          <option value="tippy-local">Tippy Local</option>
+          <option value="tippy-ai-enhanced">Tippy AI Enhanced</option>
+        </select>
+      </label>
+      <p className="notice" data-testid="intelligence-mode-note">
+        {intelligenceModeLabel(intelligenceMode)}
+        {claudeMock
+          ? " — mocked Claude editorial only. No API keys in the app. Live Claude requires separate founder authorization."
+          : " — offline local intelligence only."}
+      </p>
+      {claudeMock ? (
+        <label data-testid="evidence-share-consent">
+          <input
+            type="checkbox"
+            checked={evidenceShareConsent}
+            onChange={(event) => setEvidenceShareConsent(event.target.checked)}
+          />
+          I allow Tippy to prepare bounded local evidence packages for mocked Claude (nothing is uploaded)
+        </label>
+      ) : null}
       <button type="button" className="secondary" disabled={processing || listed.length !== 1 || !authorized || !enabled}
         onClick={() => void processRecording()}>Process or resume recording</button>
-      <p>{progress}</p>
+      <p data-testid="vod-progress">{progress}</p>
       <ul>
         {candidates.map((id) => (
           <li key={id}>

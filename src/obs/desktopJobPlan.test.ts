@@ -53,3 +53,18 @@ test('balanced mode forwards content-profile for Phase 3 local intelligence', ()
   expect(result.run.argv.slice(3)).toContain('educational')
   expect(result.run.argv.slice(3)).not.toContain('--lightweight')
 })
+
+test('Tippy AI Enhanced requires evidence consent and forwards claude-mock', () => {
+  expect(planDesktopJob({ ...request, claudeMock: true, evidenceShareConsent: false }))
+    .toEqual({ ok: false, reason: 'evidence_consent_required' })
+  const result = planDesktopJob({
+    ...request,
+    contentProfile: 'reaction',
+    claudeMock: true,
+    evidenceShareConsent: true,
+  })
+  expect(result.ok).toBe(true)
+  if (!result.ok) return
+  expect(result.run.argv.slice(3)).toContain('--claude-mock')
+  expect(result.run.argv.slice(3)).toContain('true')
+})

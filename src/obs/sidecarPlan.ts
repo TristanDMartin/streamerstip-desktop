@@ -88,6 +88,9 @@ export function planDesktopJob(input: {
   resources?: { suspendProcessing: boolean }
   /** Phase 3 creator category adaptation for tippy-vod local intelligence. */
   contentProfile?: string
+  /** Phase 4: mocked Claude editorial only. Never sends evidence or API keys. */
+  claudeMock?: boolean
+  evidenceShareConsent?: boolean
 }): PlanResult {
   const gate = gatePaths(input.enabled, input.paths)
   if (!gate.ok) return gate
@@ -104,6 +107,9 @@ export function planDesktopJob(input: {
   if (!lightweight && !decision.allowTranscription) {
     return { ok: false, reason: 'resources_suspended' }
   }
+  if (input.claudeMock && !input.evidenceShareConsent) {
+    return { ok: false, reason: 'evidence_consent_required' }
+  }
   const args = [
     'job', '--file', input.filePath, '--out', input.paths.workDir, '--owner', input.ownerId,
     '--desktop-local', 'true', '--consent', 'creator_authorized_local_file',
@@ -111,6 +117,7 @@ export function planDesktopJob(input: {
   ]
   if (lightweight) args.push('--lightweight', 'true')
   else if (input.contentProfile?.trim()) args.push('--content-profile', input.contentProfile.trim())
+  if (input.claudeMock) args.push('--claude-mock', 'true')
   return { ok: true, run: command(input.paths, args) }
 }
 

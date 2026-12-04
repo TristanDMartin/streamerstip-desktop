@@ -180,6 +180,7 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
     let mut audio_track = None;
     let mut lightweight = false;
     let mut content_profile = None;
+    let mut claude_mock = false;
     let mut index = 0;
     while index < options.len() {
         let key = options[index].as_str();
@@ -211,10 +212,17 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
                 }
                 content_profile = Some(profile.to_string());
             }
+            "--claude-mock" => {
+                if value != "true" {
+                    return Err("bad_desktop_job".to_string());
+                }
+                claude_mock = true;
+            }
             _ => return Err("bad_desktop_job".to_string()),
         }
         index += 2;
     }
+    let _ = claude_mock;
     let file = file.ok_or_else(|| "bad_desktop_job".to_string())?;
     let out = out.ok_or_else(|| "bad_desktop_job".to_string())?;
     let owner = owner.ok_or_else(|| "bad_desktop_job".to_string())?;
@@ -288,6 +296,8 @@ mod tests {
             "0".into(),
             "--content-profile".into(),
             "reaction".into(),
+            "--claude-mock".into(),
+            "true".into(),
         ];
         assert!(validate("node", &args).is_ok());
         let parsed = parse_job_options(&args[3..]).unwrap();
