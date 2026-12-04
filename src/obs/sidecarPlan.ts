@@ -216,6 +216,9 @@ export interface ReplayManifest {
     endSec: number
     durationSec: number
     detectionReason: string
+    /** Phase 5: live/OBS captures enter the Fast Path route. */
+    intelligenceRoute?: 'fast-path'
+    routeReason?: string
     classification: BenchmarkCategory[]
     audioTracks: []
   }>
@@ -256,6 +259,8 @@ export function planReplayManifest(input: {
         endSec: input.durationSec,
         durationSec: input.durationSec,
         detectionReason: 'Creator-owned OBS replay. Tippy did not invent a highlight category.',
+        intelligenceRoute: 'fast-path',
+        routeReason: 'Live/OBS capture: lightweight assessment and targeted creator review.',
         classification: [input.category],
         audioTracks: [],
       }],
