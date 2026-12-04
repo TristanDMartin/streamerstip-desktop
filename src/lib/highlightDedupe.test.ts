@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reportDuplicateHighlightOrigins, uniqueHighlightItems } from "./highlightDedupe";
+import { reportDuplicateHighlightOrigins, uniqueHighlightItems, uniqueLibraryMediaItems } from "./highlightDedupe";
 import type { LibraryItem } from "../types";
 
 function encounter(partial: Partial<LibraryItem> & { id: string; title: string; startSec: number; endSec: number; outcome?: string }): LibraryItem {
@@ -50,5 +50,30 @@ describe("highlightDedupe", () => {
     const report = reportDuplicateHighlightOrigins(items);
     expect(report.length).toBeGreaterThanOrEqual(1);
     expect(report[0]?.note).toMatch(/not auto-deleted/i);
+  });
+
+  it("library media view keeps canonical encounters and drops duplicate-linked exports from the list", () => {
+    const items = [
+      encounter({ id: "encounter:wide", title: "Wait, what just happened?", startSec: 2.3, endSec: 37 }),
+      encounter({ id: "encounter:tight", title: "Wait, what just happened?", startSec: 6.5, endSec: 16.5 }),
+      {
+        ...encounter({ id: "export:h", title: "horizontal.mp4", startSec: 2.3, endSec: 37 }),
+        id: "export:h",
+        kind: "export",
+        encounter: undefined,
+        encounterId: "wide",
+      } as LibraryItem,
+      {
+        ...encounter({ id: "export:dup", title: "horizontal.mp4", startSec: 6.5, endSec: 16.5 }),
+        id: "export:dup",
+        kind: "export",
+        encounter: undefined,
+        encounterId: "tight",
+      } as LibraryItem,
+    ];
+    const view = uniqueLibraryMediaItems(items);
+    expect(view.filter((item) => item.encounter)).toHaveLength(1);
+    expect(view.some((item) => item.id === "export:h")).toBe(true);
+    expect(view.some((item) => item.id === "export:dup")).toBe(false);
   });
 });

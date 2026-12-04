@@ -1,6 +1,10 @@
 import { CompatibleVideo } from "../components/CompatibleVideo";
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
-import { uniqueHighlightItems, reportDuplicateHighlightOrigins } from "../lib/highlightDedupe";
+import {
+  uniqueHighlightItems,
+  uniqueLibraryMediaItems,
+  reportDuplicateHighlightOrigins,
+} from "../lib/highlightDedupe";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { DragEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -120,8 +124,8 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
   const folders = catalog.folders;
   const selectedFolder = folders.find((folder) => folder.id === filter) ?? null;
   const duplicateOrigins = useMemo(
-    () => (highlights ? reportDuplicateHighlightOrigins(catalog.items) : []),
-    [catalog.items, highlights],
+    () => reportDuplicateHighlightOrigins(catalog.items),
+    [catalog.items],
   );
   const items = useMemo(() => {
     const visible = visibleLibraryItems(catalog.items, catalog.memberships, filter);
@@ -134,8 +138,32 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
       return matchesLibraryQuery(item, query) || details.some((value) => value?.toLowerCase().includes(query.trim().toLowerCase()));
     });
     const sorted = sortLibraryItems(matched, sort);
-    return highlights ? uniqueHighlightItems(sorted) : sorted;
+    if (highlights) return uniqueHighlightItems(sorted);
+    // Trash keeps every record so creators can restore consolidated duplicates.
+    if (filter === "trash") return sorted;
+    return uniqueLibraryMediaItems(sorted);
   }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
+
+  async function consolidateDuplicateHighlights() {
+    if (!duplicateOrigins.length) {
+      setNotice("No overlapping highlight detections to consolidate.");
+      return;
+    }
+    const duplicateIds = [...new Set(duplicateOrigins.flatMap((row) => row.duplicateIds))];
+    if (!window.confirm(
+      `Move ${duplicateIds.length} duplicate highlight card(s) to Trash? Original recordings and intentional exports stay on disk. You can restore from Trash.`,
+    )) {
+      return;
+    }
+    await run(async () => {
+      let next: LibraryCatalog | undefined;
+      for (const itemId of duplicateIds) {
+        next = await trashItem(itemId);
+      }
+      setNotice(`Moved ${duplicateIds.length} duplicate highlight card(s) to Trash. Files were not deleted.`);
+      return next;
+    });
+  }
 
   function toggleSelect(
     event: MouseEvent,
@@ -353,11 +381,21 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
         </p>
       ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
-      {highlights && duplicateOrigins.length > 0 ? (
-        <p className="notice" data-testid="highlight-dedupe-notice">
-          Showing one card per unique moment. {duplicateOrigins.length} overlapping group(s) were consolidated in the list;
-          original files were not deleted. Open All Videos for linked H/V exports under each encounter.
-        </p>
+      {duplicateOrigins.length > 0 && filter !== "trash" ? (
+        <div className="notice" data-testid="highlight-dedupe-notice">
+          <p>
+            Showing one card per unique moment. {duplicateOrigins.length} overlapping group(s) still exist on disk
+            from earlier detections; original recordings and exports were not deleted.
+          </p>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="consolidate-duplicate-highlights"
+            onClick={() => void consolidateDuplicateHighlights()}
+          >
+            Move duplicate highlight cards to Trash
+          </button>
+        </div>
       ) : null}
       <div className="library-toolbar panel">
         <input

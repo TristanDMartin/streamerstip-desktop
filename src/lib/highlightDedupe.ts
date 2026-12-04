@@ -99,3 +99,31 @@ export function exportsForEncounter(items: LibraryItem[], encounterId: string): 
     && !item.trashedAt
     && item.encounterId === encounterId);
 }
+
+function encounterKey(id: string | null | undefined): string {
+  if (!id) return "";
+  return id.startsWith("encounter:") ? id : `encounter:${id}`;
+}
+
+/**
+ * Media library view model: one encounter card per unique moment, plus exports that
+ * belong to those canonical moments. Duplicate detections stay on disk until the
+ * creator runs safe consolidation (trash duplicates) or deletes them intentionally.
+ */
+export function uniqueLibraryMediaItems(items: LibraryItem[]): LibraryItem[] {
+  const active = items.filter((item) => !item.trashedAt);
+  const canonical = uniqueHighlightItems(active);
+  const canonicalKeys = new Set(canonical.map((item) => encounterKey(item.id)));
+  const duplicateKeys = new Set(
+    reportDuplicateHighlightOrigins(active).flatMap((row) => row.duplicateIds.map(encounterKey)),
+  );
+  const media = active.filter((item) => {
+    if (item.encounter) return false;
+    if (item.kind !== "export") return true;
+    const parent = encounterKey(item.encounterId);
+    if (!parent) return true;
+    if (duplicateKeys.has(parent)) return false;
+    return canonicalKeys.has(parent);
+  });
+  return [...canonical, ...media];
+}

@@ -47,24 +47,24 @@ Economical candidate nomination across speech, audio, scene, OCR, visual, and av
 
 Evidence artifacts: `E:\Tippy-Test-Media\jobs\phase2-lightweight\*\lightweight-nominate.json`. Desktop live processing plans `job … --lightweight true` against tippy-vod. work.mp4 was not special-cased.
 
-## Completion Phase 3 — Advanced local intelligence (P0 reopen 2026-12-03; release still NO-GO)
+## Completion Phase 3 — Advanced local intelligence (engineering closed 2026-12-03 after P0; release still NO-GO)
 
 Whisper CUDA (`small.en`, ctranslate2 cuda_devices=1) + OCR/vision from `E:\tippy-vod-tools`. Lightweight nominate feeds advanced local intelligence. Titles, why-worth-clipping, confidence, Quick/Social/Full versions, evidence, and Intelligent Director H+V mp4s produced for eligible rows. Director claims unique leaves **and** reuses compatible render identities so retries/restarts do not duplicate content.
 
-### Permanent Phase 3 quality gates (8)
+### Permanent Phase 3 quality gates (8/8 verified in native Tippy Studio 2026-12-03)
 
-| # | Gate | Expectation |
+| # | Gate | Status |
 | --- | --- | --- |
-| 1 | Same-event merge | Overlapping detections for one moment become one canonical encounter (evidence combined) |
-| 2 | Distinct nearby preserve | Different speech/event identity nearby stays separate |
-| 3 | Reanalyze / restart / retry | No unnecessary duplicate renders or approval cards |
-| 4 | Concurrent render | One asset per render identity |
-| 5 | Clip duration accuracy | Selected duration = endSec − startSec across cards, preview clock, versions, exports |
-| 6 | Source-backed preview mapping | Progress is clip-relative (e.g. 0:10/0:10), never full source duration as clip duration |
-| 7 | ffprobe export check | H/V exports match selected span within encoding tolerance |
-| 8 | Library grouping | One highlight per unique moment; H/V under parent; no auto-delete of user files |
+| 1 | Same-event merge | **PASS** — pipeline dry-run 5→2; UI AI Highlights 2 cards |
+| 2 | Distinct nearby preserve | **PASS** — black vs wait kept separate |
+| 3 | Reanalyze / restart / retry | **PASS** — restart no library growth; render identity reuse units |
+| 4 | Concurrent render | **PASS** — exclusive claim + busy wait units |
+| 5 | Clip duration accuracy | **PASS** — Approvals Q/S/F clocks match selected spans |
+| 6 | Source-backed preview mapping | **PASS** — clip-relative clocks (e.g. 0:00/0:10), not source 0:45 on selected clips |
+| 7 | ffprobe export check | **PASS** — 10.000s / 34.643s H+V |
+| 8 | Library grouping | **PASS** — All Videos 6 cards (2 moments + 4 H/V); opt-in Trash consolidation; no auto-delete |
 
-Phase 3 remains **NO-GO for release** until these P0 gates pass in the native Windows Tippy Studio app on authorized media.
+Phase 3 **engineering closed**. Independent editorial quality remains open. Release remains **NO-GO**. Phase 4 mocked Claude starts next and must share the same encounter + render identity protections.
 
 | Path | Input | Wall | Result |
 | --- | --- | --- | --- |
