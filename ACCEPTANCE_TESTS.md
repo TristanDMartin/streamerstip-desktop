@@ -79,7 +79,22 @@ Studio e2e playable outputs (`E:\Tippy-Test-Media\jobs\phase3-e2e-studio\…\ren
 - `…-local-reaction-1500\…\{horizontal,vertical}.mp4` (~10.00s)
 - `…-local-reaction-6500\…\{horizontal,vertical}.mp4` (~10.00s)
 
-Desktop native acceptance artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\`. Founder P0s (duplicate cards + source-duration preview) fixed and **re-verified 2026-12-03** in Tippy Studio (`TIPPY_DATA_DIR=…\phase3-desktop-gui\appdata`, Vite `:1420`, CDP `:9223`): AI Highlights **2** unique cards; 10s clip clock **0:00/0:10** (source still 45s); seek/version switch pass; restart no library growth. Evidence: `artifacts\p0-native-verify-report.json` + `p0-0*.png`. Driver: `scripts\windows\phase3-p0-native-verify.mjs`. Phase 3 remains open for coordinator close; Phase 4 blocked; Release **NO-GO**.
+Desktop native acceptance artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\`. Phase 3 shared-contract close: desktop `1063fa6`. Phase 4 mocked Claude: desktop `34018e5`, tippy-vod `796f7fc6`. Release **NO-GO**.
+
+## Completion Phase 4 — Claude integration (mocked accepted 2026-12-04)
+
+| Check | Result |
+| --- | --- |
+| Tippy Local / Tippy AI Enhanced controls | **PASS** in Capture VOD panel |
+| Evidence-share consent for AI Enhanced | **PASS** (blocks without consent) |
+| `--claude-mock` sidecar + scanner | **PASS** |
+| Bounded evidence packages | **PASS** (no full-video upload) |
+| Mock Claude merge + dedupe | **PASS** — 5→2 canonical moments; no duplicate blowup |
+| Playback/duration regression | **PASS** — Highlights still 0:10 / 0:35 |
+| Live Anthropic / API keys in desktop | **Blocked / not present** — mock only |
+| Live Claude intelligence quality | **OPEN** — requires separate founder authorization |
+
+Evidence: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\artifacts\phase4-mock-accept.json`.
 
 ## Unit (required for Phase 00/01 slices)
 
