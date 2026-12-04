@@ -227,6 +227,8 @@ test('a checked OBS replay becomes a manifest only after the creator picks a cat
     assert.equal(labeled.manifest.schema, 'tippy.sample-manifest.v1')
     assert.equal(labeled.manifest.authorization.consent, 'creator_authorized_local_replay')
     assert.equal(labeled.manifest.samples[0]?.source, '/videos/replay.mkv')
+    assert.equal(labeled.manifest.samples[0]?.intelligenceRoute, 'fast-path')
+    assert.match(labeled.manifest.samples[0]?.routeReason || '', /Live\/OBS|lightweight/i)
   }
   const tooLong = planReplayManifest({ grant, editGrants: [editGrant], category: 'loud_reaction', durationSec: 121 })
   const rightsOnly = planReplayManifest({ grant, category: 'loud_reaction', durationSec: 30 })

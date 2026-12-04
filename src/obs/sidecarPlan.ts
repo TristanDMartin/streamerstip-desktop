@@ -201,6 +201,30 @@ export function planEdit(input: {
   }
 }
 
+/** Mirrors tippy-media SampleManifestEntry route fields on the shared tippy.sample-manifest.v1 contract. */
+export type ReplayIntelligenceRoute =
+  | 'fast-path'
+  | 'local-deep'
+  | 'claude-assisted'
+  | 'request-context'
+  | 'creator-review'
+  | 'reuse-cache'
+  | 'reuse-render'
+  | 'local-fallback'
+
+export interface ReplayManifestSample {
+  id: string
+  source: string
+  startSec: 0
+  endSec: number
+  durationSec: number
+  detectionReason: string
+  classification: BenchmarkCategory[]
+  audioTracks: []
+  intelligenceRoute?: ReplayIntelligenceRoute
+  routeReason?: string
+}
+
 export interface ReplayManifest {
   schema: typeof SAMPLE_MANIFEST_SCHEMA
   footage: 'real'
@@ -209,19 +233,7 @@ export interface ReplayManifest {
     consent: 'creator_authorized_local_replay'
     savedAt: string
   }
-  samples: Array<{
-    id: string
-    source: string
-    startSec: 0
-    endSec: number
-    durationSec: number
-    detectionReason: string
-    /** Phase 5: live/OBS captures enter the Fast Path route. */
-    intelligenceRoute?: 'fast-path'
-    routeReason?: string
-    classification: BenchmarkCategory[]
-    audioTracks: []
-  }>
+  samples: ReplayManifestSample[]
 }
 
 export function planReplayManifest(input: {
