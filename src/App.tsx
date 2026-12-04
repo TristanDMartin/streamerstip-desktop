@@ -47,8 +47,10 @@ import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { HomeView } from "./views/HomeView";
 import { ApprovalsView } from "./views/ApprovalsView";
 import { LibraryView } from "./views/LibraryView";
+import { PlannerView } from "./views/PlannerView";
 import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
+import { interpretAskTippyCommand, messageForAskTippyCommand } from "./lib/askTippyCommands";
 
 type Route =
   | { name: "home" }
@@ -57,6 +59,7 @@ type Route =
   | { name: "capture" }
   | { name: "highlights" }
   | { name: "review" }
+  | { name: "planner" }
   | { name: "library"; filter: LibraryFilter }
   | { name: "placeholder"; id: PlaceholderDestinationId };
 
@@ -369,6 +372,7 @@ export function App() {
                 (route.name === "projects" || route.name === "project")) ||
               (item.id === "capture" && route.name === "capture") ||
               (target.kind === "review" && route.name === "review") ||
+              (target.kind === "planner" && route.name === "planner") ||
               (target.kind === "highlights" && route.name === "highlights") ||
               (target.kind === "library" &&
                 route.name === "library" &&
@@ -405,6 +409,7 @@ export function App() {
                     setRoute({ name: "capture" });
                   }
                   if (target.kind === "review") setRoute({ name: "review" });
+                  if (target.kind === "planner") setRoute({ name: "planner" });
                   if (target.kind === "highlights") {
                     setRoute({ name: "highlights" });
                   }
@@ -434,6 +439,12 @@ export function App() {
               onCreate={handleCreate}
               onOpen={(id) => void handleOpen(id)}
               onAskTippy={async (text) => {
+                const command = interpretAskTippyCommand(text);
+                const guided = messageForAskTippyCommand(command);
+                if (command.kind === "prepare_planner") setRoute({ name: "planner" });
+                if (command.kind === "find_highlights") setRoute({ name: "highlights" });
+                if (command.kind === "improve_clip") setRoute({ name: "review" });
+                if (guided && command.kind !== "unknown") return guided;
                 const reply = await submitTippy(text, project?.projectId);
                 if (reply.hits[0]) {
                   requestSeek(reply.hits[0].startMs);
@@ -449,6 +460,7 @@ export function App() {
               }}
             />
           ) : null}
+          {route.name === "planner" ? <PlannerView /> : null}
           {route.name === "capture" ? (
             <CaptureView
               deviceId={meta?.account.ownerId ?? "this-pc"}

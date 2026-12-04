@@ -4,6 +4,7 @@ export type NavRouteTarget =
   | { kind: "capture" }
   | { kind: "highlights" }
   | { kind: "review" }
+  | { kind: "planner" }
   | { kind: "library"; filter: LibraryNavFilter }
   | { kind: "placeholder"; id: PlaceholderDestinationId };
 
@@ -19,7 +20,6 @@ export type LibraryNavFilter =
 
 export type PlaceholderDestinationId =
   | "review"
-  | "planner"
   | "analytics"
   | "brand"
   | "video-editor"
@@ -53,7 +53,7 @@ export const FOUNDER_NAV: readonly FounderNavItem[] = [
   { id: "processing-jobs", label: "Processing Jobs", testId: "processing-jobs", target: { kind: "placeholder", id: "processing-jobs" } },
   { id: "recordings", label: "Recordings", testId: "recordings", target: { kind: "library", filter: "recordings" } },
   { id: "review", label: "Review", testId: "review", target: { kind: "review" } },
-  { id: "planner", label: "Planner", testId: "planner", target: { kind: "placeholder", id: "planner" } },
+  { id: "planner", label: "Planner", testId: "planner", target: { kind: "planner" } },
   { id: "analytics", label: "Analytics", testId: "analytics", target: { kind: "placeholder", id: "analytics" } },
   { id: "brand", label: "Brand Kit", testId: "brand", target: { kind: "placeholder", id: "brand" } },
 ] as const;

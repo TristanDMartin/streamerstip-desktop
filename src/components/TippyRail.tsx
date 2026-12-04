@@ -3,11 +3,11 @@ import { useState, type RefObject } from "react";
 export const TIPPY_NOT_CONNECTED = "Tippy is not connected yet.";
 
 const SUGGESTIONS = [
-  "Where did I talk about GTA VI?",
-  "Find my best clips",
+  "Find my best highlights",
+  "Improve this clip",
+  "Adjust webcam framing",
+  "Prepare planner drafts",
   "Create 4 Shorts",
-  "Remove dead space",
-  "Build a YouTube edit",
 ];
 
 interface TippyActivity {

@@ -21,6 +21,10 @@ describe("founder nav map", () => {
     expect(founderNavById("ai-highlights")?.target).toEqual({ kind: "highlights" });
   });
 
+  it("opens Planner as a connected destination", () => {
+    expect(founderNavById("planner")?.target).toEqual({ kind: "planner" });
+  });
+
   it("lists every founder row once", () => {
     const ids = FOUNDER_NAV.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);

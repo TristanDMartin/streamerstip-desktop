@@ -3,10 +3,6 @@ const COPY: Record<string, { title: string; lede: string }> = {
     title: "Review",
     lede: "Review drafts and Tippy suggestions will settle here. Nothing to check yet.",
   },
-  planner: {
-    title: "Planner",
-    lede: "Content planning stays calm and empty until the next phase lands.",
-  },
   analytics: {
     title: "Analytics",
     lede: "Performance insights will appear here without crowding the creative loop.",
