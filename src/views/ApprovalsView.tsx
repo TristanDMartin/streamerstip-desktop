@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from "react";
 import { decideHighlight, listLibrary } from "../api";
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
-import { uniqueHighlightItems } from "../lib/highlightDedupe";
+import { formatClipDurationLabel, resolveClipPlayback } from "../lib/clipPlayback";
+import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
 import type { LibraryCatalog, LibraryItem } from "../types";
 
 type Decision = "approved" | "rejected";
@@ -27,7 +28,7 @@ export function ApprovalsView({ onOpenHighlight }: {
     return () => { active = false; };
   }, []);
 
-  const items = uniqueHighlightItems((catalog?.items ?? []).filter(item =>
+  const items = applyCanonicalMediaContract((catalog?.items ?? []).filter(item =>
     item.encounter && !item.trashedAt && !item.missing &&
     (queue === "pending"
       ? !item.encounterDecision && item.encounter.outcome !== "false-positive"
@@ -99,7 +100,11 @@ function ApprovalCard({ item, busy, onDecision, onEdit }: {
   const versions = encounter.editorial?.versions ?? [];
   const [selection, setSelection] = useState(saved?.version ?? versions.find(version => version.id === "social")?.id ?? "");
   const version = versions.find(candidate => candidate.id === selection);
-  const range = saved?.bounds ?? version ?? item.encounterBounds ?? encounter;
+  const playback = resolveClipPlayback(item, {
+    versionId: saved ? saved.version : selection || null,
+    useApprovedRange: Boolean(saved),
+  });
+  const range = playback.range;
   const versionId = saved ? saved.version : version?.id ?? null;
   const pointer = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const decide = (decision: Decision) => { if (!busy && !saved) onDecision(decision, versionId); };
@@ -112,7 +117,7 @@ function ApprovalCard({ item, busy, onDecision, onEdit }: {
         className="library-preview"
         sourcePath={item.sourcePath}
         src={source}
-        range={{ startSec: range.startSec, endSec: range.endSec }}
+        range={range}
         poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
         muted={false}
         aria-label="Proposed clip"
@@ -124,7 +129,7 @@ function ApprovalCard({ item, busy, onDecision, onEdit }: {
           {versions.map(entry => <option key={entry.id} value={entry.id}>{entry.label} ({(entry.endSec - entry.startSec).toFixed(1)}s)</option>)}
         </select></label>}
         {saved && <span>{version?.label ?? "Saved range"}</span>}
-        <span data-testid="approval-clip-duration">{(range.endSec - range.startSec).toFixed(1)} seconds</span>
+        <span data-testid="approval-clip-duration">{formatClipDurationLabel(playback.durationSec)}</span>
       </div>
       <h4>Why Tippy selected this</h4>
       <p>{encounter.reason}</p>

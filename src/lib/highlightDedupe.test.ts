@@ -56,6 +56,7 @@ describe("highlightDedupe", () => {
     const items = [
       encounter({ id: "encounter:wide", title: "Wait, what just happened?", startSec: 2.3, endSec: 37 }),
       encounter({ id: "encounter:tight", title: "Wait, what just happened?", startSec: 6.5, endSec: 16.5 }),
+      encounter({ id: "encounter:whole", title: "Why is it black though?", startSec: 0, endSec: 45 }),
       {
         ...encounter({ id: "export:h", title: "horizontal.mp4", startSec: 2.3, endSec: 37 }),
         id: "export:h",
@@ -72,6 +73,7 @@ describe("highlightDedupe", () => {
       } as LibraryItem,
     ];
     const view = uniqueLibraryMediaItems(items);
+    expect(view.some((item) => item.id === "encounter:whole")).toBe(false);
     expect(view.filter((item) => item.encounter)).toHaveLength(1);
     expect(view.some((item) => item.id === "export:h")).toBe(true);
     expect(view.some((item) => item.id === "export:dup")).toBe(false);

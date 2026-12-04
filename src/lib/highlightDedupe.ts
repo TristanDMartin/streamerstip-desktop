@@ -105,19 +105,39 @@ function encounterKey(id: string | null | undefined): string {
   return id.startsWith("encounter:") ? id : `encounter:${id}`;
 }
 
+function isWholeSourceReview(item: LibraryItem, sourceSpanSec: number): boolean {
+  const encounter = item.encounter;
+  if (!encounter || sourceSpanSec <= 0) return false;
+  const span = encounter.endSec - encounter.startSec;
+  return encounter.startSec <= 0.05 && span / sourceSpanSec >= 0.92;
+}
+
 /**
- * Media library view model: one encounter card per unique moment, plus exports that
- * belong to those canonical moments. Duplicate detections stay on disk until the
- * creator runs safe consolidation (trash duplicates) or deletes them intentionally.
+ * Canonical media contract for every library surface (AI Highlights, All Videos,
+ * folders, favorites, aspect filters). One encounter per unique moment; exports
+ * only for those canonical parents. Historical duplicates stay on disk until
+ * opt-in consolidation. Trash keeps raw records for restore.
  */
 export function uniqueLibraryMediaItems(items: LibraryItem[]): LibraryItem[] {
   const active = items.filter((item) => !item.trashedAt);
-  const canonical = uniqueHighlightItems(active);
+  const sourceSpanSec = Math.max(
+    0,
+    ...active.map((item) => item.encounter?.endSec ?? 0),
+    ...active.map((item) => (item.durationMs ?? 0) / 1000),
+  );
+  const focused = active.filter((item) => item.encounter && !isWholeSourceReview(item, sourceSpanSec));
+  const pool = focused.length ? focused.concat(active.filter((item) => !item.encounter)) : active;
+  const canonical = uniqueHighlightItems(pool);
   const canonicalKeys = new Set(canonical.map((item) => encounterKey(item.id)));
   const duplicateKeys = new Set(
     reportDuplicateHighlightOrigins(active).flatMap((row) => row.duplicateIds.map(encounterKey)),
   );
-  const media = active.filter((item) => {
+  for (const item of active) {
+    if (item.encounter && isWholeSourceReview(item, sourceSpanSec) && focused.length) {
+      duplicateKeys.add(encounterKey(item.id));
+    }
+  }
+  const media = pool.filter((item) => {
     if (item.encounter) return false;
     if (item.kind !== "export") return true;
     const parent = encounterKey(item.encounterId);
@@ -126,4 +146,9 @@ export function uniqueLibraryMediaItems(items: LibraryItem[]): LibraryItem[] {
     return canonicalKeys.has(parent);
   });
   return [...canonical, ...media];
+}
+
+/** Shared contract entry used by every non-trash library filter. */
+export function applyCanonicalMediaContract(items: LibraryItem[]): LibraryItem[] {
+  return uniqueLibraryMediaItems(items);
 }

@@ -7,6 +7,7 @@ import { matchingCompositionProfile, readCompositionProfiles, saveCompositionPro
 import { useEffect, useRef, useState } from "react";
 
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
+import { formatDuration } from "../lib/format";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 const TRACKS = [
@@ -322,6 +323,11 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
       </div>
       </AdaptivePreview>
       <div className="editor-tools">
+        <span data-testid="editor-clip-duration">
+          {selected
+            ? `${formatDuration(Math.max(0, playhead - (selected.timelineInMs)))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
+            : formatDuration(duration)}
+        </span>
         <button type="button" className="ghost" onClick={togglePlay}>
           Play
         </button>

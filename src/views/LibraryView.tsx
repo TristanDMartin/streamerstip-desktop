@@ -1,8 +1,7 @@
-import { CompatibleVideo } from "../components/CompatibleVideo";
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { resolveClipPlayback } from "../lib/clipPlayback";
 import {
-  uniqueHighlightItems,
-  uniqueLibraryMediaItems,
+  applyCanonicalMediaContract,
   reportDuplicateHighlightOrigins,
 } from "../lib/highlightDedupe";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -138,10 +137,10 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
       return matchesLibraryQuery(item, query) || details.some((value) => value?.toLowerCase().includes(query.trim().toLowerCase()));
     });
     const sorted = sortLibraryItems(matched, sort);
-    if (highlights) return uniqueHighlightItems(sorted);
     // Trash keeps every record so creators can restore consolidated duplicates.
     if (filter === "trash") return sorted;
-    return uniqueLibraryMediaItems(sorted);
+    // One shared media contract for AI Highlights, All Videos, folders, and filters.
+    return applyCanonicalMediaContract(sorted);
   }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
 
   async function consolidateDuplicateHighlights() {
@@ -851,16 +850,18 @@ function LibraryCard({
   };
   const encounter = item.encounter;
   const versions = encounter?.editorial?.versions ?? [];
-  const defaultRange = (useApprovedRange ? item.encounterDecision?.bounds : undefined) ?? item.encounterBounds ?? encounter;
-  const range = versionId === "evidence" ? encounter : versions.find((version) => version.id === versionId) ?? defaultRange;
+  const playback = resolveClipPlayback(item, {
+    versionId: versionId || null,
+    useApprovedRange,
+  });
+  const range = playback.range;
   const [startDraft, setStartDraft] = useState("");
   const [endDraft, setEndDraft] = useState("");
   const [feedback, setFeedback] = useState(item.encounterFeedback ?? "");
   useEffect(() => {
-    if (!range) return;
     setStartDraft(range.startSec.toFixed(2));
     setEndDraft(range.endSec.toFixed(2));
-  }, [range?.startSec, range?.endSec]);
+  }, [range.startSec, range.endSec]);
 
   async function saveBounds(bounds: EncounterBounds | null) {
     await onSaveBounds(bounds);
@@ -894,9 +895,9 @@ function LibraryCard({
         event.dataTransfer.effectAllowed = "move";
       }}
     >
-      {canPreview && range ? (
+      {canPreview ? (
         <ClipRangeVideo
-          key={`${item.sourcePath}:${range.startSec}:${range.endSec}`}
+          key={`${item.sourcePath}:${range.startSec}:${range.endSec}:${playback.isSourceView ? "source" : "clip"}`}
           sourcePath={item.sourcePath}
           deferRepair
           ref={video}
@@ -905,28 +906,10 @@ function LibraryCard({
           src={previewSrc}
           poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
           muted
-          range={{ startSec: range.startSec, endSec: range.endSec }}
+          range={range}
           width={item.width ?? undefined}
           height={item.height ?? undefined}
-          aria-label="Highlight preview"
-        />
-      ) : canPreview ? (
-        <CompatibleVideo
-          key={item.sourcePath}
-          sourcePath={item.sourcePath}
-          deferRepair
-          ref={video}
-          className="library-preview"
-          style={{ aspectRatio }}
-          src={previewSrc}
-          poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
-          controls
-          preload="metadata"
-          muted
-          playsInline
-          width={item.width ?? undefined}
-          height={item.height ?? undefined}
-          onClick={(event) => event.stopPropagation()}
+          aria-label={playback.isSourceView ? "Source recording preview" : "Clip preview"}
         />
       ) : null}
       <div className="library-card-head">
@@ -1056,7 +1039,9 @@ function LibraryCard({
       </p>
       <p className="notice">
         {sizeLabel}
-        {range ? ` · ${formatDuration((range.endSec - range.startSec) * 1000)}` : item.durationMs ? ` · ${formatDuration(item.durationMs)}` : ""}
+        {" · "}
+        <span data-testid="library-clip-duration">{formatDuration(playback.durationSec * 1000)}</span>
+        {playback.isSourceView ? " · source recording" : ""}
         {` · ${formatWhen(item.createdAt)}`}
       </p>
       <div className="library-card-actions">
