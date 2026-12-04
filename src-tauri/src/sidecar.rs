@@ -20,12 +20,17 @@ fn jobs() -> &'static Mutex<HashMap<String, Running>> {
 
 pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     validate(program, args)?;
-    let scanner = if args[2] == "job" {
+    let scanner = if args.get(2).map(String::as_str) == Some("job") {
+        let options = parse_job_options(&args[3..])?;
         Some(crate::scanner_library::ScannerJob {
-            source: args[4].clone().into(), root: args[6].clone().into(),
-            owner: args[8].clone(), audio_track: args[14].parse().map_err(|_| "bad_desktop_job")?,
+            source: options.file.into(),
+            root: options.out.into(),
+            owner: options.owner,
+            audio_track: options.audio_track,
         })
-    } else { None };
+    } else {
+        None
+    };
     let mut child = Command::new(program)
         .args(args)
         .env("HF_HUB_OFFLINE", "1")
@@ -127,17 +132,7 @@ fn validate(program: &str, args: &[String]) -> Result<(), String> {
         return Err("bad_command".to_string());
     }
     if command == "job" {
-        let options = &args[3..];
-        if options.len() != 12 ||
-            options[0] != "--file" || options[2] != "--out" || options[4] != "--owner" ||
-            options[6] != "--desktop-local" || options[7] != "true" ||
-            options[8] != "--consent" || options[9] != "creator_authorized_local_file" ||
-            options[10] != "--audio-track" || options[11].parse::<u32>().is_err() ||
-            options[5].trim().is_empty() ||
-            !std::path::Path::new(&options[1]).is_absolute() || !std::path::Path::new(&options[3]).is_absolute()
-        {
-            return Err("bad_desktop_job".to_string());
-        }
+        parse_job_options(&args[3..])?;
     }
     for arg in args {
         let lower = arg.to_ascii_lowercase();
@@ -169,9 +164,81 @@ fn is_scanner_cli(path: &str) -> bool {
     absolute && path.replace('\\', "/").ends_with("services/tippy-vod-scanner/src/cli.ts")
 }
 
+struct JobOptions {
+    file: String,
+    out: String,
+    owner: String,
+    audio_track: u32,
+}
+
+fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
+    let mut file = None;
+    let mut out = None;
+    let mut owner = None;
+    let mut desktop_local = false;
+    let mut consent = None;
+    let mut audio_track = None;
+    let mut lightweight = false;
+    let mut content_profile = None;
+    let mut index = 0;
+    while index < options.len() {
+        let key = options[index].as_str();
+        let value = options.get(index + 1).ok_or_else(|| "bad_desktop_job".to_string())?;
+        match key {
+            "--file" => file = Some(value.clone()),
+            "--out" => out = Some(value.clone()),
+            "--owner" => owner = Some(value.clone()),
+            "--desktop-local" => {
+                if value != "true" {
+                    return Err("bad_desktop_job".to_string());
+                }
+                desktop_local = true;
+            }
+            "--consent" => consent = Some(value.clone()),
+            "--audio-track" => {
+                audio_track = Some(value.parse::<u32>().map_err(|_| "bad_desktop_job".to_string())?);
+            }
+            "--lightweight" => {
+                if value != "true" {
+                    return Err("bad_desktop_job".to_string());
+                }
+                lightweight = true;
+            }
+            "--content-profile" => {
+                let profile = value.trim();
+                if profile.is_empty() || profile.chars().any(|ch| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
+                    return Err("bad_desktop_job".to_string());
+                }
+                content_profile = Some(profile.to_string());
+            }
+            _ => return Err("bad_desktop_job".to_string()),
+        }
+        index += 2;
+    }
+    let file = file.ok_or_else(|| "bad_desktop_job".to_string())?;
+    let out = out.ok_or_else(|| "bad_desktop_job".to_string())?;
+    let owner = owner.ok_or_else(|| "bad_desktop_job".to_string())?;
+    let audio_track = audio_track.ok_or_else(|| "bad_desktop_job".to_string())?;
+    if !desktop_local
+        || consent.as_deref() != Some("creator_authorized_local_file")
+        || owner.trim().is_empty()
+        || !std::path::Path::new(&file).is_absolute()
+        || !std::path::Path::new(&out).is_absolute()
+        || (lightweight && content_profile.is_some())
+    {
+        return Err("bad_desktop_job".to_string());
+    }
+    Ok(JobOptions {
+        file,
+        out,
+        owner,
+        audio_track,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate;
+    use super::{parse_job_options, validate};
 
     #[test]
     fn refuses_a_shell_a_relative_cli_and_a_remote_argument() {
@@ -199,5 +266,32 @@ mod tests {
         assert!(validate("node", &args).is_ok());
         assert!(validate("/usr/local/bin/node", &args).is_ok());
         assert!(validate("C:/Program Files/nodejs/node.exe", &args).is_ok());
+    }
+
+    #[test]
+    fn accepts_desktop_job_with_content_profile() {
+        let args = vec![
+            "--experimental-strip-types".into(),
+            "E:/tippy-vod-codex-integration/services/tippy-vod-scanner/src/cli.ts".into(),
+            "job".into(),
+            "--file".into(),
+            "E:/media/clip.mp4".into(),
+            "--out".into(),
+            "E:/jobs/out".into(),
+            "--owner".into(),
+            "owner_1".into(),
+            "--desktop-local".into(),
+            "true".into(),
+            "--consent".into(),
+            "creator_authorized_local_file".into(),
+            "--audio-track".into(),
+            "0".into(),
+            "--content-profile".into(),
+            "reaction".into(),
+        ];
+        assert!(validate("node", &args).is_ok());
+        let parsed = parse_job_options(&args[3..]).unwrap();
+        assert_eq!(parsed.audio_track, 0);
+        assert_eq!(parsed.owner, "owner_1");
     }
 }

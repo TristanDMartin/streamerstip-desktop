@@ -64,9 +64,15 @@ Studio e2e playable outputs (`E:\Tippy-Test-Media\jobs\phase3-e2e-studio\…\ren
 - `…-local-reaction-1500\r-mx8e37sx-0101c6\{horizontal,vertical}.mp4` (10.00s)
 - `…-local-reaction-6500\r-mx8e3dec-6906bf\{horizontal,vertical}.mp4` (10.00s)
 
-Desktop: `scanner_library` load+link test pass; `library` ingest→reopen persistence test pass (encounters + linked Director exports survive restart); sidecar_wait auto-ingests completed jobs into AI Highlights. Interactive WebView click-through of these jobs was not finished in-session → **GUI session acceptance partial**.
+Desktop native acceptance (Tippy Studio, 2026-12-03 America/New_York) on authorized `smp-loud_reaction-1800-1800s.mp4` / profile `reaction`:
+- Rebuilt + launched Tippy Studio; Capture → authorize → Process (no CLI/manual timestamps/output folders).
+- Wall **187.1s**; Whisper **38** words; nominateWindowsUsed **1**; **3 recommended** + 2 needs-review populated AI Highlights.
+- Titles/timestamps/reasons visible; highlight preview playback (1920×1080 readyState=4); All Videos shows **3 horizontal + 3 vertical** Director exports with captions (e.g. “though?”); vertical export playback 1080×1920.
+- Approvals: approved a clip (“Approved and saved to your library.”); after Tippy restart, **5** encounters, **6** exports, **1** approved persisted.
+- Sidecar fix: `job --content-profile` accepted (was `bad_desktop_job`).
+Artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\artifacts\`.
 
-Speech-only **recommended** on a real joke/story recording: not demonstrated (no suitable authorized joke fixture on disk); unit path passes. Fresh highlight quality on unauthorized long streams: unverified / blocked separately. Phase 1 still OBS-blocked. Release NO-GO. Do not start Phase 4 until founder clears Phase 3.
+Speech-only **recommended** on a real joke/story recording: not demonstrated (no suitable authorized joke fixture). Fresh long-form editorial quality: unverified / blocked separately. Phase 1 still OBS-blocked. Release NO-GO.
 
 ## Unit (required for Phase 00/01 slices)
 

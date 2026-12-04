@@ -46,7 +46,7 @@ Bases confirmed on this workstation: desktop `codex/phase08-product-integration`
 | 1 | Lightweight live clipping | `blocked` (OBS WebSocket disabled / not running on this PC) | 10 | Software path implemented locally; playable real-OBS acceptance pending |
 | 2 | Lightweight recording analysis | `accepted` (2026-12-03 measured nomination) | 08 nomination | tippy-vod `nominate` / live `--lightweight`; see ACCEPTANCE_TESTS |
 | 3 | Advanced local intelligence | `engineering_accepted` (2026-12-03); GUI playback session partial | 08 residual + 09 | Director mp4s + library rows; see ACCEPTANCE_TESTS / phase3 report |
-| 4 | Claude integration | `not_started` | 11 AI gateway | Auth/entitlements; mocked first; live API gated |
+| 4 | Claude integration | `in_progress` | 11 AI gateway | Auth/entitlements; mocked first; live API gated |
 | 5 | Unified intelligence routing | `not_started` | 08 routing | Phases 2–4 pieces; offline fallback without Claude |
 | 6 | Intelligent Director | `in_progress` (shared Director wired; auto-framing open) | 06 + 06A | Highlight contract + tippy-vod Director |
 | 7 | Creator experience | `in_progress` (local Approvals/AI Highlights exist) | 07 + library + 11 seam | Phases 2/3/6 outputs in catalog |
