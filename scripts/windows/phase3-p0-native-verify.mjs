@@ -1,7 +1,12 @@
 import { chromium } from 'playwright-core'
 import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { spawn, execSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import { spawn } from 'node:child_process'
+
+const { stopDevTippy } = await import(pathToFileURL(
+  'E:\\streamerstip-desktop-codex\\scripts\\windows\\safe-stop-dev.mjs',
+).href)
 
 const ARTIFACTS = 'E:\\Tippy-Test-Media\\jobs\\phase3-desktop-gui\\artifacts'
 const APPDATA = 'E:\\Tippy-Test-Media\\jobs\\phase3-desktop-gui\\appdata'
@@ -37,6 +42,8 @@ function envForLaunch() {
   return {
     ...process.env,
     TIPPY_DATA_DIR: APPDATA,
+    TIPPY_ALLOW_AUTOMATION_RESTART: '1',
+    TIPPY_PROFILE: 'development',
     TIPPY_STREAMERSTIP_REACT_ROOT: 'E:\\tippy-vod-codex-integration',
     TIPPY_FASTER_WHISPER_PYTHON: 'E:\\tippy-vod-tools\\.venv\\Scripts\\python.exe',
     TIPPY_OCR_PYTHON: 'E:\\tippy-vod-tools\\ocr-cpu\\Scripts\\python.exe',
@@ -59,7 +66,7 @@ async function waitForCdp(timeoutSec = 45) {
 }
 
 async function launchTippy() {
-  try { execSync('taskkill /IM tippy-desktop.exe /F', { stdio: 'ignore' }) } catch {}
+  stopDevTippy(envForLaunch())
   await new Promise((r) => setTimeout(r, 1500))
   const child = spawn(EXE, [], {
     cwd: 'E:\\streamerstip-desktop-codex',
@@ -68,7 +75,7 @@ async function launchTippy() {
     env: envForLaunch(),
   })
   child.unref()
-  note('launched', { pid: child.pid, exe: EXE, dataDir: APPDATA })
+  note('launched', { pid: child.pid, exe: EXE, dataDir: APPDATA, profile: 'development' })
   if (!(await waitForCdp())) throw new Error('Tippy Studio CDP did not become ready')
 }
 

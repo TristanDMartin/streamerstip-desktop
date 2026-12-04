@@ -190,7 +190,7 @@ Record the authorized source identity and duration, application commit, scanner 
 
 Leave untested or unavailable results empty. Use comparable source footage and settings, record measured evidence separately from scores, and keep intake and processing local until external authorization exists.
 
-To launch the local Windows founder build, run scripts/windows/launch-founder.ps1 from PowerShell. It uses a dedicated persistent profile under LocalAppData/Tippy Studio Founder. Open a project or choose a recording in Capture, confirm local analysis, and start the scanner. Select an independently authorized fresh recording for the scored run.
+To launch the local Windows founder build, run `scripts/windows/build-founder.ps1` once, then `scripts/windows/launch-founder.ps1`. It uses a dedicated executable (`tippy-studio-founder.exe`) and persistent profile under `LocalAppData/Tippy Studio Founder`, with bundled frontend assets (no Vite) and without CDP automation ports. Automation must launch the separate development executable via `scripts/windows/launch-dev.ps1` against an isolated `TIPPY_DATA_DIR` under `Tippy-Test-Media`, and may only restart when `TIPPY_ALLOW_AUTOMATION_RESTART=1` (see `scripts/windows/safe-stop-dev.mjs`). Open a project or choose a recording in Capture, confirm local analysis, and start the scanner. Select an independently authorized fresh recording for the scored run.
 
 ### Local scored intake
 
