@@ -1,4 +1,6 @@
 import { CompatibleVideo } from "../components/CompatibleVideo";
+import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { uniqueHighlightItems, reportDuplicateHighlightOrigins } from "../lib/highlightDedupe";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { DragEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -117,6 +119,10 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
 
   const folders = catalog.folders;
   const selectedFolder = folders.find((folder) => folder.id === filter) ?? null;
+  const duplicateOrigins = useMemo(
+    () => (highlights ? reportDuplicateHighlightOrigins(catalog.items) : []),
+    [catalog.items, highlights],
+  );
   const items = useMemo(() => {
     const visible = visibleLibraryItems(catalog.items, catalog.memberships, filter);
     const matched = visible.filter((item) => {
@@ -127,7 +133,8 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
       const details = [classification, item.encounter.reason, item.encounter.editorial?.explanation, item.encounter.editorial?.factual];
       return matchesLibraryQuery(item, query) || details.some((value) => value?.toLowerCase().includes(query.trim().toLowerCase()));
     });
-    return sortLibraryItems(matched, sort);
+    const sorted = sortLibraryItems(matched, sort);
+    return highlights ? uniqueHighlightItems(sorted) : sorted;
   }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
 
   function toggleSelect(
@@ -346,6 +353,12 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
         </p>
       ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
+      {highlights && duplicateOrigins.length > 0 ? (
+        <p className="notice" data-testid="highlight-dedupe-notice">
+          Showing one card per unique moment. {duplicateOrigins.length} overlapping group(s) were consolidated in the list;
+          original files were not deleted. Open All Videos for linked H/V exports under each encounter.
+        </p>
+      ) : null}
       <div className="library-toolbar panel">
         <input
           className="search"
@@ -843,18 +856,28 @@ function LibraryCard({
         event.dataTransfer.effectAllowed = "move";
       }}
     >
-      {canPreview ? (
+      {canPreview && range ? (
+        <ClipRangeVideo
+          key={`${item.sourcePath}:${range.startSec}:${range.endSec}`}
+          sourcePath={item.sourcePath}
+          deferRepair
+          ref={video}
+          className="library-preview"
+          style={{ aspectRatio }}
+          src={previewSrc}
+          poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
+          muted
+          range={{ startSec: range.startSec, endSec: range.endSec }}
+          width={item.width ?? undefined}
+          height={item.height ?? undefined}
+          aria-label="Highlight preview"
+        />
+      ) : canPreview ? (
         <CompatibleVideo
           key={item.sourcePath}
           sourcePath={item.sourcePath}
           deferRepair
           ref={video}
-          onLoadedMetadata={(event) => {
-            if (range) event.currentTarget.currentTime = Math.min(range.startSec, event.currentTarget.duration);
-          }}
-          onTimeUpdate={(event) => {
-            if (range && event.currentTarget.currentTime >= range.endSec) event.currentTarget.pause();
-          }}
           className="library-preview"
           style={{ aspectRatio }}
           src={previewSrc}
@@ -878,7 +901,8 @@ function LibraryCard({
       </div>
       {encounter && (
         <div onClick={(event) => event.stopPropagation()}>
-          <p><strong>{highlightClassification(encounter)}</strong> · {encounter.startSec.toFixed(2)}–{encounter.endSec.toFixed(2)} s</p>
+          <p><strong>{highlightClassification(encounter)}</strong> · {(range ?? encounter).startSec.toFixed(2)}–{(range ?? encounter).endSec.toFixed(2)} s
+            {" "}({formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))})</p>
           <p>{encounter.reason}</p>
           {encounter.editorial?.explanation && encounter.editorial.explanation !== encounter.reason && (
             <p className="notice">{encounter.editorial.explanation}</p>
@@ -994,7 +1018,7 @@ function LibraryCard({
       </p>
       <p className="notice">
         {sizeLabel}
-        {item.durationMs ? ` · ${formatDuration(item.durationMs)}` : ""}
+        {range ? ` · ${formatDuration((range.endSec - range.startSec) * 1000)}` : item.durationMs ? ` · ${formatDuration(item.durationMs)}` : ""}
         {` · ${formatWhen(item.createdAt)}`}
       </p>
       <div className="library-card-actions">

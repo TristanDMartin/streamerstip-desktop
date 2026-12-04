@@ -385,11 +385,33 @@ impl LibraryStore {
         &mut self, source: &str, rows: Vec<crate::scanner_library::ScannerEncounter>,
         assets: Vec<(String, String, crate::media::ProbeInfo)>,
     ) -> DesktopResult<()> {
+        let mut rows = rows;
+        rows.sort_by(|left, right| {
+            outcome_rank(&right.outcome)
+                .cmp(&outcome_rank(&left.outcome))
+                .then(
+                    right.confidence.unwrap_or(0.0)
+                        .partial_cmp(&left.confidence.unwrap_or(0.0))
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+        });
         for row in rows {
             let id = format!("encounter:{}", row.id);
             if let Some(item) = self.catalog.items.iter_mut().find(|item| item.id == id) {
                 item.thumbnail_path = row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned());
+                item.duration_ms = Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64);
                 item.encounter = Some(row);
+                continue;
+            }
+            // Skip ingesting a duplicate same-event card when a stronger overlapping encounter already exists.
+            if self.catalog.items.iter().any(|item| {
+                item.kind == "encounter"
+                    && item.trashed_at.is_none()
+                    && same_path(&item.source_path, source)
+                    && item.encounter.as_ref().is_some_and(|existing| {
+                        overlapping_same_event(existing, &row)
+                    })
+            }) {
                 continue;
             }
             let title = row.title.clone().filter(|value| !value.trim().is_empty())
@@ -732,6 +754,75 @@ fn same_path(left: &str, right: &str) -> bool {
         return left_canon == right_canon;
     }
     Path::new(left) == Path::new(right)
+}
+
+fn normalize_title(title: &str) -> String {
+    title
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() || ch.is_whitespace() { ch.to_ascii_lowercase() } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn title_similarity(left: &str, right: &str) -> f64 {
+    let left_norm = normalize_title(left);
+    let right_norm = normalize_title(right);
+    let left_tokens: Vec<&str> = left_norm.split_whitespace().filter(|token| token.len() > 2).collect();
+    let right_tokens: Vec<&str> = right_norm.split_whitespace().filter(|token| token.len() > 2).collect();
+    if left_tokens.is_empty() || right_tokens.is_empty() {
+        return 0.0;
+    }
+    let mut shared = 0usize;
+    for token in &left_tokens {
+        if right_tokens.iter().any(|other| other == token) {
+            shared += 1;
+        }
+    }
+    let denom = left_tokens.len() + right_tokens.len() - shared;
+    if denom == 0 { 0.0 } else { shared as f64 / denom as f64 }
+}
+
+fn outcome_rank(outcome: &str) -> u8 {
+    match outcome {
+        "recommended" => 3,
+        "needs-review" => 2,
+        "false-positive" => 0,
+        _ => 1,
+    }
+}
+
+fn overlapping_same_event(
+    existing: &crate::scanner_library::ScannerEncounter,
+    incoming: &crate::scanner_library::ScannerEncounter,
+) -> bool {
+    let overlap = (existing.end_sec.min(incoming.end_sec) - existing.start_sec.max(incoming.start_sec)).max(0.0);
+    if overlap <= 0.0 {
+        return false;
+    }
+    let existing_span = (existing.end_sec - existing.start_sec).max(0.001);
+    let incoming_span = (incoming.end_sec - incoming.start_sec).max(0.001);
+    let union = existing_span + incoming_span - overlap;
+    let iou = if union > 0.0 { overlap / union } else { 0.0 };
+    let containment = overlap / existing_span.min(incoming_span);
+    if iou < 0.28 && containment < 0.55 {
+        return false;
+    }
+    if (existing.start_sec - incoming.start_sec).abs() <= 0.35
+        && (existing.end_sec - incoming.end_sec).abs() <= 0.35
+    {
+        return true;
+    }
+    let left_title = existing.title.clone().unwrap_or_default();
+    let right_title = incoming.title.clone().unwrap_or_default();
+    if left_title.trim().is_empty() || right_title.trim().is_empty() {
+        return true;
+    }
+    if normalize_title(&left_title) == normalize_title(&right_title) {
+        return true;
+    }
+    title_similarity(&left_title, &right_title) >= 0.34
 }
 
 #[cfg(test)]
@@ -1129,12 +1220,18 @@ mod tests {
         let first = store.snapshot();
         let encounter_count = first.items.iter().filter(|item| item.kind == "encounter").count();
         let export_count = first.items.iter().filter(|item| item.kind == KIND_EXPORT && item.encounter_id.is_some()).count();
-        assert!(encounter_count >= 3, "expected AI Highlights encounters, found {encounter_count}");
+        // Overlapping same-event rows collapse at ingest; distinct nearby speech moments remain.
+        assert!(encounter_count >= 2, "expected deduped AI Highlights encounters, found {encounter_count}");
         assert!(export_count >= 3, "expected linked Director exports, found {export_count}");
         assert!(first.items.iter().any(|item| {
             item.kind == "encounter"
                 && item.title != format!("Encounter at {:.1}s", item.encounter.as_ref().map(|row| row.start_sec).unwrap_or(0.0))
         }));
+        let titles: Vec<_> = first.items.iter()
+            .filter(|item| item.kind == "encounter")
+            .map(|item| item.title.to_ascii_lowercase())
+            .collect();
+        assert!(titles.iter().any(|title| title.contains("black") || title.contains("wait")));
         drop(store);
         let mut reopened = LibraryStore::open(&dir).expect("reopen library after restart");
         let second = reopened.snapshot();

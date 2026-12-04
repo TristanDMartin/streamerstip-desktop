@@ -1811,6 +1811,22 @@ textarea:focus,
   object-fit: contain;
 }
 
+.clip-range-video {
+  display: grid;
+  gap: 8px;
+}
+
+.clip-range-controls {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.clip-range-controls input[type="range"] {
+  width: 100%;
+}
+
 .library-card.portrait .library-preview {
   max-height: none;
   flex: 1;

@@ -47,32 +47,39 @@ Economical candidate nomination across speech, audio, scene, OCR, visual, and av
 
 Evidence artifacts: `E:\Tippy-Test-Media\jobs\phase2-lightweight\*\lightweight-nominate.json`. Desktop live processing plans `job … --lightweight true` against tippy-vod. work.mp4 was not special-cased.
 
-## Completion Phase 3 — Advanced local intelligence (engineering accepted 2026-12-03)
+## Completion Phase 3 — Advanced local intelligence (P0 reopen 2026-12-03; release still NO-GO)
 
-Whisper CUDA (`small.en`, ctranslate2 cuda_devices=1) + OCR/vision from `E:\tippy-vod-tools`. Lightweight nominate feeds advanced local intelligence. Titles, why-worth-clipping, confidence, Quick/Social/Full versions, evidence, and Intelligent Director H+V mp4s produced for eligible rows. Canonical `allocateDirectorOutputDir` claims unique exclusive render leaves (no creator-managed folders; no overwrite of existing media).
+Whisper CUDA (`small.en`, ctranslate2 cuda_devices=1) + OCR/vision from `E:\tippy-vod-tools`. Lightweight nominate feeds advanced local intelligence. Titles, why-worth-clipping, confidence, Quick/Social/Full versions, evidence, and Intelligent Director H+V mp4s produced for eligible rows. Director claims unique leaves **and** reuses compatible render identities so retries/restarts do not duplicate content.
+
+### Permanent Phase 3 quality gates (8)
+
+| # | Gate | Expectation |
+| --- | --- | --- |
+| 1 | Same-event merge | Overlapping detections for one moment become one canonical encounter (evidence combined) |
+| 2 | Distinct nearby preserve | Different speech/event identity nearby stays separate |
+| 3 | Reanalyze / restart / retry | No unnecessary duplicate renders or approval cards |
+| 4 | Concurrent render | One asset per render identity |
+| 5 | Clip duration accuracy | Selected duration = endSec − startSec across cards, preview clock, versions, exports |
+| 6 | Source-backed preview mapping | Progress is clip-relative (e.g. 0:10/0:10), never full source duration as clip duration |
+| 7 | ffprobe export check | H/V exports match selected span within encoding tolerance |
+| 8 | Library grouping | One highlight per unique moment; H/V under parent; no auto-delete of user files |
+
+Phase 3 remains **NO-GO for release** until these P0 gates pass in the native Windows Tippy Studio app on authorized media.
 
 | Path | Input | Wall | Result |
 | --- | --- | --- | --- |
-| Mixed reaction (studio e2e) | `smp-loud_reaction-1800-1800s.mp4` | **122.9s** | 38 Whisper words; **3 recommended** + 2 needs-review; titles/why/confidence; Quick/Social/Full; **6 playable H+V Director mp4s** with matching `*.trim.json` encounterIds |
+| Mixed reaction (studio e2e) | `smp-loud_reaction-1800-1800s.mp4` | **122.9s** | 38 Whisper words; prior run produced overlapping recommendations (P0.1); H+V Director mp4s with matching `*.trim.json` |
 | Mixed reaction (earlier) | same | 108s | 3 recommended; 3 horizontal Director mp4s |
 | Speech-leaning podcast | `smp-quiet_speech-1742s.mp4` | 56s | 15 words; **0 recommended** (incomplete speech stays needs-review) |
 | Silent gameplay | `silent-development-excerpt.mp4` | 81s | 0 words; **0 recommended**; visual nominations held at needs-review |
-| Unit | speech/visual/edu/gaming/empty + Director output dirs | n/a | localIntelligence 7/7; directorOutput 1/1 |
+| Unit | speech/visual/edu/gaming/empty + Director output dirs + dedupe/identity | n/a | localIntelligence + directorOutput + encounterDedupe |
 
 Studio e2e playable outputs (`E:\Tippy-Test-Media\jobs\phase3-e2e-studio\…\rendered-clips\director\`):
-- `…-local-reaction-2357\r-mx8e2r7v-dfa200\{horizontal,vertical}.mp4` (34.64s)
-- `…-local-reaction-1500\r-mx8e37sx-0101c6\{horizontal,vertical}.mp4` (10.00s)
-- `…-local-reaction-6500\r-mx8e3dec-6906bf\{horizontal,vertical}.mp4` (10.00s)
+- `…-local-reaction-2357\…\{horizontal,vertical}.mp4` (~34.64s)
+- `…-local-reaction-1500\…\{horizontal,vertical}.mp4` (~10.00s)
+- `…-local-reaction-6500\…\{horizontal,vertical}.mp4` (~10.00s)
 
-Desktop native acceptance (Tippy Studio, 2026-12-03 America/New_York) on authorized `smp-loud_reaction-1800-1800s.mp4` / profile `reaction`:
-- Rebuilt + launched Tippy Studio; Capture → authorize → Process (no CLI/manual timestamps/output folders).
-- Wall **187.1s**; Whisper **38** words; nominateWindowsUsed **1**; **3 recommended** + 2 needs-review populated AI Highlights.
-- Titles/timestamps/reasons visible; highlight preview playback (1920×1080 readyState=4); All Videos shows **3 horizontal + 3 vertical** Director exports with captions (e.g. “though?”); vertical export playback 1080×1920.
-- Approvals: approved a clip (“Approved and saved to your library.”); after Tippy restart, **5** encounters, **6** exports, **1** approved persisted.
-- Sidecar fix: `job --content-profile` accepted (was `bad_desktop_job`).
-Artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\artifacts\`.
-
-Approve + reject + restart queues verified (approved + rejected both persist). Resource-monitor recovery copy clarified (`Check system resources`). Six export paths inspected: audio present; horizontal framing OK; vertical still letterboxed (Phase 6). Editorial quality kept open — baseline not post-perfect. Speech-only joke fixture still absent. Phase 1 OBS-blocked. Release NO-GO. Phase 3 engineering closed; Phase 4 mocked Claude started.
+Desktop native acceptance artifacts: `E:\Tippy-Test-Media\jobs\phase3-desktop-gui\`. Founder P0s: duplicate library cards (~11 items for one reaction sequence) and 10s clip preview showing source duration (~0:10/0:45). Fixes land in tippy-vod encounter/render identity + desktop ClipRangeVideo / highlight dedupe. Release NO-GO until Windows app re-acceptance of the 8 gates above.
 
 ## Unit (required for Phase 00/01 slices)
 

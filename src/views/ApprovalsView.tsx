@@ -1,7 +1,8 @@
 ﻿import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { decideHighlight, listLibrary } from "../api";
-import { CompatibleVideo } from "../components/CompatibleVideo";
+import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { uniqueHighlightItems } from "../lib/highlightDedupe";
 import type { LibraryCatalog, LibraryItem } from "../types";
 
 type Decision = "approved" | "rejected";
@@ -26,11 +27,11 @@ export function ApprovalsView({ onOpenHighlight }: {
     return () => { active = false; };
   }, []);
 
-  const items = (catalog?.items ?? []).filter(item =>
+  const items = uniqueHighlightItems((catalog?.items ?? []).filter(item =>
     item.encounter && !item.trashedAt && !item.missing &&
     (queue === "pending"
       ? !item.encounterDecision && item.encounter.outcome !== "false-positive"
-      : item.encounterDecision?.decision === queue));
+      : item.encounterDecision?.decision === queue)));
   const [selectedId, setSelectedId] = useState("");
   const item = items.find(candidate => candidate.id === selectedId) ?? items[0];
 
@@ -106,29 +107,24 @@ function ApprovalCard({ item, busy, onDecision, onEdit }: {
   return (
     <article className="approval-card">
       <h3>{item.title}</h3>
-      <CompatibleVideo key={range.startSec + ":" + range.endSec} className="library-preview" sourcePath={item.sourcePath}
-        src={source} controls playsInline preload="metadata" aria-label="Proposed clip"
+      <ClipRangeVideo
+        key={range.startSec + ":" + range.endSec}
+        className="library-preview"
+        sourcePath={item.sourcePath}
+        src={source}
+        range={{ startSec: range.startSec, endSec: range.endSec }}
         poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
-        onLoadedMetadata={event => { event.currentTarget.currentTime = range.startSec; }}
-        onPlay={event => {
-          const video = event.currentTarget;
-          if (video.currentTime < range.startSec || video.currentTime >= range.endSec) video.currentTime = range.startSec;
-        }}
-        onSeeking={event => {
-          const video = event.currentTarget;
-          if (video.currentTime < range.startSec) video.currentTime = range.startSec;
-          else if (video.currentTime > range.endSec) video.currentTime = range.endSec;
-        }}
-        onTimeUpdate={event => { if (event.currentTarget.currentTime >= range.endSec) event.currentTarget.pause(); }}
+        muted={false}
+        aria-label="Proposed clip"
       />
       <div className="editor-tools">
         {!saved && versions.length > 0 && <label>Clip version <select value={version?.id ?? ""} disabled={busy}
           onChange={event => setSelection(event.target.value)}>
           <option value="">Current range</option>
-          {versions.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+          {versions.map(entry => <option key={entry.id} value={entry.id}>{entry.label} ({(entry.endSec - entry.startSec).toFixed(1)}s)</option>)}
         </select></label>}
         {saved && <span>{version?.label ?? "Saved range"}</span>}
-        <span>{(range.endSec - range.startSec).toFixed(1)} seconds</span>
+        <span data-testid="approval-clip-duration">{(range.endSec - range.startSec).toFixed(1)} seconds</span>
       </div>
       <h4>Why Tippy selected this</h4>
       <p>{encounter.reason}</p>
