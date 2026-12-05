@@ -482,7 +482,7 @@ export function CaptureView({
         </ul>
       </section>
       <section className="panel" data-testid="processing-mode">
-        <h2>Settings</h2>
+        <h2>Tippy Guard</h2>
         <label>
           Resource profile
           <select
@@ -500,7 +500,7 @@ export function CaptureView({
         </label>
         <p className="lede">
           Effective now: {RESOURCE_PROFILE_LABELS[effectiveProfile]}
-          {resourceProfile === "automatic" ? " (Automatic)" : ""}. Safety limits stay on for every profile.
+          {resourceProfile === "automatic" ? " (Automatic)" : ""}. Emergency protection stays on; OBS always takes priority. Full Tippy Guard diagnostics live in Settings.
         </p>
         <button
           type="button"

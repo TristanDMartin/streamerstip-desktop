@@ -5,7 +5,7 @@ import { Waveform } from "./Waveform";
 import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import { formatDuration } from "../lib/format";
@@ -492,7 +492,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                             className="editor-video"
                             data-testid="editor-vertical-preview"
                             controls
-                            preload="metadata"
+                            preload="none"
                             src={verticalPreview}
                           />
                         ) : (
@@ -1078,20 +1078,18 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
         )}
       </div>
       {sequence.previewPath && previewOrigin && (
-        <details>
-          <summary>Play last composition preview</summary>
+        <LazyMediaDetails summary="Play last composition preview">
           <AdaptivePreview label="Edited composition preview" mediaKey={sequence.previewPath}>
-            <CompatibleVideo key={sequence.previewPath} sourcePath={sequence.previewPath} controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
+            <CompatibleVideo key={sequence.previewPath} sourcePath={sequence.previewPath} controls preload="none" src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
           </AdaptivePreview>
-        </details>
+        </LazyMediaDetails>
       )}
       {rendered && previewOrigin && (
-        <details>
-          <summary>Play last rendered edit</summary>
+        <LazyMediaDetails summary="Play last rendered edit">
           <AdaptivePreview label="Exported video" mediaKey={rendered.exportId}>
-            <CompatibleVideo key={rendered.path} sourcePath={rendered.path} controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
+            <CompatibleVideo key={rendered.path} sourcePath={rendered.path} controls preload="none" src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
           </AdaptivePreview>
-        </details>
+        </LazyMediaDetails>
       )}
       <div className="editor-tools preview-toolbar">
         <strong>Timeline</strong>
@@ -1245,4 +1243,22 @@ function clipEnd(clip: EditorClip): number {
 
 function isAudio(track: string): boolean {
   return track === "a1" || track === "a2";
+}
+
+function LazyMediaDetails({
+  summary,
+  children,
+}: {
+  summary: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>{summary}</summary>
+      {open ? children : null}
+    </details>
+  );
 }

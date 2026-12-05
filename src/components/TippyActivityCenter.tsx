@@ -1,56 +1,84 @@
 import { TippyMascot } from "./TippyMascot";
 import {
+  formatElapsedLabel,
   groupActiveProjects,
   leadActiveJob,
   summarizeProjectJobs,
 } from "../lib/processingStages";
+import type { EmergencyPauseState, TippyGuardSnapshot } from "../lib/tippyGuard";
 import type { JobListItem, ProjectCard } from "../types";
 
 interface TippyActivityCenterProps {
   jobs: JobListItem[];
   projects: ProjectCard[];
   collapsed: boolean;
+  guard?: TippyGuardSnapshot | null;
+  emergency?: EmergencyPauseState | null;
   onViewProgress: (projectId: string) => void;
   onOpenQueue: () => void;
+  onOpenGuard?: () => void;
 }
 
 export function TippyActivityCenter({
   jobs,
   projects,
   collapsed,
+  guard = null,
+  emergency = null,
   onViewProgress,
   onOpenQueue,
+  onOpenGuard,
 }: TippyActivityCenterProps) {
   const activeIds = groupActiveProjects(jobs);
-  if (activeIds.length === 0) {
+  const showEmergency = Boolean(emergency?.visible);
+  if (activeIds.length === 0 && !showEmergency) {
     return null;
   }
   const lead = leadActiveJob(jobs.filter((job) => activeIds.includes(job.projectId)));
-  if (!lead) {
-    return null;
-  }
-  const project = projects.find((item) => item.projectId === lead.projectId);
-  const summary = summarizeProjectJobs(
-    lead.projectId,
-    project?.name ?? lead.projectName,
-    lead.projectName,
-    jobs,
-  );
+  const project = lead ? projects.find((item) => item.projectId === lead.projectId) : null;
+  const summary = lead
+    ? summarizeProjectJobs(
+        lead.projectId,
+        project?.name ?? lead.projectName,
+        lead.projectName,
+        jobs,
+      )
+    : null;
   const extra = Math.max(0, activeIds.length - 1);
   const mood =
-    summary.tone === "failed" ? "error" : summary.tone === "complete" ? "done" : "thinking";
+    showEmergency || summary?.tone === "failed"
+      ? "error"
+      : summary?.tone === "complete"
+        ? "done"
+        : "thinking";
+  const elapsed = formatElapsedLabel(summary?.elapsedMs ?? null);
+  const statusLine = showEmergency
+    ? emergency?.issue ?? "Tippy Guard paused processing"
+    : summary
+      ? `${summary.statusLabel}${summary.percent != null ? ` · ${summary.percent}%` : ""}${elapsed ? ` · ${elapsed}` : ""}`
+      : "Tippy Guard";
 
   if (collapsed) {
     return (
       <button
         type="button"
         className="tippy-activity tippy-activity-compact"
-        title={`${summary.fileName} · ${summary.statusLabel}${summary.percent != null ? ` · ${summary.percent}%` : ""}`}
+        title={statusLine}
         data-testid="tippy-activity-compact"
-        onClick={() => onViewProgress(summary.projectId)}
+        onClick={() => {
+          if (showEmergency && onOpenGuard) onOpenGuard();
+          else if (summary) onViewProgress(summary.projectId);
+          else onOpenGuard?.();
+        }}
       >
         <TippyMascot mood={mood} size="sm" />
-        {summary.percent != null ? <span className="tippy-activity-dot">{summary.percent}</span> : <span className="tippy-activity-pulse" />}
+        {showEmergency ? (
+          <span className="tippy-activity-dot tippy-activity-alert">!</span>
+        ) : summary?.percent != null ? (
+          <span className="tippy-activity-dot">{summary.percent}</span>
+        ) : (
+          <span className="tippy-activity-pulse" />
+        )}
       </button>
     );
   }
@@ -62,34 +90,77 @@ export function TippyActivityCenter({
         <div>
           <p className="section-label">Tippy Activity</p>
           <strong>
-            {activeIds.length} project{activeIds.length === 1 ? "" : "s"} processing
+            {showEmergency
+              ? "Protective pause"
+              : `${activeIds.length} project${activeIds.length === 1 ? "" : "s"} processing`}
           </strong>
         </div>
       </div>
-      <button type="button" className="tippy-activity-card" onClick={() => onViewProgress(summary.projectId)}>
-        <span className="tippy-activity-file">{summary.fileName}</span>
-        <span className="tippy-activity-status">
-          {summary.statusLabel}
-          {summary.percent != null ? ` · ${summary.percent}%` : ""}
-        </span>
-        <span className="tippy-activity-track" aria-hidden="true">
-          {summary.percent != null ? (
-            <span style={{ width: `${summary.percent}%` }} />
-          ) : (
-            <span className="indeterminate" />
-          )}
-        </span>
-        <span className="tippy-activity-stage">{summary.stageLabel}</span>
-      </button>
+      {showEmergency ? (
+        <button
+          type="button"
+          className="tippy-activity-card tippy-activity-guard"
+          data-testid="tippy-activity-emergency"
+          onClick={() => onOpenGuard?.()}
+        >
+          <span className="tippy-activity-file">Tippy Guard</span>
+          <span className="tippy-activity-status">{emergency?.issue ?? "Critical pressure"}</span>
+          <span className="tippy-activity-stage">
+            {emergency?.projectName ? `Project · ${emergency.projectName}` : "Project not verified"}
+            {emergency?.stage ? ` · ${emergency.stage}` : ""}
+          </span>
+          <span className="tippy-activity-stage">
+            Processing stopped:{" "}
+            {emergency?.processingStopped == null
+              ? "Not verified"
+              : emergency.processingStopped
+                ? "Yes"
+                : "No"}
+            {" · "}
+            Checkpoint:{" "}
+            {emergency?.checkpointExists == null
+              ? "Not verified"
+              : emergency.checkpointExists
+                ? "Available"
+                : "None verified"}
+          </span>
+        </button>
+      ) : null}
+      {summary ? (
+        <button type="button" className="tippy-activity-card" onClick={() => onViewProgress(summary.projectId)}>
+          <span className="tippy-activity-file">{summary.fileName}</span>
+          <span className="tippy-activity-status">
+            {summary.statusLabel}
+            {summary.percent != null ? ` · ${summary.percent}%` : ""}
+            {elapsed ? ` · ${elapsed}` : ""}
+            {summary.etaMs != null ? ` · ETA ~${formatElapsedLabel(summary.etaMs)}` : ""}
+          </span>
+          <span className="tippy-activity-track" aria-hidden="true">
+            {summary.percent != null ? (
+              <span style={{ width: `${summary.percent}%` }} />
+            ) : (
+              <span className="indeterminate" />
+            )}
+          </span>
+          <span className="tippy-activity-stage">{summary.stageLabel}</span>
+          {guard?.suspendProcessing ? (
+            <span className="tippy-activity-stage">Tippy Guard · processing suspended</span>
+          ) : null}
+        </button>
+      ) : null}
       {extra > 0 ? (
         <button type="button" className="ghost tippy-activity-more" onClick={onOpenQueue}>
           +{extra} more · View queue
         </button>
-      ) : (
+      ) : summary ? (
         <button type="button" className="ghost tippy-activity-more" onClick={() => onViewProgress(summary.projectId)}>
           View Progress
         </button>
-      )}
+      ) : onOpenGuard ? (
+        <button type="button" className="ghost tippy-activity-more" onClick={onOpenGuard}>
+          View System Diagnostics
+        </button>
+      ) : null}
     </section>
   );
 }

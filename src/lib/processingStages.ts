@@ -25,9 +25,11 @@ export interface ProjectProcessingSummary {
   fileName: string;
   active: boolean;
   percent: number | null;
+  elapsedMs: number | null;
+  etaMs: number | null;
   stageLabel: string;
   statusLabel: string;
-  tone: "running" | "queued" | "paused" | "failed" | "cancelled" | "complete" | "live";
+  tone: "running" | "queued" | "paused" | "failed" | "cancelled" | "complete" | "live" | "recovery";
   jobs: JobListItem[];
   stages: ProcessingStage[];
   error: string | null;
@@ -148,6 +150,44 @@ export function aggregateProgress(jobs: Array<Pick<Job, "progress" | "state">>):
   return Math.round(avg * 100);
 }
 
+export function computeElapsedMs(
+  jobs: Array<{ startedAt?: string | null; createdAt?: string | null; state: JobState }>,
+  nowMs = Date.now(),
+): number | null {
+  const watched = jobs.filter(
+    (job) => isJobActive(job.state) || job.state === "paused",
+  );
+  const stamps = watched
+    .map((job) => job.startedAt ?? job.createdAt ?? null)
+    .filter((value): value is string => Boolean(value))
+    .map((value) => Date.parse(value))
+    .filter((value) => Number.isFinite(value));
+  if (stamps.length === 0) return null;
+  return Math.max(0, nowMs - Math.min(...stamps));
+}
+
+/** ETA only when progress and elapsed are both trustworthy. Never invent. */
+export function estimateEtaMs(progressRatio: number | null, elapsedMs: number | null): number | null {
+  if (progressRatio === null || elapsedMs === null) return null;
+  if (progressRatio < 0.08 || elapsedMs < 30_000) return null;
+  if (progressRatio >= 1) return 0;
+  return Math.round((elapsedMs * (1 - progressRatio)) / progressRatio);
+}
+
+export function formatElapsedLabel(elapsedMs: number | null): string | null {
+  if (elapsedMs === null) return null;
+  const totalSec = Math.floor(elapsedMs / 1000);
+  const minutes = Math.floor(totalSec / 60);
+  const seconds = totalSec % 60;
+  if (minutes >= 60) {
+    const hours = Math.floor(minutes / 60);
+    const rem = minutes % 60;
+    return `${hours}h ${rem}m`;
+  }
+  if (minutes > 0) return `${minutes}m ${seconds.toString().padStart(2, "0")}s`;
+  return `${seconds}s`;
+}
+
 export function activityStatusLabel(jobs: JobListItem[]): string {
   if (jobs.some((job) => job.state === "failed")) {
     return "Retry with a clear error message";
@@ -156,7 +196,10 @@ export function activityStatusLabel(jobs: JobListItem[]): string {
     return "Processing stopped";
   }
   if (jobs.some((job) => job.state === "paused")) {
-    return "Resume processing";
+    return "Paused — waiting for you";
+  }
+  if (jobs.some((job) => job.state === "waiting_for_user")) {
+    return "Recovery — waiting for you";
   }
   if (jobs.length > 0 && jobs.every((job) => job.state === "completed")) {
     return "Highlights ready for review";
@@ -197,11 +240,29 @@ export function summarizeProjectJobs(
   const activeJobs = projectJobs.filter((job) => isJobActive(job.state) || job.state === "paused");
   const failed = projectJobs.find((job) => job.state === "failed");
   const percent = aggregateProgress(stageSource);
+  const detailForElapsed =
+    detailJobs?.map((job) => ({
+      startedAt: job.startedAt,
+      createdAt: job.createdAt,
+      state: job.state,
+      progress: job.progress,
+    })) ??
+    projectJobs.map((job) => ({
+      startedAt: null,
+      createdAt: null,
+      state: job.state,
+      progress: job.progress,
+    }));
+  const elapsedMs = computeElapsedMs(detailForElapsed);
+  const progressRatio =
+    percent === null ? null : Math.min(1, Math.max(0, percent / 100));
+  const etaMs = estimateEtaMs(progressRatio, elapsedMs);
   const activeStage = stages.find((stage) => stage.status === "active");
   const complete = projectJobs.length > 0 && projectJobs.every((job) => job.state === "completed");
   let tone: ProjectProcessingSummary["tone"] = "queued";
   if (failed) tone = "failed";
   else if (projectJobs.some((job) => job.state === "cancelled") && activeJobs.length === 0) tone = "cancelled";
+  else if (projectJobs.some((job) => job.state === "waiting_for_user")) tone = "recovery";
   else if (projectJobs.some((job) => job.state === "paused")) tone = "paused";
   else if (complete) tone = "complete";
   else if (projectJobs.some((job) => job.state === "running" || job.state === "retrying")) tone = "running";
@@ -213,6 +274,8 @@ export function summarizeProjectJobs(
     fileName,
     active: activeJobs.length > 0 || Boolean(failed),
     percent,
+    elapsedMs,
+    etaMs,
     stageLabel: activeStage?.label ?? (complete ? "Preparing for approval" : activityStatusLabel(projectJobs)),
     statusLabel: activityStatusLabel(projectJobs),
     tone,

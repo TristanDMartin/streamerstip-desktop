@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { clampPreviewHeight, createResizeLoopGuard } from "../lib/layoutStability";
+import { boundPreviewDimension } from "../lib/mediaLifecycle";
 
 type ViewMode = "fit" | "fill" | "actual";
 
@@ -14,9 +16,18 @@ export function AdaptivePreview({ label, children, mediaKey }: {
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const [fullscreenError, setFullscreenError] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
+  const lastMeta = useRef({ width: 0, height: 0 });
   useEffect(() => { localStorage.setItem(storageKey, String(height)); }, [height, storageKey]);
-  const boundedWidth = Math.min(dimensions.width || 0, 1920);
-  const boundedHeight = Math.min(dimensions.height || 0, 1080);
+  useEffect(() => {
+    const node = viewport.current;
+    if (!node) return;
+    const guard = createResizeLoopGuard({ minDeltaPx: 2, maxEventsPerSecond: 12 });
+    return guard.observe(node, () => {
+      // Observe only to absorb ResizeObserver traffic; preview size is user-driven.
+    });
+  }, []);
+  const boundedWidth = boundPreviewDimension(dimensions.width || 0, 1920);
+  const boundedHeight = boundPreviewDimension(dimensions.height || 0, 1080);
   const style = {
     "--preview-height": height + "px",
     "--preview-ratio": boundedWidth && boundedHeight ? boundedWidth / boundedHeight : 16 / 9,
@@ -47,10 +58,13 @@ export function AdaptivePreview({ label, children, mediaKey }: {
       <div ref={viewport} className={"adaptive-preview-viewport " + mode} style={style}
         onLoadedMetadataCapture={event => {
           if (event.target instanceof HTMLVideoElement) {
-            setDimensions({
-              width: Math.min(event.target.videoWidth || 0, 1920),
-              height: Math.min(event.target.videoHeight || 0, 1080),
-            });
+            const width = boundPreviewDimension(event.target.videoWidth || 0, 1920);
+            const heightBound = boundPreviewDimension(event.target.videoHeight || 0, 1080);
+            if (width === lastMeta.current.width && heightBound === lastMeta.current.height) {
+              return;
+            }
+            lastMeta.current = { width, height: heightBound };
+            setDimensions({ width, height: heightBound });
           }
         }}>
         <div className="adaptive-preview-frame" key={mediaKey}>
@@ -60,9 +74,4 @@ export function AdaptivePreview({ label, children, mediaKey }: {
       </div>
     </section>
   );
-}
-
-function clampPreviewHeight(value: number): number {
-  if (!Number.isFinite(value)) return 340;
-  return Math.max(180, Math.min(680, Math.round(value)));
 }

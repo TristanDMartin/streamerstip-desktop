@@ -1,3 +1,5 @@
+import { TippyGuardPanel } from "../components/TippyGuardPanel";
+import type { TippyGuardSnapshot, ResourceProfile } from "../lib/tippyGuard";
 import type { AppMeta } from "../types";
 
 interface SettingsViewProps {
@@ -5,6 +7,10 @@ interface SettingsViewProps {
   theme: "light" | "dark";
   onThemeChange: (theme: "light" | "dark") => void;
   onReplayOnboarding: () => void;
+  guardSnapshot: TippyGuardSnapshot | null;
+  guardProfile: ResourceProfile;
+  onGuardProfileChange: (profile: ResourceProfile) => void;
+  onGuardRefresh: () => void;
 }
 
 export function SettingsView({
@@ -12,6 +18,10 @@ export function SettingsView({
   theme,
   onThemeChange,
   onReplayOnboarding,
+  guardSnapshot,
+  guardProfile,
+  onGuardProfileChange,
+  onGuardRefresh,
 }: SettingsViewProps) {
   return (
     <section className="workspace settings-view" data-testid="settings-view">
@@ -19,11 +29,17 @@ export function SettingsView({
         <p className="eyebrow">Studio</p>
         <h1>Settings</h1>
         <p className="lede">
-          Comfort glass prefs stay local. Intelligence, playback, and media
+          Tippy Guard, appearance, and recovery prefs stay local. Intelligence and media
           contracts are unchanged.
         </p>
       </header>
       <div className="settings-grid">
+        <TippyGuardPanel
+          snapshot={guardSnapshot}
+          profile={guardProfile}
+          onProfileChange={onGuardProfileChange}
+          onRefresh={() => void onGuardRefresh()}
+        />
         <article className="panel home-widget">
           <p className="section-label">Appearance</p>
           <div className="settings-row">
@@ -66,7 +82,7 @@ export function SettingsView({
           <p className="lede">
             After an unexpected stop, Tippy opens in recovery mode and does not
             auto-resume intensive jobs. Resume from the project when Processing
-            can run.
+            can run. Tippy Guard emergency protection does not depend on this screen.
           </p>
         </article>
         {meta?.flags.desktopOperatorMode ? (

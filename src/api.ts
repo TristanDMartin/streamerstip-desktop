@@ -22,6 +22,62 @@ export function listWorkspace(): Promise<Workspace> {
   return invoke<Workspace>("list_workspace");
 }
 
+export interface HostResourcesReading {
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+  gpuUtilPercent: number | null;
+  vramTotalMb: number | null;
+  vramUsedMb: number | null;
+  encoderUtilPercent: number | null;
+}
+
+export function hostResources(): Promise<HostResourcesReading> {
+  return invoke<HostResourcesReading>("host_resources");
+}
+
+export function logResourceDecision(line: string): Promise<void> {
+  return invoke<void>("log_resource_decision", { line });
+}
+
+/** Contract command — falls back when backend has not published the handler yet. */
+export async function guardGetSnapshot(): Promise<unknown | null> {
+  try {
+    return await invoke("guard_get_snapshot");
+  } catch {
+    return null;
+  }
+}
+
+export async function guardSetProfile(profile: string): Promise<boolean> {
+  try {
+    await invoke("guard_set_profile", { profile });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function guardAcknowledgeEmergency(): Promise<boolean> {
+  try {
+    await invoke("guard_acknowledge_emergency");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function onGuardEmergency(
+  handler: (payload: unknown) => void,
+): Promise<UnlistenFn> {
+  return listen("tippy://guard/emergency", (event) => handler(event.payload));
+}
+
+export function onGuardSnapshot(
+  handler: (payload: unknown) => void,
+): Promise<UnlistenFn> {
+  return listen("tippy://guard/snapshot", (event) => handler(event.payload));
+}
+
 export function createProject(name: string): Promise<Project> {
   return invoke<Project>("create_project", { name });
 }

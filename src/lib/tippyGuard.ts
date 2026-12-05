@@ -1,0 +1,356 @@
+import {
+  CRITICAL_PRESSURE,
+  detectCriticalPressure,
+  isResourceProfile,
+  limitsForProfile,
+  preferredStartupProfile,
+  resolveEffectiveProfile,
+  RESOURCE_PROFILE_LABELS,
+  RESOURCE_PROFILES,
+  type ResourceProfile,
+} from "../obs/resourceProfile";
+import {
+  initialResourceState,
+  resourceSampleFrom,
+  stepResourceMonitor,
+  type HostReading,
+  type ObsReading,
+  type ResourceDecision,
+  type ResourceSample,
+  type ResourceState,
+} from "../obs/resourceMonitor";
+
+/** Creator-facing Tippy Guard UI contract (frontend). Aligns with backend when published. */
+export const TIPPY_GUARD_POLICY = "tippy.guard.ui.v1" as const;
+export const TIPPY_GUARD_PROFILE_KEY = "tippy.resourceProfile";
+export const TIPPY_GUARD_EMERGENCY_TITLE =
+  "Tippy paused processing to protect your PC";
+
+export type GuardPressureLevel =
+  | "normal"
+  | "elevated"
+  | "high"
+  | "critical"
+  | "crash_recovery";
+
+export interface GuardReading {
+  label: string;
+  value: string | null;
+  measured: boolean;
+}
+
+export interface TippyGuardSnapshot {
+  policy: typeof TIPPY_GUARD_POLICY;
+  requestedProfile: ResourceProfile;
+  effectiveProfile: ResourceProfile;
+  emergencyProtectionEnabled: true;
+  obsPriority: boolean;
+  pressureLevel: GuardPressureLevel;
+  suspendProcessing: boolean;
+  criticalPressure: boolean;
+  reasons: string[];
+  readings: GuardReading[];
+  sampleAtMs: number | null;
+  canResumeSafeMode: boolean;
+}
+
+export interface EmergencyPauseClaim {
+  issue: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  stage: string | null;
+  lastVerifiedProgress: number | null;
+  processingStopped: boolean | null;
+  checkpointExists: boolean | null;
+  sourceRecordingStatus: string | null;
+}
+
+export interface EmergencyPauseState extends EmergencyPauseClaim {
+  visible: boolean;
+  title: typeof TIPPY_GUARD_EMERGENCY_TITLE;
+  canResumeSafeMode: boolean;
+}
+
+export { RESOURCE_PROFILES, RESOURCE_PROFILE_LABELS, isResourceProfile };
+export type { ResourceProfile };
+
+export function loadGuardProfile(): ResourceProfile {
+  try {
+    const stored = localStorage.getItem(TIPPY_GUARD_PROFILE_KEY);
+    if (stored && isResourceProfile(stored)) return stored;
+  } catch {
+    // Use startup default when storage is unavailable.
+  }
+  return preferredStartupProfile();
+}
+
+export function saveGuardProfile(profile: ResourceProfile): void {
+  try {
+    localStorage.setItem(TIPPY_GUARD_PROFILE_KEY, profile);
+  } catch {
+    // Preference stays in memory for this session.
+  }
+}
+
+export function formatMeasuredPercent(value: number | null): GuardReading {
+  if (value === null || !Number.isFinite(value)) {
+    return { label: "", value: null, measured: false };
+  }
+  return { label: "", value: `${Math.round(value)}%`, measured: true };
+}
+
+export function buildGuardReadings(sample: ResourceSample | null): GuardReading[] {
+  if (!sample) {
+    return [
+      { label: "CPU", value: null, measured: false },
+      { label: "Memory", value: null, measured: false },
+      { label: "GPU", value: null, measured: false },
+      { label: "VRAM free", value: null, measured: false },
+      { label: "OBS", value: null, measured: false },
+    ];
+  }
+  const vramFree =
+    sample.vramTotalMb !== null && sample.vramUsedMb !== null
+      ? Math.max(0, sample.vramTotalMb - sample.vramUsedMb)
+      : null;
+  const obsLabel = sample.streaming
+    ? "Streaming"
+    : sample.recording
+      ? "Recording"
+      : sample.obsProcessDetected
+        ? "Detected"
+        : "Not active";
+  return [
+    {
+      label: "CPU",
+      value: sample.cpuPercent === null ? null : `${Math.round(sample.cpuPercent)}%`,
+      measured: sample.cpuPercent !== null,
+    },
+    {
+      label: "Memory",
+      value: sample.memoryPercent === null ? null : `${Math.round(sample.memoryPercent)}%`,
+      measured: sample.memoryPercent !== null,
+    },
+    {
+      label: "GPU",
+      value: sample.gpuUtilPercent === null ? null : `${Math.round(sample.gpuUtilPercent)}%`,
+      measured: sample.gpuUtilPercent !== null,
+    },
+    {
+      label: "VRAM free",
+      value: vramFree === null ? null : `${Math.round(vramFree)} MB`,
+      measured: vramFree !== null,
+    },
+    {
+      label: "OBS",
+      value: sample.obsProcessDetected || sample.streaming || sample.recording ? obsLabel : null,
+      measured: sample.obsProcessDetected || sample.streaming || sample.recording,
+    },
+  ];
+}
+
+export function pressureLevelFor(
+  decision: ResourceDecision,
+  sample: ResourceSample | null,
+): GuardPressureLevel {
+  if (decision.criticalPressure) return "critical";
+  if (decision.phase === "suspended" && decision.reasons.includes("not_measured")) {
+    return "crash_recovery";
+  }
+  if (decision.suspendProcessing) {
+    const high = decision.reasons.some((reason) =>
+      ["memory", "vram", "cpu", "gpu", "encoder"].includes(reason),
+    );
+    return high ? "high" : "elevated";
+  }
+  if (
+    sample &&
+    ((sample.cpuPercent !== null && sample.cpuPercent >= 75) ||
+      (sample.memoryPercent !== null && sample.memoryPercent >= 80))
+  ) {
+    return "elevated";
+  }
+  return "normal";
+}
+
+export function stepTippyGuard(input: {
+  state: ResourceState;
+  host: HostReading;
+  obs: ObsReading | null;
+  requestedProfile: ResourceProfile;
+  atMs?: number;
+}): {
+  state: ResourceState;
+  decision: ResourceDecision;
+  sample: ResourceSample;
+  snapshot: TippyGuardSnapshot;
+  logLine: string;
+} {
+  const atMs = input.atMs ?? Date.now();
+  const sample = resourceSampleFrom(atMs, input.host, input.obs);
+  const effective = resolveEffectiveProfile(input.requestedProfile, sample);
+  const limits = limitsForProfile(effective);
+  const criticalReasons = detectCriticalPressure(sample);
+  const stepped = stepResourceMonitor(input.state, sample, {
+    suspendAt: limits.suspendAt,
+    resumeAt: limits.resumeAt,
+    criticalReasons,
+  });
+  const pressureLevel = pressureLevelFor(stepped.decision, sample);
+  const snapshot: TippyGuardSnapshot = {
+    policy: TIPPY_GUARD_POLICY,
+    requestedProfile: input.requestedProfile,
+    effectiveProfile: effective,
+    emergencyProtectionEnabled: true,
+    obsPriority: true,
+    pressureLevel,
+    suspendProcessing: stepped.decision.suspendProcessing,
+    criticalPressure: stepped.decision.criticalPressure,
+    reasons: stepped.decision.reasons,
+    readings: buildGuardReadings(sample),
+    sampleAtMs: sample.atMs,
+    canResumeSafeMode:
+      !stepped.decision.criticalPressure && !stepped.decision.suspendProcessing,
+  };
+  return {
+    state: stepped.state,
+    decision: stepped.decision,
+    sample,
+    snapshot,
+    logLine: stepped.logLine,
+  };
+}
+
+export function buildEmergencyPauseState(input: {
+  snapshot: TippyGuardSnapshot;
+  projectId?: string | null;
+  projectName?: string | null;
+  stage?: string | null;
+  lastVerifiedProgress?: number | null;
+  processingStopped?: boolean | null;
+  checkpointExists?: boolean | null;
+  sourceRecordingStatus?: string | null;
+  issue?: string | null;
+}): EmergencyPauseState {
+  const visible = input.snapshot.criticalPressure;
+  const issue =
+    input.issue ??
+    (visible
+      ? humanizeGuardReasons(input.snapshot.reasons)
+      : null);
+  return {
+    visible,
+    title: TIPPY_GUARD_EMERGENCY_TITLE,
+    issue,
+    projectId: input.projectId ?? null,
+    projectName: input.projectName ?? null,
+    stage: input.stage ?? null,
+    lastVerifiedProgress:
+      input.lastVerifiedProgress === undefined ? null : input.lastVerifiedProgress,
+    processingStopped:
+      input.processingStopped === undefined ? null : input.processingStopped,
+    checkpointExists:
+      input.checkpointExists === undefined ? null : input.checkpointExists,
+    sourceRecordingStatus: input.sourceRecordingStatus ?? null,
+    canResumeSafeMode: input.snapshot.canResumeSafeMode && !input.snapshot.criticalPressure,
+  };
+}
+
+export function humanizeGuardReasons(reasons: readonly string[]): string {
+  if (reasons.length === 0) return "Resource pressure required a protective pause.";
+  const labels = reasons.map((reason) => {
+    switch (reason) {
+      case "critical_cpu":
+        return "CPU critically high";
+      case "critical_memory":
+        return "Memory critically high";
+      case "critical_vram":
+        return "GPU memory critically low";
+      case "cpu":
+        return "CPU pressure";
+      case "memory":
+        return "Memory pressure";
+      case "gpu":
+        return "GPU pressure";
+      case "vram":
+        return "Low VRAM";
+      case "encoder":
+        return "Encoder pressure";
+      case "not_measured":
+        return "Host metrics not measured yet";
+      default:
+        return reason.replaceAll("_", " ");
+    }
+  });
+  return labels.join(" · ");
+}
+
+export function pressureLabel(level: GuardPressureLevel): string {
+  switch (level) {
+    case "normal":
+      return "Normal";
+    case "elevated":
+      return "Elevated";
+    case "high":
+      return "High";
+    case "critical":
+      return "Critical";
+    case "crash_recovery":
+      return "Crash recovery";
+  }
+}
+
+export function toContractSnapshot(
+  snapshot: TippyGuardSnapshot,
+  sample: ResourceSample | null,
+): import("./tippyGuardContract").TippyGuardSnapshotContract {
+  const vramFree =
+    sample && sample.vramTotalMb !== null && sample.vramUsedMb !== null
+      ? Math.max(0, sample.vramTotalMb - sample.vramUsedMb)
+      : null;
+  const measured = Boolean(
+    sample && sample.cpuPercent !== null && sample.memoryPercent !== null,
+  );
+  return {
+    schemaVersion: 1,
+    profile: snapshot.requestedProfile,
+    effectiveProfile: snapshot.effectiveProfile,
+    level: snapshot.pressureLevel,
+    obsActive: Boolean(sample?.streaming || sample?.recording || sample?.obsProcessDetected),
+    processingAllowed: !snapshot.suspendProcessing,
+    intensiveBlocked: snapshot.suspendProcessing || snapshot.criticalPressure,
+    emergencyActive: snapshot.criticalPressure,
+    lastHeartbeatAt: new Date(snapshot.sampleAtMs ?? Date.now()).toISOString(),
+    telemetry: {
+      cpuPercent: sample?.cpuPercent ?? null,
+      ramPercent: sample?.memoryPercent ?? null,
+      commitPercent: null,
+      gpuUtilPercent: sample?.gpuUtilPercent ?? null,
+      vramFreeMb: vramFree,
+      childProcesses: null,
+      measured,
+    },
+    message: snapshot.criticalPressure
+      ? humanizeGuardReasons(snapshot.reasons)
+      : snapshot.suspendProcessing
+        ? `Processing suspended (${snapshot.reasons.join(", ") || "waiting"})`
+        : `Processing can run under ${RESOURCE_PROFILE_LABELS[snapshot.effectiveProfile]}.`,
+  };
+}
+
+export function emptyHostReading(): HostReading {
+  return {
+    cpuPercent: null,
+    memoryPercent: null,
+    gpuUtilPercent: null,
+    vramTotalMb: null,
+    vramUsedMb: null,
+    encoderUtilPercent: null,
+  };
+}
+
+export function createGuardState(): ResourceState {
+  return initialResourceState();
+}
+
+export const GUARD_CRITICAL_FLOOR = CRITICAL_PRESSURE;

@@ -1,6 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { forwardRef, useEffect, useRef, useState, type VideoHTMLAttributes } from "react";
 import { preparePlayback } from "../api";
+import { releaseMediaElement } from "../lib/mediaLifecycle";
 
 interface Props extends VideoHTMLAttributes<HTMLVideoElement> {
   sourcePath: string;
@@ -15,14 +16,17 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
   const active = useRef(false);
   const generation = useRef(0);
   const videoNode = useRef<HTMLVideoElement | null>(null);
-  useEffect(() => () => {
-    generation.current++;
-    const video = videoNode.current;
-    if (!video) return;
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
-  }, []);
+
+  useEffect(() => {
+    generation.current += 1;
+    setCopy(undefined);
+    setState("ready");
+    active.current = false;
+    return () => {
+      generation.current += 1;
+      releaseMediaElement(videoNode.current);
+    };
+  }, [sourcePath, src]);
 
   async function repair() {
     if (active.current) return;
