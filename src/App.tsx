@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { isVideoFile } from "./lib/library";
 import { JobBar } from "./components/JobBar";
+import { TippyActivityCenter } from "./components/TippyActivityCenter";
 import {
   IconAnalytics,
   IconBrand,
@@ -43,18 +44,21 @@ import type { AppMeta, JobListItem, Project, ProjectCard, TimelineEdit } from ".
 import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
 import { SHELL_NAV, SHELL_SETTINGS_NAV } from "./lib/nav";
 import type { LibraryFilter } from "./lib/library";
+import { isJobActive } from "./lib/processingStages";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { HomeView } from "./views/HomeView";
 import { ApprovalsView } from "./views/ApprovalsView";
 import { LibraryView } from "./views/LibraryView";
+import { NewProjectView, type NewProjectPhase } from "./views/NewProjectView";
 import { OnboardingOverlay } from "./views/OnboardingOverlay";
 import { PlannerView } from "./views/PlannerView";
 import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import { interpretAskTippyCommand, messageForAskTippyCommand } from "./lib/askTippyCommands";
+import type { IntelligenceMode } from "./obs/intelligenceMode";
 
 const ONBOARDING_KEY = "tippy-onboarding-done";
 
@@ -69,6 +73,7 @@ type Route =
   | { name: "edit-clip" }
   | { name: "settings" }
   | { name: "tippy" }
+  | { name: "new-project"; phase?: NewProjectPhase; projectId?: string }
   | { name: "library"; filter: LibraryFilter }
   | { name: "placeholder"; id: PlaceholderDestinationId };
 
@@ -162,6 +167,11 @@ export function App() {
                 setError(err instanceof Error ? err.message : String(err));
               });
             }
+            if (current.name === "new-project" && current.projectId) {
+              void refreshOpenProject(current.projectId).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err));
+              });
+            }
           }, 120);
         });
       } catch (err: unknown) {
@@ -194,6 +204,9 @@ export function App() {
       void refreshWorkspace();
       const current = routeRef.current;
       if (current.name === "project") {
+        void refreshOpenProject(current.projectId);
+      }
+      if (current.name === "new-project" && current.projectId) {
         void refreshOpenProject(current.projectId);
       }
     }, 400);
@@ -229,11 +242,24 @@ export function App() {
   }
 
   function handleNewProject() {
-    const name = window.prompt("New project name");
-    if (name == null) {
-      return;
-    }
-    void handleCreate(name);
+    setRoute({ name: "new-project", phase: "setup" });
+  }
+
+  async function handleNewProjectImport(path: string, _mode: IntelligenceMode) {
+    setError(null);
+    const fileName = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
+    const created = await createProject(fileName);
+    const imported = await importVideo(created.projectId, path);
+    setProject(imported);
+    setRoute({ name: "new-project", phase: "processing", projectId: imported.projectId });
+    await refreshWorkspace();
+  }
+
+  async function openProcessingProject(projectId: string, phase: NewProjectPhase = "processing") {
+    setError(null);
+    const opened = await openProject(projectId);
+    setProject(opened);
+    setRoute({ name: "new-project", phase, projectId });
   }
 
   useEffect(() => {
@@ -244,6 +270,21 @@ export function App() {
   useEffect(() => {
     localStorage.setItem("tippy-nav-collapsed", navCollapsed ? "1" : "0");
   }, [navCollapsed]);
+
+  useEffect(() => {
+    if (route.name !== "new-project" || route.phase !== "processing" || !project) {
+      return;
+    }
+    const projectJobs = jobs.filter((job) => job.projectId === project.projectId);
+    if (projectJobs.length === 0) {
+      return;
+    }
+    const anyActive = projectJobs.some((job) => isJobActive(job.state) || job.state === "paused");
+    const allComplete = projectJobs.every((job) => job.state === "completed");
+    if (!anyActive && allComplete) {
+      setRoute({ name: "new-project", phase: "complete", projectId: project.projectId });
+    }
+  }, [route, project, jobs]);
 
   useEffect(() => {
     function onNavigate(event: Event) {
@@ -257,6 +298,7 @@ export function App() {
       if (detail === "edit-clip") setRoute({ name: "edit-clip" });
       if (detail === "settings") setRoute({ name: "settings" });
       if (detail === "tippy") setRoute({ name: "tippy" });
+      if (detail === "new-project") setRoute({ name: "new-project", phase: "setup" });
       if (detail === "library") setRoute({ name: "library", filter: "all" });
     }
     window.addEventListener("tippy-navigate", onNavigate as EventListener);
@@ -498,6 +540,13 @@ export function App() {
             })}
           </div>
           <div className="nav-footer">
+            <TippyActivityCenter
+              jobs={jobs}
+              projects={projects}
+              collapsed={navCollapsed}
+              onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
+              onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
+            />
             <button
               type="button"
               className={["nav-item", route.name === "settings" ? "active" : ""].filter(Boolean).join(" ")}
@@ -618,6 +667,63 @@ export function App() {
                 localStorage.removeItem(ONBOARDING_KEY);
                 setShowOnboarding(true);
               }}
+            />
+          ) : null}
+          {route.name === "new-project" ? (
+            <NewProjectView
+              phase={route.phase ?? "setup"}
+              project={
+                route.projectId && project?.projectId === route.projectId
+                  ? project
+                  : route.phase === "setup"
+                    ? null
+                    : project
+              }
+              jobs={jobs}
+              error={error}
+              onImportPath={handleNewProjectImport}
+              onBrowse={pickVideo}
+              onContinueBackground={() => setRoute({ name: "home" })}
+              onCancelActive={async () => {
+                if (!project) return;
+                const active = project.jobs.find((job) => isJobActive(job.state) || job.state === "paused" || job.state === "failed");
+                if (!active) return;
+                const next = await cancelJob(project.projectId, active.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onPauseActive={async () => {
+                if (!project) return;
+                const active = project.jobs.find((job) => isJobActive(job.state));
+                if (!active) return;
+                const next = await pauseJob(project.projectId, active.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onResumeActive={async () => {
+                if (!project) return;
+                const active = project.jobs.find((job) => job.state === "paused");
+                if (!active) return;
+                const next = await resumeJob(project.projectId, active.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onRetryFailed={async () => {
+                if (!project) return;
+                const failed = project.jobs.find((job) => job.state === "failed");
+                if (!failed) return;
+                const next = await retryJob(project.projectId, failed.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onOpenProject={() => {
+                if (project) setRoute({ name: "edit-clip" });
+              }}
+              onOpenLibrary={() => setRoute({ name: "library", filter: "all" })}
+              onOpenApprovals={() => setRoute({ name: "review" })}
+              onConnectObs={() => setRoute({ name: "capture" })}
+              onSelectProject={(projectId) => void openProcessingProject(projectId, "processing")}
             />
           ) : null}
           {route.name === "project" && project ? (
