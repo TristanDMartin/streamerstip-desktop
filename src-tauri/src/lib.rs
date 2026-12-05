@@ -1,0 +1,902 @@
+mod account;
+mod actions;
+mod ai;
+mod atomic;
+mod editor;
+mod error;
+mod flags;
+mod guard;
+mod http_framing;
+mod jobs;
+mod keychain;
+mod library;
+mod log;
+mod media;
+mod obs_local;
+mod preview;
+mod project;
+mod runtime;
+mod resources;
+mod scout;
+mod service;
+mod scanner_library;
+mod sidecar;
+mod shorts;
+mod speech;
+mod team;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::account::LocalAccount;
+use crate::ai::TippyReply;
+use crate::flags::FeatureFlags;
+use crate::media::EngineStatus;
+use crate::library::{LibraryFolder, LibrarySnapshot};
+use crate::project::Project;
+use crate::service::{AppState, Workspace};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppMeta {
+    schema_version: u32,
+    engine: EngineStatus,
+    account: LocalAccount,
+    flags: FeatureFlags,
+    data_dir: String,
+    preview_origin: String,
+    streamerstip_react_root: Option<String>,
+    vod_scanner_cli: Option<String>,
+}
+
+#[tauri::command]
+fn app_meta(state: State<'_, AppState>) -> AppMeta {
+    let data_dir = state
+        .store
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .root()
+        .display()
+        .to_string();
+    let react_root = flags::resolved_streamerstip_react_root(&state.flags);
+    let vod_scanner_cli = react_root.as_ref().map(|root| {
+        let normalized = root.trim_end_matches(['/', '\\']);
+        let sep = if root.contains('\\') { '\\' } else { '/' };
+        format!(
+            "{normalized}{sep}services{sep}tippy-vod-scanner{sep}src{sep}cli.ts"
+        )
+    });
+    AppMeta {
+        schema_version: project::APP_SCHEMA_VERSION,
+        engine: state.engine_status(),
+        account: state.account.clone(),
+        flags: state.flags.clone(),
+        data_dir,
+        preview_origin: state.preview_origin.clone(),
+        streamerstip_react_root: react_root,
+        vod_scanner_cli,
+    }
+}
+
+#[tauri::command]
+fn guard_get_snapshot(state: State<'_, AppState>) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    Ok(guard::snapshot_dto(&guard::load_state(&data_dir)))
+}
+
+#[tauri::command]
+fn guard_set_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile: String,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted = guard::set_profile(&data_dir, &profile).map_err(|err| err.to_string())?;
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_acknowledge_emergency(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted =
+        guard::acknowledge_emergency(&data_dir).map_err(|err| err.to_string())?;
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_clear_crash_recovery(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted =
+        guard::clear_crash_recovery(&data_dir).map_err(|err| err.to_string())?;
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_emergency_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue: Option<String>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let issue = issue.unwrap_or_else(|| "Tippy Guard emergency stop".into());
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let ids = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .list_ids()
+        .map_err(|err| err.to_string())?;
+    let mut projects = Vec::new();
+    for id in &ids {
+        if let Ok(project) = state.store.lock().map_err(|_| "store_busy".to_string())?.load_project(id)
+        {
+            projects.push(project);
+        }
+    }
+    let (persisted, kills) =
+        guard::emergency_stop(&data_dir, &mut projects, &issue).map_err(|err| err.to_string())?;
+    {
+        let store = state.store.lock().map_err(|_| "store_busy".to_string())?;
+        for project in &projects {
+            store
+                .save_project(project, true)
+                .map_err(|err| err.to_string())?;
+        }
+    }
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/emergency", &snap);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    let _ = app.emit("tippy://guard/kills", &kills);
+    log::log_line(
+        &state.log_path,
+        "info",
+        &format!(
+            "Tippy Guard emergency stop issue={issue} kills={}",
+            kills.len()
+        ),
+    );
+    Ok(snap)
+}
+
+#[tauri::command]
+fn list_workspace(state: State<'_, AppState>) -> Result<Workspace, String> {
+    service::workspace(state.inner()).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn create_project(state: State<'_, AppState>, name: String) -> Result<Project, String> {
+    service::create_project(state.inner(), &name).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) -> Result<Project, String> {
+    let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
+    allow_project_source(&app, &project)?;
+    Ok(project)
+}
+
+#[tauri::command]
+async fn pick_video(app: AppHandle, audio: Option<bool>) -> Result<Option<String>, String> {
+    let picker = app.dialog().file();
+    let picked = if audio.unwrap_or(false) {
+        picker.add_filter("Audio", &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mkv"])
+            .set_title("Choose audio source").blocking_pick_file()
+    } else {
+        picker.add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v"])
+            .set_title("Import video").blocking_pick_file()
+    };
+    match picked {
+        Some(path) => Ok(Some(
+            path.into_path()
+                .map_err(|err| err.to_string())?
+                .display()
+                .to_string(),
+        )),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn import_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    path: String,
+) -> Result<Project, String> {
+    let project = service::import_video(state.inner(), &project_id, std::path::Path::new(&path))
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn export_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Project, String> {
+    let project = service::export_video(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn cancel_job(
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<Project, String> {
+    service::cancel_job(state.inner(), &project_id, &job_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn pause_job(
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<Project, String> {
+    service::pause_job(state.inner(), &project_id, &job_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn resume_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<Project, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let guard_state = guard::load_state(&data_dir);
+    if guard_state.restart_loop_blocked {
+        return Err(
+            "Tippy Guard restart-loop protection is active. Clear it only after the host is stable."
+                .into(),
+        );
+    }
+    let project =
+        service::resume_job(state.inner(), &project_id, &job_id).map_err(|err| err.to_string())?;
+    // Manual resume is allowed even in crash_recovery; clear emergency popup but keep recovery until creator clears.
+    let _ = guard::acknowledge_emergency(&data_dir);
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn retry_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<Project, String> {
+    let project =
+        service::retry_job(state.inner(), &project_id, &job_id).map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn submit_tippy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+    project_id: Option<String>,
+) -> TippyReply {
+    let reply = service::ask_tippy(state.inner(), project_id.as_deref(), &text);
+    if reply.handled {
+        if let Some(project_id) = project_id.as_deref() {
+            kick(&app, project_id);
+        }
+    }
+    reply
+}
+
+#[tauri::command]
+fn create_short(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    moment_id: String,
+) -> Result<Project, String> {
+    let project = service::queue_short(state.inner(), &project_id, &moment_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn undo_short_change(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    sequence_id: String,
+) -> Result<Project, String> {
+    let project = service::undo_short_change(state.inner(), &project_id, &sequence_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn accept_short_changes(
+    state: State<'_, AppState>,
+    project_id: String,
+    sequence_id: String,
+) -> Result<Project, String> {
+    service::accept_short_changes(state.inner(), &project_id, &sequence_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn edit_timeline(
+    state: State<'_, AppState>,
+    project_id: String,
+    edit: editor::TimelineEdit,
+) -> Result<Project, String> {
+    service::edit_timeline(state.inner(), &project_id, edit).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn export_short(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    sequence_id: String,
+) -> Result<Project, String> {
+    let project = service::export_short(state.inner(), &project_id, &sequence_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+fn kick(app: &AppHandle, project_id: &str) {
+    let app = app.clone();
+    let project_id = project_id.to_string();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let data_dir = state
+            .store
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .root()
+            .to_path_buf();
+        let guard_state = guard::load_state(&data_dir);
+        let snap = guard::snapshot_dto(&guard_state);
+        if snap.intensive_blocked || snap.restart_loop_blocked || !snap.processing_allowed {
+            let _ = app.emit("tippy://guard/snapshot", &snap);
+            log::log_line(
+                &state.log_path,
+                "info",
+                "Tippy Guard blocked auto job kick until manual resume",
+            );
+            return;
+        }
+        let gate = drain_gate(&project_id);
+        let _guard = gate.lock().unwrap_or_else(|err| err.into_inner());
+        let emitter = app.clone();
+        let _ = service::run_pending(state.inner(), &project_id, &mut |_project, event| {
+            let _ = emitter.emit("tippy-event", event.clone());
+        });
+    });
+}
+
+fn drain_gate(project_id: &str) -> Arc<Mutex<()>> {
+    static GATES: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let gates = GATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = gates.lock().unwrap_or_else(|err| err.into_inner());
+    map.entry(project_id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+#[tauri::command]
+fn stat_local_replay(path: String) -> Result<obs_local::ReplayStat, String> {
+    obs_local::replay_stat(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+fn keychain_save(service: String, account: String, secret: String) -> Result<(), String> {
+    keychain::save(&service, &account, &secret)
+}
+
+#[tauri::command]
+fn keychain_load(service: String, account: String) -> Result<String, String> {
+    keychain::load(&service, &account)
+}
+
+#[tauri::command]
+fn keychain_clear(service: String, account: String) -> Result<(), String> {
+    keychain::clear(&service, &account)
+}
+
+#[tauri::command]
+fn sidecar_start(state: State<'_, AppState>, program: String, args: Vec<String>) -> Result<String, String> {
+    if args.get(2).map(String::as_str) == Some("job") {
+        if !state.flags.desktop_vod_intelligence {
+            return Err("desktop_vod_intelligence_disabled".to_string());
+        }
+        let root = flags::resolved_streamerstip_react_root(&state.flags)
+            .ok_or_else(|| "scanner_root_missing".to_string())?;
+        let expected = std::path::Path::new(&root).join("services/tippy-vod-scanner/src/cli.ts");
+        let cli = args.get(1).ok_or_else(|| "bad_cli".to_string())?;
+        let actual = std::fs::canonicalize(cli).map_err(|_| "bad_cli".to_string())?;
+        if actual != std::fs::canonicalize(expected).map_err(|_| "bad_cli".to_string())? {
+            return Err("bad_cli".to_string());
+        }
+    }
+    sidecar::start(&program, &args)
+}
+
+#[tauri::command]
+fn sidecar_cancel(id: String) -> Result<(), String> {
+    sidecar::cancel(&id)
+}
+
+#[tauri::command]
+fn sidecar_progress(id: String) -> Option<String> {
+    sidecar::progress(&id)
+}
+
+#[tauri::command]
+async fn sidecar_wait(app: tauri::AppHandle, id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let job = sidecar::scanner_job(&id);
+        let output = sidecar::wait(&id)?;
+        if let Some(job) = job {
+            service::ingest_scanner_job(app.state::<AppState>().inner(), &job)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(output)
+    }).await.map_err(|_| "sidecar_failed".to_string())?
+}
+
+#[tauri::command]
+fn cancel_director_render(state: State<'_, AppState>, project_id: String) {
+    service::cancel_director_render(state.inner(), &project_id);
+}
+
+#[tauri::command]
+async fn sample_source_layout(app: AppHandle, project_id: String) -> Result<Vec<Vec<u8>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
+        let media = project.media.first().ok_or("Import a recording first.")?;
+        let probe = media.probe.as_ref().ok_or("Wait for the recording to finish probing.")?;
+        let mut frames = Vec::new();
+        for fraction in [0.12, 0.38, 0.64, 0.88] {
+            let seek = format!("{:.3}", probe.duration_ms as f64 / 1000.0 * fraction);
+            let sample = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-timelimit", "8", "-ss", &seek, "-i", &media.original_path,
+                    "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=160:90,format=gray",
+                    "-threads", "1", "-f", "rawvideo", "-"])
+                .output().map_err(|err| err.to_string())?;
+            if !sample.status.success() || sample.stdout.len() != 160 * 90 {
+                return Err("Studio could not sample the recording layout.".into());
+            }
+            frames.push(sample.stdout);
+        }
+        Ok(frames)
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn director_export_assembly(
+    app: AppHandle, project_id: String, orientation: String, settings: Option<service::AssemblyLayout>,
+    preview_only: Option<bool>,
+) -> Result<Project, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service::export_assembly(app.state::<AppState>().inner(), &project_id, &orientation, settings.unwrap_or_default(), preview_only.unwrap_or(false))
+            .map_err(|err| err.to_string())
+    }).await.map_err(|err| err.to_string())?
+}
+
+fn allow_project_source(app: &AppHandle, project: &Project) -> Result<(), String> {
+    for media in &project.media {
+        let source = std::path::Path::new(&media.original_path);
+        if source.is_absolute() && source.is_file() {
+            app.asset_protocol_scope().allow_file(source).map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn project_from_highlight(app: AppHandle, item_id: String, version: Option<String>) -> Result<Project, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = service::project_from_highlight(app.state::<AppState>().inner(), &item_id, version.as_deref())
+            .map_err(|err| err.to_string())?;
+        allow_project_source(&app, &project)?;
+        Ok(project)
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn save_highlight_bounds(
+    app: AppHandle, item_id: String, bounds: Option<library::EncounterBounds>,
+) -> Result<LibrarySnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service::save_highlight_bounds(app.state::<AppState>().inner(), &item_id, bounds)
+            .map_err(|err| err.to_string())
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn decide_highlight(state: State<'_, AppState>, item_id: String, decision: Option<String>, version: Option<String>) -> Result<LibrarySnapshot, String> {
+    service::decide_highlight(state.inner(), &item_id, decision, version).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn record_highlight_feedback(state: State<'_, AppState>, item_id: String, action: String) -> Result<LibrarySnapshot, String> {
+    service::record_highlight_feedback(state.inner(), &item_id, &action).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+async fn director_export_encounter(
+    app: tauri::AppHandle, item_id: String, orientation: String, layout: String, region: String,
+    captions: bool, version: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        service::export_scanner_encounter(app.state::<AppState>().inner(), &item_id, &orientation, &layout,
+            &region, captions, version.as_deref()).map_err(|error| error.to_string())
+    }).await.map_err(|_| "director_worker_failed".to_string())?
+}
+
+#[tauri::command]
+async fn prepare_playback(app: AppHandle, source_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let copy = service::prepare_playback(state.inner(), &source_path).map_err(|err| err.to_string())?;
+        app.asset_protocol_scope().allow_file(&copy).map_err(|err| err.to_string())?;
+        Ok(copy.to_string_lossy().into_owned())
+    }).await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn list_library(app: AppHandle, state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
+    let snapshot = service::list_library(state.inner()).map_err(|err| err.to_string())?;
+    let scope = app.asset_protocol_scope();
+    for item in snapshot.items.iter().filter(|item| !item.missing && item.trashed_at.is_none()) {
+        for path in std::iter::once(item.source_path.as_str()).chain(item.thumbnail_path.as_deref()) {
+            let path = std::path::Path::new(path);
+            if path.is_absolute() && path.is_file() {
+                scope.allow_file(path).map_err(|err| err.to_string())?;
+            }
+        }
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn create_folder(
+    state: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<LibraryFolder, String> {
+    service::create_library_folder(state.inner(), parent_id.as_deref(), &name)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn rename_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    name: String,
+) -> Result<LibraryFolder, String> {
+    service::rename_library_folder(state.inner(), &folder_id, &name).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn move_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    parent_id: Option<String>,
+) -> Result<LibraryFolder, String> {
+    service::move_library_folder(state.inner(), &folder_id, parent_id.as_deref())
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn delete_folder(state: State<'_, AppState>, folder_id: String) -> Result<LibrarySnapshot, String> {
+    service::delete_library_folder(state.inner(), &folder_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn add_item_to_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    item_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::add_library_item_to_folder(state.inner(), &folder_id, &item_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn remove_item_from_folder(
+    state: State<'_, AppState>,
+    folder_id: String,
+    item_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::remove_library_item_from_folder(state.inner(), &folder_id, &item_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn rename_library_item(
+    state: State<'_, AppState>,
+    item_id: String,
+    title: String,
+) -> Result<LibrarySnapshot, String> {
+    service::rename_library_item(state.inner(), &item_id, &title).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn favorite_item(
+    state: State<'_, AppState>,
+    item_id: String,
+    favorite: bool,
+) -> Result<LibrarySnapshot, String> {
+    service::favorite_library_item(state.inner(), &item_id, favorite).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn trash_item(state: State<'_, AppState>, item_id: String) -> Result<LibrarySnapshot, String> {
+    service::trash_library_item(state.inner(), &item_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn restore_item(state: State<'_, AppState>, item_id: String) -> Result<LibrarySnapshot, String> {
+    service::restore_library_item(state.inner(), &item_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn permanently_delete_item(
+    state: State<'_, AppState>,
+    item_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::permanently_delete_library_item(state.inner(), &item_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn relink_item(
+    state: State<'_, AppState>,
+    item_id: String,
+    source_path: String,
+) -> Result<LibrarySnapshot, String> {
+    service::relink_library_item(state.inner(), &item_id, &source_path)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn search_library(state: State<'_, AppState>, query: String) -> Result<LibrarySnapshot, String> {
+    service::search_library(state.inner(), &query).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn index_project_media(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<LibrarySnapshot, String> {
+    service::index_project_media(state.inner(), &project_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn host_resources() -> resources::HostResources {
+    resources::read_host_metrics()
+}
+
+#[tauri::command]
+fn log_resource_decision(state: State<AppState>, line: String) -> Result<(), String> {
+    let path = state.log_path.with_file_name("resource-monitor.jsonl");
+    resources::append_decision(&path, &line)
+}
+
+fn data_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if let Ok(path) = std::env::var("TIPPY_DATA_DIR") {
+        if !path.trim().is_empty() {
+            return Ok(PathBuf::from(path));
+        }
+    }
+    Ok(app.path().app_data_dir()?)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            let dir = data_dir(app)?;
+            let mut state = AppState::open(
+                dir.clone(),
+                Box::new(media::FfmpegMediaEngine),
+                Box::new(speech::WhisperCli::discover()),
+            )?;
+            let safe_startup = matches!(
+                std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
+                Ok("1") | Ok("true") | Ok("TRUE")
+            );
+            if safe_startup {
+                state.flags.desktop_vod_intelligence = false;
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    "TIPPY_SAFE_STARTUP: intensive VOD intelligence disabled until manually enabled",
+                );
+            } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
+                state.flags.desktop_vod_intelligence = true;
+            }
+            match preview::serve(dir) {
+                Ok(origin) => {
+                    log::log_line(&state.log_path, "info", &format!("preview server {origin}"));
+                    state.preview_origin = origin;
+                }
+                Err(err) => {
+                    log::log_line(
+                        &state.log_path,
+                        "error",
+                        &format!("preview server failed: {err}"),
+                    );
+                }
+            }
+            let status = state.engine_status();
+            log::log_line(&state.log_path, "info", &status.message);
+            if state.flags.desktop_chat_replay {
+                match obs_local::serve(app.handle().clone()) {
+                    Ok(origin) => log::log_line(
+                        &state.log_path,
+                        "info",
+                        &format!("OBS chat channel {origin}"),
+                    ),
+                    Err(err) => log::log_line(
+                        &state.log_path,
+                        "error",
+                        &format!("OBS chat channel failed: {err}"),
+                    ),
+                }
+            } else {
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    "OBS chat channel is off until desktopChatReplay is true",
+                );
+            }
+            let ids = service::recover_all(&state);
+            let data_dir = {
+                let store = state.store.lock().expect("store");
+                store.root().to_path_buf()
+            };
+            let guard_state = guard::on_crash_safe_startup(&data_dir, ids.len());
+            if !ids.is_empty() || guard_state.crash_recovery {
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    &format!(
+                        "Tippy Guard recovery: {} project(s) settled; crash_recovery={} restart_loop_blocked={}",
+                        ids.len(),
+                        guard_state.crash_recovery,
+                        guard_state.restart_loop_blocked
+                    ),
+                );
+            }
+            let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_meta,
+            guard_get_snapshot,
+            guard_set_profile,
+            guard_acknowledge_emergency,
+            guard_clear_crash_recovery,
+            guard_emergency_stop,
+            list_workspace,
+            create_project,
+            open_project,
+            pick_video,
+            import_video,
+            export_video,
+            cancel_job,
+            pause_job,
+            resume_job,
+            retry_job,
+            submit_tippy,
+            create_short,
+            undo_short_change,
+            accept_short_changes,
+            export_short,
+            edit_timeline,
+            stat_local_replay,
+            keychain_save,
+            keychain_load,
+            keychain_clear,
+            sidecar_start,
+            sidecar_cancel,
+            sidecar_wait,
+            sidecar_progress,
+            director_export_encounter,
+            save_highlight_bounds,
+            project_from_highlight,
+            record_highlight_feedback,
+            decide_highlight,
+            director_export_assembly,
+            sample_source_layout,
+            cancel_director_render,
+            list_library,
+            prepare_playback,
+            create_folder,
+            rename_folder,
+            move_folder,
+            delete_folder,
+            add_item_to_folder,
+            remove_item_from_folder,
+            rename_library_item,
+            favorite_item,
+            trash_item,
+            restore_item,
+            permanently_delete_item,
+            relink_item,
+            search_library,
+            index_project_media,
+            host_resources,
+            log_resource_decision
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Tippy Desktop");
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    #[test]
+    fn the_global_shortcut_plugin_is_linked_and_is_not_registered_here() {
+        let builder = tauri_plugin_global_shortcut::Builder::<tauri::Wry>::new();
+        let _ = builder;
+        assert_eq!(crate::resources::CAPTURE_ACCELERATOR, "CommandOrControl+Shift+F9");
+    }
+}

@@ -1,0 +1,2693 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use serde::Serialize;
+use serde_json::json;
+
+use crate::account::{self, LocalAccount};
+use crate::editor::TimelineEdit;
+use crate::error::{DesktopError, DesktopResult};
+use crate::flags::{self, FeatureFlags};
+use crate::jobs::JobState;
+use crate::library::{LibrarySnapshot, LibraryStore};
+use crate::log::log_line;
+use crate::media::{waveform_peaks, EngineStatus, MediaEngine, ProbeInfo};
+use crate::project::{
+    new_id, now_iso, ExportRecord, MediaAsset, Project, ProjectCard, ProjectStore, Sequence,
+    SequenceClip,
+};
+use crate::runtime::{
+    derived_dir, record_action, record_version, refresh_dependency_states, BusEvent, CostEntry,
+    CostMeter, Orchestrator, TaskNode,
+};
+use crate::speech::SpeechEngine;
+
+pub struct AppState {
+    pub store: Mutex<ProjectStore>,
+    pub library: Mutex<LibraryStore>,
+    pub engine: Box<dyn MediaEngine>,
+    pub meter: Mutex<CostMeter>,
+    pub flags: FeatureFlags,
+    pub account: LocalAccount,
+    pub log_path: PathBuf,
+    pub cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub pauses: Mutex<HashSet<String>>,
+    pub preview_origin: String,
+    pub speech: Box<dyn SpeechEngine>,
+}
+
+impl AppState {
+    pub fn open(
+        root: PathBuf,
+        engine: Box<dyn MediaEngine>,
+        speech: Box<dyn SpeechEngine>,
+    ) -> DesktopResult<Self> {
+        std::fs::create_dir_all(&root)?;
+        let store = ProjectStore::new(root.clone())?;
+        let library = LibraryStore::open(&root)?;
+        let account = account::load_or_create(&root.join("account.json"))?;
+        let flags = flags::load_or_create(&root.join("flags.json"))?;
+        let meter = CostMeter::open(root.join("cost-meter.json"))?;
+        let log_path = root.join("logs").join("tippy.log");
+        let router = crate::ai::ModelRouter::new();
+        let cloud_route = router.route(&crate::ai::RouteRequest {
+            class: crate::ai::ModelClass::ReasoningPremium,
+            privacy: crate::ai::PrivacyMode::LocalFirst,
+            prefer_cloud: true,
+            cloud_cost_is_lower: true,
+        });
+        log_line(
+            &log_path,
+            "info",
+            &format!(
+                "data directory ready owner={} workers={} tools={} actions={} local_only_premium={cloud_route:?}",
+                account.owner_id,
+                crate::runtime::WORKERS.len(),
+                crate::runtime::tools().len(),
+                crate::actions::registry().len(),
+            ),
+        );
+        let _ = crate::runtime::plan_goal("not connected");
+        let _ = flags.desktop_multi_agent;
+        log_line(&log_path, "info", &speech.status());
+        Ok(Self {
+            store: Mutex::new(store),
+            library: Mutex::new(library),
+            engine,
+            meter: Mutex::new(meter),
+            flags,
+            account,
+            log_path,
+            cancels: Mutex::new(HashMap::new()),
+            pauses: Mutex::new(HashSet::new()),
+            preview_origin: String::new(),
+            speech,
+        })
+    }
+
+    pub fn engine_status(&self) -> EngineStatus {
+        self.engine.availability()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobListItem {
+    pub job_id: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub job_type: String,
+    pub state: JobState,
+    pub progress: f64,
+    pub error: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub projects: Vec<ProjectCard>,
+    pub jobs: Vec<JobListItem>,
+}
+
+pub fn recover_all(state: &AppState) -> Vec<String> {
+    let ids = match lock(&state.store).list_ids() {
+        Ok(ids) => ids,
+        Err(err) => {
+            log_line(&state.log_path, "error", &err.to_string());
+            return Vec::new();
+        }
+    };
+    let mut recovered = Vec::new();
+    for id in ids {
+        match lock(&state.store).recover_on_launch(&id) {
+            Ok(project) => {
+                log_line(
+                    &state.log_path,
+                    "info",
+                    &format!("recovered {} ({})", project.name, project.project_id),
+                );
+                recovered.push(id);
+            }
+            Err(err) => log_line(&state.log_path, "error", &format!("{id}: {err}")),
+        }
+    }
+    recovered
+}
+
+pub fn workspace(state: &AppState) -> DesktopResult<Workspace> {
+    let store = lock(&state.store);
+    let mut projects = Vec::new();
+    let mut jobs = Vec::new();
+    for id in store.list_ids()? {
+        match store.load_project(&id) {
+            Ok(project) => {
+                for job in &project.jobs {
+                    jobs.push(JobListItem {
+                        job_id: job.job_id.clone(),
+                        project_id: project.project_id.clone(),
+                        project_name: project.name.clone(),
+                        job_type: job.job_type.clone(),
+                        state: job.state,
+                        progress: job.progress,
+                        error: job.error.clone(),
+                        message: job.message.clone(),
+                    });
+                }
+                projects.push(ProjectCard {
+                    project_id: project.project_id,
+                    name: project.name,
+                    updated_at: project.updated_at,
+                    media_count: project.media.len(),
+                    error: None,
+                });
+            }
+            Err(err) => projects.push(ProjectCard {
+                project_id: id,
+                name: "Unreadable project".into(),
+                updated_at: String::new(),
+                media_count: 0,
+                error: Some(err.to_string()),
+            }),
+        }
+    }
+    projects.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    jobs.sort_by(|left, right| {
+        let rank = |job: &JobListItem| {
+            if !job.state.is_terminal() {
+                0
+            } else if matches!(
+                job.job_type.as_str(),
+                "create_short" | "refresh_short" | "export_short"
+            ) {
+                1
+            } else {
+                2
+            }
+        };
+        rank(left)
+            .cmp(&rank(right))
+            .then_with(|| right.job_id.cmp(&left.job_id))
+    });
+    Ok(Workspace { projects, jobs })
+}
+
+pub fn create_project(state: &AppState, name: &str) -> DesktopResult<Project> {
+    let project = lock(&state.store).create_project(name, &state.account.owner_id)?;
+    log_line(
+        &state.log_path,
+        "info",
+        &format!("created project {} {}", project.project_id, project.name),
+    );
+    Ok(project)
+}
+
+pub fn open_project(state: &AppState, project_id: &str) -> DesktopResult<Project> {
+    lock(&state.store).load_project(project_id)
+}
+
+pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> DesktopResult<Project> {
+    if !source.is_file() {
+        return Err(DesktopError::Message(format!(
+            "video file was not found: {}",
+            source.display()
+        )));
+    }
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let media_id = append_video(&mut project, source);
+    record_version(&mut project, "Imported video");
+    let mut plan = crate::runtime::plan_import();
+    if state.flags.desktop_vod_intelligence {
+        plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
+    }
+    Orchestrator.enqueue(&mut project, &media_id, &plan);
+    let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
+    let _ = crate::runtime::pause_intensive_import_for_large_source(&mut project, source_bytes);
+    store.save_project(&project, true)?;
+    let project_id = project.project_id.clone();
+    drop(store);
+    let _ = index_project_media(state, &project_id);
+    log_line(
+        &state.log_path,
+        "info",
+        &format!("imported {} into {}", source.display(), project.project_id),
+    );
+    Ok(project)
+}
+
+fn append_video(project: &mut Project, source: &Path) -> String {
+    let media_id = new_id("media");
+    let file_name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "video.mp4".into());
+    project.media.push(MediaAsset {
+        media_id: media_id.clone(),
+        original_path: source.display().to_string(),
+        file_name,
+        proxy_path: None,
+        audio_path: None,
+        thumbnail_path: None,
+        waveform: Vec::new(),
+        probe: None,
+        imported_at: now_iso(),
+        scenes: Vec::new(),
+        silences: Vec::new(),
+    });
+    project.sequences.push(Sequence {
+        sequence_id: new_id("seq"),
+        name: "Assembly".into(),
+        clips: vec![SequenceClip {
+            media_id: media_id.clone(),
+            start_ms: 0,
+            end_ms: 0,
+        }],
+        moment_id: String::new(),
+        variation: String::new(),
+        aspect_ratio: String::new(),
+        caption_theme: String::new(),
+        export_preset: String::new(),
+        captions: vec![crate::editor::opening_caption(0)],
+        changes: Vec::new(),
+        preview_path: None,
+        source_start_ms: 0,
+        source_end_ms: 0,
+        editor: crate::editor::seed_assembly(&media_id, 0),
+    });
+    media_id
+}
+
+pub fn edit_timeline(
+    state: &AppState,
+    project_id: &str,
+    edit: TimelineEdit,
+) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let index = project
+        .sequences
+        .iter()
+        .position(|sequence| sequence.variation.is_empty() && sequence.moment_id.is_empty())
+        .ok_or_else(|| DesktopError::Message("Import a video before editing.".into()))?;
+    if edit.op == "save_version" {
+        record_version(&mut project, "Saved this edit");
+        record_action(
+            &mut project,
+            "save_version",
+            json!({ "label": "Saved this edit" }),
+        );
+        project.touch();
+        store.save_project(&project, true)?;
+        log_line(
+            &state.log_path,
+            "info",
+            "saved this edit locally; no model was called",
+        );
+        return Ok(project);
+    }
+    if edit.op == "trim" {
+        let duration_ms = project.sequences[index].editor.clips.iter()
+            .find(|clip| clip.clip_id == edit.clip_id)
+            .and_then(|clip| project.media.iter().find(|media| media.media_id == clip.media_id))
+            .and_then(|media| media.probe.as_ref())
+            .map(|probe| probe.duration_ms)
+            .ok_or_else(|| DesktopError::Message("A scanned clip is required to trim.".into()))?;
+        crate::editor::trim(&mut project.sequences[index], &edit, duration_ms)?;
+    } else {
+        crate::editor::apply(&mut project.sequences[index], &edit)?;
+    }
+    project.touch();
+    store.save_project(&project, false)?;
+    Ok(project)
+}
+
+pub fn export_video(state: &AppState, project_id: &str, media_id: &str) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let media = project
+        .media
+        .iter()
+        .find(|item| item.media_id == media_id)
+        .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+    if media.probe.is_none() {
+        return Err(DesktopError::Message(
+            "Probe the video before exporting.".into(),
+        ));
+    }
+    Orchestrator.enqueue(&mut project, media_id, &crate::runtime::plan_export());
+    store.save_project(&project, true)?;
+    let project_id = project.project_id.clone();
+    drop(store);
+    let _ = index_project_media(state, &project_id);
+    Ok(project)
+}
+
+pub fn ask_tippy(state: &AppState, project_id: Option<&str>, text: &str) -> crate::ai::TippyReply {
+    log_line(
+        &state.log_path,
+        "info",
+        "tippy composer submitted; no model was called",
+    );
+    if let Some(project_id) = project_id {
+        let loaded = {
+            let store = lock(&state.store);
+            store.load_project(project_id)
+        };
+        if let Ok(project) = loaded {
+            if let Some((message, hits)) =
+                crate::speech::answer_question(&project.transcript.segments, text)
+            {
+                log_line(
+                    &state.log_path,
+                    "info",
+                    "answered from the local transcript",
+                );
+                return crate::ai::TippyReply {
+                    connected: false,
+                    handled: true,
+                    message,
+                    hits: hits
+                        .into_iter()
+                        .map(|hit| crate::ai::TippyHit {
+                            segment_id: hit.segment_id,
+                            start_ms: hit.start_ms,
+                            end_ms: hit.end_ms,
+                            text: hit.text,
+                        })
+                        .collect(),
+                };
+            }
+            if crate::shorts::asks_for_four_shorts(text) {
+                return match queue_four_shorts(state, project_id) {
+                    Ok((_project, message)) => {
+                        log_line(
+                            &state.log_path,
+                            "info",
+                            "queued local shorts; no model was called",
+                        );
+                        crate::ai::TippyReply {
+                            connected: false,
+                            handled: true,
+                            message,
+                            hits: Vec::new(),
+                        }
+                    }
+                    Err(err) => crate::ai::TippyReply {
+                        connected: false,
+                        handled: true,
+                        message: err.to_string(),
+                        hits: Vec::new(),
+                    },
+                };
+            }
+            if let Some((message, start_ms, end_ms, moment_id)) =
+                crate::scout::answer_best_clips(&project.moments, text)
+            {
+                log_line(
+                    &state.log_path,
+                    "info",
+                    "answered from the local moment shortlist",
+                );
+                let hits = if moment_id.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crate::ai::TippyHit {
+                        segment_id: moment_id,
+                        start_ms,
+                        end_ms,
+                        text: message.clone(),
+                    }]
+                };
+                return crate::ai::TippyReply {
+                    connected: false,
+                    handled: true,
+                    message,
+                    hits,
+                };
+            }
+        }
+    }
+    let reply = crate::ai::submit_tippy_message(text);
+    crate::ai::TippyReply {
+        handled: false,
+        hits: Vec::new(),
+        ..reply
+    }
+}
+
+pub fn cancel_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
+    if let Some(flag) = lock(&state.cancels).get(job_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    if let Some(job) = project.jobs.iter_mut().find(|job| job.job_id == job_id) {
+        if !job.state.is_terminal() && job.state != JobState::Running {
+            job.state = JobState::Cancelled;
+            job.message = "Cancelled".into();
+            job.completed_at = Some(now_iso());
+        }
+    }
+    refresh_dependency_states(&mut project.jobs);
+    project.touch();
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+pub fn pause_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let Some(index) = project.jobs.iter().position(|job| job.job_id == job_id) else {
+        return Err(DesktopError::Message(
+            "that task is not in the project".into(),
+        ));
+    };
+    if project.jobs[index].state == JobState::Running {
+        lock(&state.pauses).insert(job_id.to_string());
+        if let Some(flag) = lock(&state.cancels).get(job_id) {
+            flag.store(true, Ordering::Relaxed);
+            return Ok(project);
+        }
+        lock(&state.pauses).remove(job_id);
+    }
+    if !crate::team::mark_paused(&mut project.jobs[index]) {
+        return Ok(project);
+    }
+    refresh_dependency_states(&mut project.jobs);
+    project.touch();
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
+    lock(&state.pauses).remove(job_id);
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let Some(index) = project.jobs.iter().position(|job| job.job_id == job_id) else {
+        return Err(DesktopError::Message(
+            "that task is not in the project".into(),
+        ));
+    };
+    let dependencies_met = crate::jobs::dependencies_satisfied(&project.jobs, &project.jobs[index]);
+    if !crate::team::mark_resumed(&mut project.jobs[index], dependencies_met) {
+        return Ok(project);
+    }
+    refresh_dependency_states(&mut project.jobs);
+    project.touch();
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let Some(index) = project.jobs.iter().position(|job| job.job_id == job_id) else {
+        return Err(DesktopError::Message(
+            "that task is not in the project".into(),
+        ));
+    };
+    if !crate::team::mark_retried(&mut project.jobs[index]) {
+        return Ok(project);
+    }
+    refresh_dependency_states(&mut project.jobs);
+    project.touch();
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+struct Claimed {
+    job_id: String,
+    job_type: String,
+    media_id: String,
+    subject_id: String,
+    input: PathBuf,
+    duration_ms: u64,
+    has_audio: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+pub fn run_pending(
+    state: &AppState,
+    project_id: &str,
+    on_update: &mut dyn FnMut(&Project, &BusEvent),
+) -> Result<(), String> {
+    loop {
+        let batch = match claim_batch(state, project_id) {
+            Ok(batch) if batch.is_empty() => break,
+            Ok(batch) => batch,
+            Err(err) => return Err(err.to_string()),
+        };
+        for claimed in &batch {
+            publish(state, project_id, &claimed.job_id, on_update);
+        }
+        let finished = if batch.len() == 1 {
+            let claimed = &batch[0];
+            let started = Instant::now();
+            let outcome = crate::media::with_cancel(claimed.cancel.clone(), || {
+                execute(state, project_id, claimed, on_update)
+            });
+            vec![(outcome, started.elapsed().as_secs_f64() * 1000.0)]
+        } else {
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for claimed in &batch {
+                    handles.push(scope.spawn(|| {
+                        let started = Instant::now();
+                        let outcome = crate::media::with_cancel(claimed.cancel.clone(), || {
+                            execute(state, project_id, claimed, &mut |_project, _event| {})
+                        });
+                        (outcome, started.elapsed().as_secs_f64() * 1000.0)
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle
+                            .join()
+                            .unwrap_or_else(|_| (Err("short worker stopped".into()), 0.0))
+                    })
+                    .collect()
+            })
+        };
+        for (claimed, (outcome, elapsed_ms)) in batch.iter().zip(finished) {
+            finalize(state, project_id, claimed, outcome, elapsed_ms);
+            publish(state, project_id, &claimed.job_id, on_update);
+        }
+    }
+    let _ = index_project_media(state, project_id);
+    Ok(())
+}
+
+fn claim_batch(state: &AppState, project_id: &str) -> DesktopResult<Vec<Claimed>> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let changed = refresh_dependency_states(&mut project.jobs);
+    let indexes = crate::runtime::runnable_batch(&project.jobs, crate::runtime::parallel_limit());
+    if indexes.is_empty() {
+        if changed {
+            project.touch();
+            store.save_project(&project, true)?;
+        }
+        return Ok(Vec::new());
+    }
+    let mut claimed = Vec::new();
+    for index in indexes {
+        let media_id = project.jobs[index].media_id.clone();
+        let job_id = project.jobs[index].job_id.clone();
+        let job_type = project.jobs[index].job_type.clone();
+        let subject_id = project.jobs[index].subject_id.clone();
+        let media = project.media.iter().find(|item| item.media_id == media_id);
+        let input = media
+            .map(|item| PathBuf::from(&item.original_path))
+            .unwrap_or_default();
+        let duration_ms = media
+            .and_then(|item| item.probe.as_ref())
+            .map(|probe| probe.duration_ms)
+            .unwrap_or(0);
+        let has_audio = media
+            .and_then(|item| item.probe.as_ref())
+            .map(ProbeInfo::has_audio)
+            .unwrap_or(true);
+        let cancel = Arc::new(AtomicBool::new(false));
+        lock(&state.cancels).insert(job_id.clone(), cancel.clone());
+        project.jobs[index].state = JobState::Running;
+        project.jobs[index].started_at = Some(now_iso());
+        project.jobs[index].message = running_message(&job_type).into();
+        claimed.push(Claimed {
+            job_id,
+            job_type,
+            media_id,
+            subject_id,
+            input,
+            duration_ms,
+            has_audio,
+            cancel,
+        });
+    }
+    project.touch();
+    store.save_project(&project, true)?;
+    Ok(claimed)
+}
+
+fn execute(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+    on_update: &mut dyn FnMut(&Project, &BusEvent),
+) -> Result<Execution, String> {
+    let root = lock(&state.store).root().to_path_buf();
+    let folder = derived_dir(&root, project_id, &claimed.media_id);
+    let mut last_tick = Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
+    let mut report = |fraction: f64| {
+        if last_tick.elapsed() < std::time::Duration::from_millis(180) && fraction < 0.99 {
+            return;
+        }
+        last_tick = Instant::now();
+        if let Ok(store) = state.store.lock() {
+            if let Ok(mut project) = store.load_project(project_id) {
+                if let Some(job) = project
+                    .jobs
+                    .iter_mut()
+                    .find(|job| job.job_id == claimed.job_id)
+                {
+                    job.progress = fraction;
+                    job.message = running_message(&claimed.job_type).into();
+                }
+                project.touch();
+                let _ = store.save_project(&project, false);
+                let event = project
+                    .jobs
+                    .iter()
+                    .find(|job| job.job_id == claimed.job_id)
+                    .map(|job| BusEvent::job(project_id, job));
+                drop(store);
+                if let Some(event) = event {
+                    on_update(&project, &event);
+                }
+            }
+        }
+    };
+    match claimed.job_type.as_str() {
+        "probe_media" => {
+            // Reuse a valid prior probe for the same media to avoid repeated ffprobe I/O.
+            if let Ok(project) = lock(&state.store).load_project(project_id) {
+                if let Some(existing) = project
+                    .media
+                    .iter()
+                    .find(|media| media.media_id == claimed.media_id)
+                    .and_then(|media| media.probe.clone())
+                {
+                    report(1.0);
+                    return Ok(Execution::Probe(existing));
+                }
+            }
+            let probe = state
+                .engine
+                .probe(&claimed.input)
+                .map_err(|err| err.to_string())?;
+            report(1.0);
+            Ok(Execution::Probe(probe))
+        }
+        "create_proxy" => {
+            let output = folder.join("proxy.mp4");
+            state
+                .engine
+                .create_proxy(
+                    &claimed.input,
+                    &output,
+                    claimed.duration_ms,
+                    claimed.has_audio,
+                    &mut report,
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(Execution::Proxy(output))
+        }
+        "extract_audio" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Audio { path: None, peaks: Vec::new() });
+            }
+            let output = folder.join("audio.wav");
+            state
+                .engine
+                .extract_audio(&claimed.input, &output)
+                .map_err(|err| err.to_string())?;
+            let peaks = waveform_peaks(&output, 96).map_err(|err| err.to_string())?;
+            report(1.0);
+            Ok(Execution::Audio {
+                path: Some(output),
+                peaks,
+            })
+        }
+        "create_thumbnail" => {
+            let output = folder.join("thumb.png");
+            let at = if claimed.duration_ms > 500 { 400 } else { 0 };
+            state
+                .engine
+                .create_thumbnail(&claimed.input, &output, at)
+                .map_err(|err| err.to_string())?;
+            report(1.0);
+            Ok(Execution::Thumbnail(output))
+        }
+        "detect_scenes" => {
+            let scenes = state
+                .engine
+                .detect_scenes(&claimed.input, claimed.duration_ms)
+                .map_err(|err| err.to_string())?;
+            let mut stored = Vec::new();
+            for (index, mut scene) in scenes.into_iter().take(8).enumerate() {
+                let output = folder.join(format!("scene-{index}.png"));
+                if state
+                    .engine
+                    .create_thumbnail(&claimed.input, &output, scene.start_ms)
+                    .is_ok()
+                {
+                    scene.thumbnail_path = Some(output.display().to_string());
+                }
+                stored.push(scene);
+                report((index as f64 + 1.0) / 8.0);
+            }
+            Ok(Execution::Scenes(stored))
+        }
+        "detect_silence" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Silences(Vec::new()));
+            }
+            let audio = stored_path(state, project_id, &claimed.media_id, true)?;
+            let silences = state
+                .engine
+                .detect_silence(&audio, claimed.duration_ms)
+                .map_err(|err| err.to_string())?;
+            report(1.0);
+            Ok(Execution::Silences(silences))
+        }
+        "transcribe_media" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Transcript(Vec::new()));
+            }
+            let speech_wav = folder.join("speech.wav");
+            state
+                .engine
+                .extract_speech(&claimed.input, &speech_wav)
+                .map_err(|err| err.to_string())?;
+            let utterances = state
+                .speech
+                .transcribe(&speech_wav)
+                .map_err(|err| err.to_string())?;
+            report(1.0);
+            Ok(Execution::Transcript(crate::speech::segments_from(
+                utterances,
+            )))
+        }
+        "scout_moments" => {
+            let material = load_scout_material(state, project_id, &claimed.media_id)?;
+            let mut moments = crate::scout::rank_moments(&crate::scout::ScoutInput {
+                media_id: &claimed.media_id,
+                duration_ms: material.duration_ms,
+                segments: &material.segments,
+                scenes: &material.scenes,
+                silences: &material.silences,
+                waveform: &material.waveform,
+            });
+            let total = moments.len().max(1);
+            for (index, moment) in moments.iter_mut().enumerate() {
+                let output = folder.join(format!("moment-{index}.png"));
+                let at = moment.start_ms.min(material.duration_ms.saturating_sub(1));
+                if state
+                    .engine
+                    .create_thumbnail(&claimed.input, &output, at)
+                    .is_ok()
+                {
+                    moment.preview_path = Some(output.display().to_string());
+                }
+                report((index as f64 + 1.0) / total as f64);
+            }
+            Ok(Execution::Moments(moments))
+        }
+        "create_short" => {
+            let built = build_short_sequences(state, project_id, &claimed.subject_id)?;
+            let mut tippy = built.tippy;
+            let output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
+            render_current(state, claimed, &tippy, &output, &mut report)?;
+            tippy.preview_path = Some(output.display().to_string());
+            report(1.0);
+            Ok(Execution::Shorts(vec![built.original, tippy]))
+        }
+        "refresh_short" => {
+            let sequence = load_sequence(state, project_id, &claimed.subject_id)?;
+            let output = folder.join(format!("short-{}.mp4", sequence.sequence_id));
+            render_current(state, claimed, &sequence, &output, &mut report)?;
+            report(1.0);
+            Ok(Execution::Preview {
+                sequence_id: sequence.sequence_id,
+                path: output,
+            })
+        }
+        "export_short" => {
+            let sequence = load_sequence(state, project_id, &claimed.subject_id)?;
+            let output = root
+                .join("projects")
+                .join(project_id)
+                .join("derived")
+                .join("exports")
+                .join(format!("{}.mp4", sequence.sequence_id));
+            render_current(state, claimed, &sequence, &output, &mut report)?;
+            Ok(Execution::Export {
+                path: output,
+                sequence_id: sequence.sequence_id,
+            })
+        }
+        "create_export" => {
+            let output = root
+                .join("projects")
+                .join(project_id)
+                .join("derived")
+                .join("exports")
+                .join(format!("{}.mp4", claimed.job_id));
+            state
+                .engine
+                .export_video(
+                    &claimed.input,
+                    &output,
+                    claimed.duration_ms,
+                    claimed.has_audio,
+                    &mut report,
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(Execution::Export {
+                path: output,
+                sequence_id: String::new(),
+            })
+        }
+        "package_content" => {
+            let project = lock(&state.store)
+                .load_project(project_id)
+                .map_err(|err| err.to_string())?;
+            let sequences = goal_sequences(&project, &claimed.job_id);
+            let drafts = crate::team::draft_packages(&sequences, &project.moments);
+            log_line(
+                &state.log_path,
+                "info",
+                "packaged locally; no model was called",
+            );
+            report(1.0);
+            Ok(Execution::Package(drafts))
+        }
+        "qa_content" => {
+            let project = lock(&state.store)
+                .load_project(project_id)
+                .map_err(|err| err.to_string())?;
+            let sequences = goal_sequences(&project, &claimed.job_id);
+            let findings = crate::team::draft_findings(&sequences, |sequence| {
+                sequence
+                    .preview_path
+                    .as_ref()
+                    .is_some_and(|path| Path::new(path).is_file())
+            });
+            log_line(
+                &state.log_path,
+                "info",
+                "checked shorts locally; no model was called",
+            );
+            report(1.0);
+            Ok(Execution::Qa(findings))
+        }
+        other => Err(format!(
+            "{other} is registered but not running in this phase"
+        )),
+    }
+}
+
+enum Execution {
+    Probe(ProbeInfo),
+    Proxy(PathBuf),
+    Audio { path: Option<PathBuf>, peaks: Vec<f32> },
+    Thumbnail(PathBuf),
+    Scenes(Vec<crate::media::SceneSpan>),
+    Silences(Vec<crate::media::SilenceSpan>),
+    Transcript(Vec<crate::project::TranscriptSegment>),
+    Moments(Vec<crate::project::Moment>),
+    Shorts(Vec<Sequence>),
+    Preview { sequence_id: String, path: PathBuf },
+    Export { path: PathBuf, sequence_id: String },
+    Package(Vec<crate::project::PackageDraft>),
+    Qa(Vec<crate::project::QaFinding>),
+}
+
+struct ScoutMaterial {
+    duration_ms: u64,
+    segments: Vec<crate::project::TranscriptSegment>,
+    scenes: Vec<crate::media::SceneSpan>,
+    silences: Vec<crate::media::SilenceSpan>,
+    waveform: Vec<f32>,
+}
+
+fn load_scout_material(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> Result<ScoutMaterial, String> {
+    let store = lock(&state.store);
+    let project = store
+        .load_project(project_id)
+        .map_err(|err| err.to_string())?;
+    let media = project
+        .media
+        .iter()
+        .find(|item| item.media_id == media_id)
+        .ok_or_else(|| "that video is not in the project".to_string())?;
+    let duration_ms = media
+        .probe
+        .as_ref()
+        .map(|probe| probe.duration_ms)
+        .unwrap_or(0);
+    Ok(ScoutMaterial {
+        duration_ms,
+        segments: project.transcript.segments.clone(),
+        scenes: media.scenes.clone(),
+        silences: media.silences.clone(),
+        waveform: media.waveform.clone(),
+    })
+}
+
+fn stored_path(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+    audio: bool,
+) -> Result<PathBuf, String> {
+    let store = lock(&state.store);
+    let project = store
+        .load_project(project_id)
+        .map_err(|err| err.to_string())?;
+    let media = project
+        .media
+        .iter()
+        .find(|item| item.media_id == media_id)
+        .ok_or_else(|| "that video is not in the project".to_string())?;
+    let path = if audio {
+        media.audio_path.clone()
+    } else {
+        media.proxy_path.clone()
+    };
+    path.map(PathBuf::from)
+        .ok_or_else(|| "the audio pass has not finished".to_string())
+}
+
+fn finalize(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+    outcome: Result<Execution, String>,
+    elapsed_ms: f64,
+) {
+    let store = lock(&state.store);
+    let Ok(mut project) = store.load_project(project_id) else {
+        return;
+    };
+    let cancelled = claimed.cancel.load(Ordering::Relaxed)
+        || matches!(outcome.as_ref(), Err(message) if message == "cancelled");
+    let transcribed = !cancelled && claimed.job_type == "transcribe_media" && outcome.is_ok();
+    let made_short = !cancelled && claimed.job_type == "create_short" && outcome.is_ok();
+    let moment_count = match outcome.as_ref() {
+        Ok(Execution::Moments(moments)) if !cancelled => moments.len(),
+        _ => 0,
+    };
+    let Some(index) = project
+        .jobs
+        .iter()
+        .position(|job| job.job_id == claimed.job_id)
+    else {
+        return;
+    };
+    let pause_requested = lock(&state.pauses).remove(&claimed.job_id);
+    let result_line = match outcome.as_ref() {
+        Ok(Execution::Package(drafts)) => drafts
+            .iter()
+            .map(|draft| draft.title.clone())
+            .collect::<Vec<_>>()
+            .join(" · "),
+        Ok(Execution::Qa(findings)) => findings
+            .iter()
+            .map(|finding| finding.summary.clone())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    };
+    if cancelled && pause_requested {
+        project.jobs[index].state = JobState::Paused;
+        project.jobs[index].message = "Paused".into();
+        project.jobs[index].error = None;
+        project.jobs[index].completed_at = None;
+    } else if cancelled {
+        project.jobs[index].state = JobState::Cancelled;
+        project.jobs[index].message = "Cancelled".into();
+        project.jobs[index].error = None;
+        project.jobs[index].completed_at = Some(now_iso());
+    } else {
+        match outcome {
+            Ok(execution) => {
+                apply_execution(&mut project, &claimed.media_id, execution);
+                project.jobs[index].state = JobState::Completed;
+                project.jobs[index].progress = 1.0;
+                project.jobs[index].message = if result_line.is_empty() {
+                    "Done".into()
+                } else {
+                    result_line
+                };
+                project.jobs[index].error = None;
+                project.jobs[index].completed_at = Some(now_iso());
+                record_action(
+                    &mut project,
+                    &claimed.job_type,
+                    json!({ "jobId": claimed.job_id, "mediaId": claimed.media_id }),
+                );
+                if claimed.job_type == "create_export" {
+                    record_version(&mut project, "Exported video");
+                }
+                if claimed.job_type == "transcribe_media" {
+                    record_version(&mut project, "Transcribed video");
+                }
+                if claimed.job_type == "scout_moments" {
+                    record_version(&mut project, "Scouted moments");
+                }
+                if claimed.job_type == "create_short" {
+                    record_version(&mut project, "Created a Short");
+                }
+                if claimed.job_type == "export_short" {
+                    record_version(&mut project, "Exported a Short");
+                }
+                if claimed.job_type == "package_content" {
+                    record_version(&mut project, "Prepared a title and hook");
+                }
+                if claimed.job_type == "qa_content" {
+                    record_version(&mut project, "Checked the Shorts");
+                }
+            }
+            Err(message) => {
+                project.jobs[index].state = JobState::Failed;
+                project.jobs[index].error = Some(trim_message(&message));
+                project.jobs[index].message = "Failed".into();
+                project.jobs[index].completed_at = Some(now_iso());
+            }
+        }
+    }
+    refresh_dependency_states(&mut project.jobs);
+    project.touch();
+    let _ = store.save_project(&project, true);
+    drop(store);
+    lock(&state.cancels).remove(&claimed.job_id);
+    if let Ok(meter) = state.meter.lock() {
+        let _ = meter.record(CostEntry {
+            project_id: project_id.into(),
+            kind: "local_process_ms".into(),
+            amount: elapsed_ms,
+            at: now_iso(),
+        });
+        if claimed.job_type == "create_export" {
+            let _ = meter.record(CostEntry {
+                project_id: project_id.into(),
+                kind: "export".into(),
+                amount: 1.0,
+                at: now_iso(),
+            });
+        }
+        if transcribed {
+            let _ = meter.record(CostEntry {
+                project_id: project_id.into(),
+                kind: "transcription_ms".into(),
+                amount: claimed.duration_ms as f64,
+                at: now_iso(),
+            });
+        }
+        if moment_count > 0 {
+            let _ = meter.record(CostEntry {
+                project_id: project_id.into(),
+                kind: "moments".into(),
+                amount: moment_count as f64,
+                at: now_iso(),
+            });
+        }
+        if made_short {
+            let _ = meter.record(CostEntry {
+                project_id: project_id.into(),
+                kind: "shorts".into(),
+                amount: 1.0,
+                at: now_iso(),
+            });
+        }
+    }
+    log_line(
+        &state.log_path,
+        "info",
+        &format!("{project_id} {} finished", claimed.job_type),
+    );
+}
+
+fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) {
+    match execution {
+        Execution::Probe(probe) => {
+            let duration = probe.duration_ms;
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.probe = Some(probe);
+            }
+            for sequence in &mut project.sequences {
+                for clip in &mut sequence.clips {
+                    if clip.media_id == media_id && clip.end_ms == 0 {
+                        clip.end_ms = duration;
+                    }
+                }
+                crate::editor::materialize(sequence, media_id, duration);
+            }
+        }
+        Execution::Proxy(path) => {
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.proxy_path = Some(path.display().to_string());
+            }
+        }
+        Execution::Audio { path, peaks } => {
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.audio_path = path.map(|path| path.display().to_string());
+                media.waveform = peaks;
+            }
+        }
+        Execution::Thumbnail(path) => {
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.thumbnail_path = Some(path.display().to_string());
+            }
+        }
+        Execution::Scenes(scenes) => {
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.scenes = scenes;
+            }
+        }
+        Execution::Silences(silences) => {
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.silences = silences;
+            }
+        }
+        Execution::Transcript(segments) => {
+            project.transcript.media_id = media_id.into();
+            project.transcript.segments = segments;
+        }
+        Execution::Moments(moments) => {
+            project.moments.retain(|moment| moment.media_id != media_id);
+            project.moments.extend(moments);
+        }
+        Execution::Shorts(sequences) => {
+            let moment_ids: Vec<String> = sequences
+                .iter()
+                .map(|sequence| sequence.moment_id.clone())
+                .filter(|moment_id| !moment_id.is_empty())
+                .collect();
+            project.sequences.retain(|sequence| {
+                sequence.moment_id.is_empty()
+                    || !moment_ids
+                        .iter()
+                        .any(|moment_id| moment_id == &sequence.moment_id)
+            });
+            project.sequences.extend(sequences);
+        }
+        Execution::Preview { sequence_id, path } => {
+            if let Some(sequence) = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.sequence_id == sequence_id)
+            {
+                sequence.preview_path = Some(path.display().to_string());
+            }
+        }
+        Execution::Export { path, sequence_id } => {
+            project.exports.push(ExportRecord {
+                export_id: new_id("exp"),
+                media_id: media_id.into(),
+                path: path.display().to_string(),
+                created_at: now_iso(),
+                sequence_id,
+            });
+        }
+        Execution::Package(_) | Execution::Qa(_) => {}
+    }
+}
+
+fn goal_sequences(project: &Project, job_id: &str) -> Vec<Sequence> {
+    let moment_ids = moment_ids_for(project, job_id);
+    project
+        .sequences
+        .iter()
+        .filter(|sequence| {
+            sequence.variation == crate::shorts::VARIATION_TIPPY
+                && moment_ids
+                    .iter()
+                    .any(|moment_id| moment_id == &sequence.moment_id)
+        })
+        .cloned()
+        .collect()
+}
+
+fn moment_ids_for(project: &Project, job_id: &str) -> Vec<String> {
+    let Some(job) = project.jobs.iter().find(|job| job.job_id == job_id) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    let mut pending = job.dependencies.clone();
+    while let Some(dependency_id) = pending.pop() {
+        let Some(parent) = project.jobs.iter().find(|job| job.job_id == dependency_id) else {
+            continue;
+        };
+        if parent.job_type == "create_short" && !parent.subject_id.is_empty() {
+            if !ids.contains(&parent.subject_id) {
+                ids.push(parent.subject_id.clone());
+            }
+        } else {
+            pending.extend(parent.dependencies.clone());
+        }
+    }
+    ids
+}
+
+fn publish(
+    state: &AppState,
+    project_id: &str,
+    job_id: &str,
+    on_update: &mut dyn FnMut(&Project, &BusEvent),
+) {
+    let Ok(store) = state.store.lock() else {
+        return;
+    };
+    let Ok(project) = store.load_project(project_id) else {
+        return;
+    };
+    let Some(job) = project.jobs.iter().find(|job| job.job_id == job_id) else {
+        return;
+    };
+    let event = BusEvent::job(project_id, job);
+    drop(store);
+    on_update(&project, &event);
+}
+
+fn running_message(job_type: &str) -> &'static str {
+    match job_type {
+        "probe_media" => "Reading media",
+        "create_proxy" => "Creating proxy",
+        "extract_audio" => "Building waveform",
+        "create_thumbnail" => "Creating thumbnail",
+        "detect_scenes" => "Detecting scenes",
+        "detect_silence" => "Detecting silence",
+        "transcribe_media" => "Transcribing",
+        "scout_moments" => "Finding moments",
+        "create_short" => "Making a Short",
+        "refresh_short" => "Updating the Short",
+        "export_short" => "Exporting a Short",
+        "create_export" => "Exporting",
+        "package_content" => "Writing a title and hook",
+        "qa_content" => "Checking the Short",
+        _ => "Working",
+    }
+}
+
+fn trim_message(message: &str) -> String {
+    let trimmed = message.trim();
+    if trimmed.chars().count() <= 500 {
+        return trimmed.to_string();
+    }
+    trimmed.chars().take(500).collect()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+pub fn ingest_scanner_job(state: &AppState, job: &crate::scanner_library::ScannerJob) -> DesktopResult<()> {
+    let rows = crate::scanner_library::load_encounters(job)?;
+    let ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
+    let assets = crate::scanner_library::director_assets(&job.root, &ids).into_iter()
+        .filter_map(|(id, path)| state.engine.probe(&path).ok()
+            .map(|probe| (id, path.to_string_lossy().into_owned(), probe))).collect();
+    lock(&state.library).ingest_scanner(&job.source.to_string_lossy(), rows, assets)
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssemblyLayout {
+    layout: String,
+    facecam: String,
+    gameplay: String,
+    camera_size: Option<f64>,
+    camera_x: Option<f64>,
+    camera_y: Option<f64>,
+    caption_font: Option<String>,
+    caption_color: Option<String>,
+    caption_position: Option<String>,
+    caption_outline: Option<f64>,
+    caption_shadow: Option<f64>,
+    audio_gain: Option<f64>,
+    audio_muted: Option<bool>,
+    fade_in_ms: Option<f64>,
+    fade_out_ms: Option<f64>,
+    audio_track: Option<u32>,
+    camera_source: Option<serde_json::Value>,
+    audio_source: Option<serde_json::Value>,
+}
+
+struct DirectorRun<'a> {
+    state: &'a AppState,
+    key: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl<'a> DirectorRun<'a> {
+    fn start(state: &'a AppState, project_id: &str) -> DesktopResult<Self> {
+        let key = format!("director:{project_id}");
+        let mut active = lock(&state.cancels);
+        if active.contains_key(&key) {
+            return Err(DesktopError::Message("A Director render is already running for this project.".into()));
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        active.insert(key.clone(), Arc::clone(&cancelled));
+        Ok(Self { state, key, cancelled })
+    }
+
+    fn check(&self) -> DesktopResult<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err(DesktopError::Message("Director render cancelled.".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for DirectorRun<'_> {
+    fn drop(&mut self) {
+        lock(&self.state.cancels).remove(&self.key);
+    }
+}
+
+pub fn cancel_director_render(state: &AppState, project_id: &str) {
+    if let Some(flag) = lock(&state.cancels).get(&format!("director:{project_id}")) {
+        flag.store(true, Ordering::Release);
+    }
+}
+
+fn remove_director_partial(directory: &Path) {
+    for name in ["captions.srt", "vertical.ass", "horizontal.ass", "vertical.mp4",
+                 "horizontal.mp4", "director-render.json", "thumbnail.jpg"] {
+        let _ = std::fs::remove_file(directory.join(name));
+    }
+    let _ = std::fs::remove_dir(directory);
+}
+
+fn run_director_worker(
+    worker: &Path, request: &Path, output: &Path, log: &Path, run: &DirectorRun<'_>,
+) -> DesktopResult<()> {
+    let result = (|| {
+        run.check()?;
+        let stderr = std::fs::File::create(log)?;
+        let mut command = std::process::Command::new("node");
+        command.arg("--experimental-strip-types").arg(worker).arg(request)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(stderr);
+        #[cfg(unix)] {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn()?;
+        loop {
+            if let Err(error) = run.check() {
+                crate::sidecar::terminate_tree(&mut child);
+                return Err(error);
+            }
+            if let Some(status) = child.try_wait()? {
+                if status.success() {
+                    run.check()?;
+                    return Ok(());
+                }
+                let detail: String = std::fs::read_to_string(log).unwrap_or_default()
+                    .chars().take(1200).collect();
+                return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+    })();
+    let _ = std::fs::remove_file(log);
+    let _ = std::fs::remove_file(request);
+    if result.is_err() { remove_director_partial(output); }
+    result
+}
+
+pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, settings: AssemblyLayout, preview_only: bool) -> DesktopResult<Project> {
+    let error = |message: &str| DesktopError::Message(message.into());
+    if !matches!(orientation, "horizontal" | "vertical") {
+        return Err(error("Choose horizontal or vertical export."));
+    }
+    let run = DirectorRun::start(state, project_id)?;
+    let layout = if orientation == "horizontal" || settings.layout.is_empty() { "full" } else { &settings.layout };
+    if !matches!(layout, "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred") {
+        return Err(error("Choose a supported Director layout."));
+    }
+    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+        .ok_or_else(|| error("Configure the local Director checkout."))?;
+    let worker = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopAssembly.ts");
+    let (project, dir) = {
+        let store = lock(&state.store);
+        (store.load_project(project_id)?, store.project_dir(project_id)?.join("derived").join("director"))
+    };
+    let sequence = project.sequences.iter().find(|s| s.variation.is_empty() && s.moment_id.is_empty())
+        .ok_or_else(|| error("Import a recording before exporting a sequence."))?;
+    let mut clips: Vec<_> = sequence.editor.clips.iter().filter(|c| c.track == "v1").collect();
+    clips.sort_by_key(|clip| clip.timeline_in_ms);
+    let first = clips.first().ok_or_else(|| error("The sequence has no Video 1 clips."))?;
+    let media = project.media.iter().find(|m| m.media_id == first.media_id)
+        .ok_or_else(|| error("The source recording is unavailable."))?;
+    let probe = media.probe.as_ref().ok_or_else(|| error("Wait for the source recording to finish probing."))?;
+    let mut segments = Vec::new();
+    let mut captions = Vec::new();
+    let mut overlays = Vec::new();
+    let seconds = |ms: u64| ms as f64 / 1000.0;
+    let mut cursor = 0;
+    let mut last_source_end = 0;
+    let mut last_timeline_end = 0;
+    for clip in clips {
+        if clip.media_id != media.media_id || clip.source_out_ms > probe.duration_ms ||
+            clip.source_in_ms < last_source_end || clip.source_out_ms <= clip.source_in_ms ||
+            clip.timeline_in_ms < last_timeline_end {
+            return Err(error("Director requires ordered, non-overlapping clips from the same recording."));
+        }
+        let span = clip.source_out_ms - clip.source_in_ms;
+        let timeline_end = clip.timeline_in_ms.saturating_add(span);
+        segments.push(json!({
+            "startSec": seconds(clip.source_in_ms), "endSec": seconds(clip.source_out_ms),
+            "layout": layout, "dropped": false, "reason": "Studio timeline",
+        }));
+        for cue in &sequence.captions {
+            let start = cue.start_ms.max(clip.timeline_in_ms);
+            let end = cue.end_ms.min(timeline_end);
+            if start < end && !cue.text.trim().is_empty() {
+                captions.push(json!({
+                    "startSec": seconds(cursor + start - clip.timeline_in_ms),
+                    "endSec": seconds(cursor + end - clip.timeline_in_ms), "text": cue.text,
+                }));
+            }
+        }
+        let overlay_start = sequence.editor.overlay_start_ms.max(clip.timeline_in_ms);
+        let overlay_end = sequence.editor.overlay_end_ms.min(timeline_end);
+        if overlay_start < overlay_end && !sequence.editor.overlay_text.trim().is_empty() {
+            overlays.push(json!({
+                "startSec": seconds(cursor + overlay_start - clip.timeline_in_ms),
+                "endSec": seconds(cursor + overlay_end - clip.timeline_in_ms),
+                "text": sequence.editor.overlay_text,
+            }));
+        }
+        cursor += span;
+        last_source_end = clip.source_out_ms;
+        last_timeline_end = timeline_end;
+    }
+    std::fs::create_dir_all(&dir)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let output_dir = dir.join(&id);
+    let request_path = dir.join(format!("{id}.json"));
+    crate::atomic::write_json(&request_path, &json!({
+        "source": media.original_path, "ownerId": project.owner_id, "consentId": id, "watchDesktop": true,
+        "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
+        "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
+        "facecam": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.facecam },
+        "gameplay": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.gameplay },
+        "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
+        "captionFont": settings.caption_font,
+        "captionColor": settings.caption_color,
+        "captionPosition": settings.caption_position,
+        "captionOutline": settings.caption_outline,
+        "captionShadow": settings.caption_shadow,
+        "audioGain": settings.audio_gain,
+        "audioMuted": settings.audio_muted,
+        "fadeInMs": settings.fade_in_ms,
+        "fadeOutMs": settings.fade_out_ms,
+        "audioTrack": settings.audio_track,
+        "cameraSource": settings.camera_source,
+        "audioSource": settings.audio_source,
+        "timeline": { "continuous": { "startSec": segments[0]["startSec"], "endSec": seconds(last_source_end) },
+            "segments": segments, "rendered": false },
+    }))?;
+    run_director_worker(&worker, &request_path, &output_dir, &dir.join(format!("{id}.log")), &run)?;
+    let output = output_dir.join(format!("{orientation}.mp4"));
+    if preview_only {
+        let store = lock(&state.store);
+        let mut updated = store.load_project(project_id)?;
+        let edited = updated.sequences.iter_mut().find(|item| item.sequence_id == sequence.sequence_id)
+            .ok_or_else(|| error("The edited sequence is unavailable."))?;
+        edited.preview_path = Some(output.to_string_lossy().into_owned());
+        store.save_project(&updated, false)?;
+        return Ok(updated);
+    }
+    let dimensions = state.engine.probe(&output).map_err(|err| DesktopError::Message(err.to_string()))?;
+    let thumbnail = output_dir.join("thumbnail.jpg");
+    let _ = state.engine.create_thumbnail(&output, &thumbnail, 0);
+    if let Err(error) = run.check() {
+        remove_director_partial(&output_dir);
+        return Err(error);
+    }
+    let output_path = output.to_string_lossy();
+    let store = lock(&state.store);
+    let mut updated = store.load_project(project_id)?;
+    updated.exports.push(ExportRecord {
+        export_id: new_id("exp"), media_id: media.media_id.clone(), path: output_path.to_string(),
+        created_at: now_iso(), sequence_id: sequence.sequence_id.clone(),
+    });
+    record_version(&mut updated, "Rendered edited sequence");
+    updated.touch();
+    store.save_project(&updated, true)?;
+    lock(&state.library).index_director_project_export(project_id, &media.media_id, &output_path, &dimensions, &thumbnail, project.origin_encounter_id.as_deref())?;
+    Ok(updated)
+}
+
+fn encounter_range(item: &crate::library::LibraryItem, version: Option<&str>) -> DesktopResult<crate::library::EncounterBounds> {
+    let err = |message: &str| DesktopError::Message(message.into());
+    let row = item.encounter.as_ref().ok_or_else(|| err("Select a scanner encounter."))?;
+    let (start_sec, end_sec) = if let Some(version_id) = version {
+        let edit = row.editorial.as_ref().and_then(|value| value.get("versions"))
+            .and_then(|value| value.as_array())
+            .and_then(|versions| versions.iter().find(|value| value.get("id").and_then(|v| v.as_str()) == Some(version_id)))
+            .ok_or_else(|| err("This version is unavailable."))?;
+        (edit.get("startSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds."))?,
+         edit.get("endSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds."))?)
+    } else if let Some(bounds) = &item.encounter_bounds {
+        (bounds.start_sec, bounds.end_sec)
+    } else { (row.start_sec, row.end_sec) };
+    if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec - start_sec < 1.0 ||
+        end_sec - start_sec > 120.0 || (version.is_some() && (start_sec < row.start_sec || end_sec > row.end_sec)) {
+        return Err(err("Choose a valid 1–120 second encounter range."));
+    }
+    Ok(crate::library::EncounterBounds { start_sec, end_sec })
+}
+
+pub fn decide_highlight(
+    state: &AppState, item_id: &str, decision: Option<String>, version: Option<String>,
+) -> DesktopResult<crate::library::LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    let record = if let Some(decision) = decision {
+        if !matches!(decision.as_str(), "approved" | "rejected") {
+            return Err(DesktopError::Message("Choose Approve or Reject.".into()));
+        }
+        let item = library.snapshot().items.into_iter()
+            .find(|item| item.id == item_id && !item.trashed_at.is_some())
+            .ok_or_else(|| DesktopError::Message("The active encounter is unavailable.".into()))?;
+        let bounds = encounter_range(&item, version.as_deref())?;
+        Some(crate::library::EncounterDecision { decision, version, bounds, decided_at: now_iso() })
+    } else { None };
+    library.save_encounter_decision(item_id, record)
+}
+
+pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&str>) -> DesktopResult<Project> {
+    let item = lock(&state.library).snapshot().items.into_iter()
+        .find(|item| item.id == item_id && item.trashed_at.is_none())
+        .ok_or_else(|| DesktopError::Message("The active encounter is unavailable.".into()))?;
+    let range = encounter_range(&item, version)?;
+    let row = item.encounter.as_ref().ok_or_else(|| DesktopError::Message("Select a scanner encounter.".into()))?;
+    let source = Path::new(&item.source_path);
+    let probe = state.engine.probe(source).map_err(|err| DesktopError::Message(err.to_string()))?;
+    let start = (range.start_sec * 1000.0).round() as u64;
+    let end = (range.end_sec * 1000.0).round() as u64;
+    if end > probe.duration_ms {
+        return Err(DesktopError::Message("The highlight extends past the recording.".into()));
+    }
+    let title: String = item.title.chars().take(80).collect();
+    let mut project = Project::create(&title, &state.account.owner_id);
+    project.origin_encounter_id = Some(row.id.clone());
+    let media_id = append_video(&mut project, source);
+    project.media[0].probe = Some(probe);
+    project.media[0].thumbnail_path = item.thumbnail_path;
+    let sequence = &mut project.sequences[0];
+    sequence.clips[0].start_ms = start;
+    sequence.clips[0].end_ms = end;
+    sequence.editor = crate::editor::seed_assembly(&media_id, end - start);
+    sequence.editor.clips.retain(|clip| matches!(clip.track.as_str(), "v1" | "a1"));
+    for clip in &mut sequence.editor.clips {
+        clip.source_in_ms = start;
+        clip.source_out_ms = end;
+    }
+    sequence.captions.clear();
+    record_version(&mut project, "Opened scanner highlight");
+    lock(&state.store).save_project(&project, true)?;
+    index_project_media(state, &project.project_id)?;
+    Ok(project)
+}
+
+pub fn save_highlight_bounds(
+    state: &AppState, item_id: &str, bounds: Option<crate::library::EncounterBounds>,
+) -> DesktopResult<LibrarySnapshot> {
+    if let Some(range) = &bounds {
+        let item = lock(&state.library).snapshot().items.into_iter()
+            .find(|item| item.id == item_id && item.encounter.is_some() && item.trashed_at.is_none())
+            .ok_or_else(|| DesktopError::Message("Select an active scanner encounter.".into()))?;
+        let duration = state.engine.probe(Path::new(&item.source_path))
+            .map_err(|err| DesktopError::Message(err.to_string()))?.duration_ms as f64 / 1000.0;
+        if !range.start_sec.is_finite() || !range.end_sec.is_finite() || range.start_sec < 0.0 ||
+            range.end_sec > duration || !(1.0..=120.0).contains(&(range.end_sec - range.start_sec)) {
+            return Err(DesktopError::Message("Choose a 1–120 second range inside the recording.".into()));
+        }
+    }
+    lock(&state.library).save_encounter_bounds(item_id, bounds)
+}
+
+pub fn record_highlight_feedback(state: &AppState, item_id: &str, action: &str) -> DesktopResult<LibrarySnapshot> {
+    lock(&state.library).record_encounter_feedback(item_id, action)
+}
+
+pub fn export_scanner_encounter(
+    state: &AppState, item_id: &str, orientation: &str, layout: &str, region: &str,
+    captions: bool, version: Option<&str>,
+) -> DesktopResult<()> {
+    let err = |message: &str| DesktopError::Message(message.into());
+    if !state.flags.desktop_vod_intelligence {
+        return Err(err("Local scanner integration is disabled"));
+    }
+    if !matches!(orientation, "horizontal" | "vertical") || !matches!(layout, "full" | "balanced" | "reaction") {
+        return Err(err("Invalid Director format or layout"));
+    }
+    let item = lock(&state.library).snapshot().items.into_iter()
+        .find(|item| item.id == item_id && item.trashed_at.is_none())
+        .ok_or_else(|| err("The active encounter is unavailable"))?;
+    let row = item.encounter.as_ref().ok_or_else(|| err("Select a scanner encounter"))?;
+    if row.outcome == "false-positive" { return Err(err("Rejected encounters cannot be exported")); }
+    let job_dir = row.job_dir.as_ref().ok_or_else(|| err("The encounter has no source job"))?;
+    let root = job_dir.parent().and_then(Path::parent).ok_or_else(|| err("Invalid job directory"))?;
+    if row.id.is_empty() || !row.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+        return Err(err("Invalid encounter identifier"));
+    }
+    let crate::library::EncounterBounds { start_sec: start, end_sec: end } = encounter_range(&item, version)?;
+    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+        .ok_or_else(|| err("Configure the local scanner checkout"))?;
+    let runner = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopDirector.ts");
+    if !runner.is_file() { return Err(err("The configured checkout has no Director worker")); }
+    let parent = root.join("rendered-clips").join("director").join(&row.id);
+    std::fs::create_dir_all(&parent)?;
+    let out = parent.join(uuid::Uuid::new_v4().simple().to_string());
+    let consent = job_dir.join("local-edit.json");
+    let transcript = job_dir.join("transcript.json");
+    let transcript_arg = if transcript.is_file() { transcript.as_os_str() } else { std::ffi::OsStr::new("-") };
+    // The scanner worker validates the local edit grant and transcript against the selected recording.
+    let result = std::process::Command::new("node")
+        .arg("--experimental-strip-types").arg(runner).arg(&item.source_path).arg(&out).arg(consent)
+        .arg("-").arg("ffmpeg").arg("ffprobe").arg(&row.id).arg(&row.outcome)
+        .arg(start.to_string()).arg(end.to_string()).arg(orientation)
+        .arg(if captions { "true" } else { "false" }).arg(layout)
+        .arg(if region.trim().is_empty() { "-" } else { region.trim() })
+        .arg(row.audio_track.unwrap_or(0).to_string()).arg(transcript_arg)
+        .env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1")
+        .stdin(std::process::Stdio::null()).output()?;
+    if !result.status.success() {
+        let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
+        return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+    }
+    // Canonical Director may allocate a unique sibling leaf on collision; prefer stdout path.
+    let stdout_path = String::from_utf8_lossy(&result.stdout).trim().to_string();
+    let path = {
+        let from_stdout = PathBuf::from(&stdout_path);
+        if from_stdout.is_file() {
+            from_stdout
+        } else {
+            let candidate = out.join(format!("{orientation}.mp4"));
+            if candidate.is_file() { candidate } else {
+                return Err(err("Director export did not produce a playable video"));
+            }
+        }
+    };
+    let render_dir = path.parent().unwrap_or(out.as_path());
+    let _ = state.engine.create_thumbnail(&path, &render_dir.join("thumbnail.jpg"), 0);
+    let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
+    lock(&state.library).ingest_scanner(&item.source_path, Vec::new(),
+        vec![(row.id.clone(), path.to_string_lossy().into_owned(), probe)])
+}
+
+pub fn prepare_playback(state: &AppState, source_path: &str) -> DesktopResult<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    use std::sync::OnceLock;
+    static BUILD: OnceLock<Mutex<()>> = OnceLock::new();
+    let root = lock(&state.store).root().to_path_buf();
+    let path = Path::new(source_path);
+    let full = path.canonicalize().map_err(|_| DesktopError::Message("Locate the original recording to play it.".into()))?;
+    let snapshot = list_library(state)?;
+    let item = snapshot.items.iter().find(|item| item.source_path == source_path && item.trashed_at.is_none());
+    let managed = root.join("projects").canonicalize().is_ok_and(|projects| full.starts_with(projects));
+    if item.is_none() && !managed {
+        return Err(DesktopError::Message("This recording is no longer in the library.".into()));
+    }
+    if !full.is_file() { return Err(DesktopError::Message("Locate the original recording to play it.".into())); }
+    let metadata = std::fs::metadata(&full)?;
+    let mut digest = std::collections::hash_map::DefaultHasher::new();
+    full.hash(&mut digest);
+    metadata.len().hash(&mut digest);
+    metadata.modified()?.hash(&mut digest);
+    let copy = root.join("playback").join(format!("h264-v1-{:016x}.mp4", digest.finish()));
+    let _build = lock(BUILD.get_or_init(|| Mutex::new(())));
+    let probe = state.engine.probe(&full).map_err(|err| DesktopError::Message(err.to_string()))?;
+    if probe.width == 0 || probe.height == 0 || probe.duration_ms == 0 {
+        return Err(DesktopError::Message("This file has no usable video stream.".into()));
+    }
+    if let Some(proxy) = item.and_then(|item| match (&item.project_id, &item.media_id) {
+        (Some(project_id), Some(media_id)) => lock(&state.store).load_project(project_id).ok()
+            .and_then(|project| project.media.into_iter().find(|media| media.media_id == *media_id && media.original_path == source_path))
+            .and_then(|media| media.proxy_path).map(PathBuf::from),
+        _ => None,
+    }) {
+        let fresh = std::fs::metadata(&proxy).and_then(|info| info.modified())
+            .is_ok_and(|modified| metadata.modified().is_ok_and(|source_modified| modified >= source_modified));
+        if fresh && state.engine.probe(&proxy).is_ok_and(|info| info.video_codec == "h264" && info.width > 0 &&
+            info.height > 0 && (!probe.has_audio() || info.has_audio()) && info.duration_ms.abs_diff(probe.duration_ms) <= 250) {
+            return Ok(proxy);
+        }
+    }
+    state.engine.create_proxy(&full, &copy, probe.duration_ms, probe.has_audio(), &mut |_| {})
+        .map_err(|err| DesktopError::Message(err.to_string()))?;
+    Ok(copy)
+}
+
+pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {
+    let store = lock(&state.store);
+    let mut library = lock(&state.library);
+    crate::library::index_all(&store, &mut library)
+}
+
+pub fn create_library_folder(
+    state: &AppState,
+    parent_id: Option<&str>,
+    name: &str,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).create_folder(parent_id, name)
+}
+
+pub fn rename_library_folder(
+    state: &AppState,
+    folder_id: &str,
+    name: &str,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).rename_folder(folder_id, name)
+}
+
+pub fn move_library_folder(
+    state: &AppState,
+    folder_id: &str,
+    parent_id: Option<&str>,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).move_folder(folder_id, parent_id)
+}
+
+pub fn delete_library_folder(state: &AppState, folder_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.delete_folder(folder_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn add_library_item_to_folder(
+    state: &AppState,
+    folder_id: &str,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.add_item_to_folder(folder_id, item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn remove_library_item_from_folder(
+    state: &AppState,
+    folder_id: &str,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.remove_item_from_folder(folder_id, item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn rename_library_item(
+    state: &AppState,
+    item_id: &str,
+    title: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.rename_item(item_id, title)?;
+    Ok(library.snapshot())
+}
+
+pub fn favorite_library_item(
+    state: &AppState,
+    item_id: &str,
+    favorite: bool,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.favorite_item(item_id, favorite)?;
+    Ok(library.snapshot())
+}
+
+pub fn trash_library_item(state: &AppState, item_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.trash_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn restore_library_item(state: &AppState, item_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.restore_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn permanently_delete_library_item(
+    state: &AppState,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.permanently_delete_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn relink_library_item(
+    state: &AppState,
+    item_id: &str,
+    source_path: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.relink_item(item_id, source_path)?;
+    Ok(library.snapshot())
+}
+
+pub fn search_library(state: &AppState, query: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    let items = library.search(query);
+    let mut snapshot = library.snapshot();
+    snapshot.items = items;
+    Ok(snapshot)
+}
+
+pub fn index_project_media(state: &AppState, project_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let store = lock(&state.store);
+    let mut library = lock(&state.library);
+    crate::library::index_project(&store, &mut library, project_id)
+}
+
+pub fn enqueue_plan(project: &mut Project, media_id: &str, nodes: &[TaskNode]) -> Vec<String> {
+    Orchestrator.enqueue(project, media_id, nodes)
+}
+
+pub fn queue_short(state: &AppState, project_id: &str, moment_id: &str) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let moment = project
+        .moments
+        .iter()
+        .find(|moment| moment.moment_id == moment_id)
+        .cloned()
+        .ok_or_else(|| DesktopError::Message("that moment is not in the project".into()))?;
+    let already = project.jobs.iter().any(|job| {
+        job.job_type == "create_short" && job.subject_id == moment_id && !job.state.is_terminal()
+    });
+    if !already {
+        let plan = crate::runtime::plan_shorts(&[moment_id.to_string()]);
+        Orchestrator.enqueue(&mut project, &moment.media_id, &plan);
+        store.save_project(&project, true)?;
+    }
+    Ok(project)
+}
+
+pub fn queue_four_shorts(state: &AppState, project_id: &str) -> DesktopResult<(Project, String)> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    if project.moments.is_empty() {
+        return Ok((project, "Scout moments before creating Shorts.".into()));
+    }
+    let mut chosen: Vec<(String, String)> = Vec::new();
+    for moment in &project.moments {
+        if chosen.len() == 4 {
+            break;
+        }
+        let has_tippy = project.sequences.iter().any(|sequence| {
+            sequence.moment_id == moment.moment_id
+                && sequence.variation == crate::shorts::VARIATION_TIPPY
+        });
+        let queued = project.jobs.iter().any(|job| {
+            job.job_type == "create_short"
+                && job.subject_id == moment.moment_id
+                && !job.state.is_terminal()
+        });
+        if has_tippy || queued {
+            continue;
+        }
+        chosen.push((moment.moment_id.clone(), moment.media_id.clone()));
+    }
+    if chosen.is_empty() {
+        return Ok((project, "Those moments already have Shorts.".into()));
+    }
+    let mut by_media: Vec<(String, Vec<String>)> = Vec::new();
+    for (moment_id, media_id) in chosen {
+        if let Some((_, ids)) = by_media.iter_mut().find(|(id, _)| id == &media_id) {
+            ids.push(moment_id);
+        } else {
+            by_media.push((media_id, vec![moment_id]));
+        }
+    }
+    let count: usize = by_media.iter().map(|(_, ids)| ids.len()).sum();
+    for (media_id, ids) in &by_media {
+        let plan = crate::runtime::plan_shorts(ids);
+        Orchestrator.enqueue(&mut project, media_id, &plan);
+    }
+    store.save_project(&project, true)?;
+    let noun = if count == 1 { "Short" } else { "Shorts" };
+    Ok((project, format!("Tippy is making {count} {noun}.")))
+}
+
+pub fn undo_short_change(
+    state: &AppState,
+    project_id: &str,
+    sequence_id: &str,
+) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let Some(sequence) = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.sequence_id == sequence_id)
+    else {
+        return Err(DesktopError::Message(
+            "that Short is not in the project".into(),
+        ));
+    };
+    if crate::shorts::undo_last(sequence).is_none() {
+        return Err(DesktopError::Message(
+            "There is nothing left to undo.".into(),
+        ));
+    }
+    let variation = sequence.variation.clone();
+    let media_id = sequence
+        .clips
+        .first()
+        .map(|clip| clip.media_id.clone())
+        .unwrap_or_default();
+    record_version(&mut project, "Undid a change");
+    if variation == crate::shorts::VARIATION_TIPPY && !media_id.is_empty() {
+        let plan = crate::runtime::plan_short_followup("refresh_short", sequence_id);
+        Orchestrator.enqueue(&mut project, &media_id, &plan);
+    }
+    project.touch();
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+pub fn accept_short_changes(
+    state: &AppState,
+    project_id: &str,
+    sequence_id: &str,
+) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let Some(sequence) = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.sequence_id == sequence_id)
+    else {
+        return Err(DesktopError::Message(
+            "that Short is not in the project".into(),
+        ));
+    };
+    crate::shorts::accept_all(sequence);
+    record_version(&mut project, "Accepted the changes");
+    project.touch();
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+pub fn export_short(
+    state: &AppState,
+    project_id: &str,
+    sequence_id: &str,
+) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.sequence_id == sequence_id)
+        .ok_or_else(|| DesktopError::Message("that Short is not in the project".into()))?;
+    let media_id = sequence
+        .clips
+        .first()
+        .map(|clip| clip.media_id.clone())
+        .unwrap_or_default();
+    if media_id.is_empty() {
+        return Err(DesktopError::Message(
+            "this Short has no picture yet".into(),
+        ));
+    }
+    let already = project.jobs.iter().any(|job| {
+        job.job_type == "export_short" && job.subject_id == sequence_id && !job.state.is_terminal()
+    });
+    if !already {
+        let plan = crate::runtime::plan_short_followup("export_short", sequence_id);
+        Orchestrator.enqueue(&mut project, &media_id, &plan);
+        store.save_project(&project, true)?;
+    }
+    Ok(project)
+}
+
+struct BuiltShorts {
+    original: Sequence,
+    tippy: Sequence,
+}
+
+fn build_short_sequences(
+    state: &AppState,
+    project_id: &str,
+    moment_id: &str,
+) -> Result<BuiltShorts, String> {
+    let store = lock(&state.store);
+    let project = store
+        .load_project(project_id)
+        .map_err(|err| err.to_string())?;
+    let rank = project
+        .moments
+        .iter()
+        .position(|moment| moment.moment_id == moment_id)
+        .ok_or_else(|| "that moment is not in the project".to_string())?
+        + 1;
+    let moment = project
+        .moments
+        .iter()
+        .find(|moment| moment.moment_id == moment_id)
+        .cloned()
+        .ok_or_else(|| "that moment is not in the project".to_string())?;
+    let silences = project
+        .media
+        .iter()
+        .find(|media| media.media_id == moment.media_id)
+        .map(|media| media.silences.clone())
+        .unwrap_or_default();
+    let segments = project.transcript.segments.clone();
+    drop(store);
+    let (original, tippy) = crate::shorts::draft_variations(crate::shorts::DraftInput {
+        rank,
+        moment: &moment,
+        silences: &silences,
+        segments: &segments,
+    });
+    Ok(BuiltShorts { original, tippy })
+}
+
+fn load_sequence(
+    state: &AppState,
+    project_id: &str,
+    sequence_id: &str,
+) -> Result<Sequence, String> {
+    let store = lock(&state.store);
+    let project = store
+        .load_project(project_id)
+        .map_err(|err| err.to_string())?;
+    project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.sequence_id == sequence_id)
+        .cloned()
+        .ok_or_else(|| "that Short is not in the project".to_string())
+}
+
+fn render_current(
+    state: &AppState,
+    claimed: &Claimed,
+    sequence: &Sequence,
+    output: &Path,
+    report: &mut dyn FnMut(f64),
+) -> Result<(), String> {
+    let segments: Vec<crate::media::RenderSegment> = sequence
+        .clips
+        .iter()
+        .filter(|clip| clip.end_ms > clip.start_ms)
+        .map(|clip| crate::media::RenderSegment {
+            path: claimed.input.clone(),
+            start_ms: clip.start_ms,
+            end_ms: clip.end_ms,
+        })
+        .collect();
+    if segments.is_empty() {
+        return Err("this Short has no picture yet".into());
+    }
+    let captions: Vec<crate::media::ShortCaption> = sequence
+        .captions
+        .iter()
+        .map(|caption| crate::media::ShortCaption {
+            start_ms: caption.start_ms,
+            end_ms: caption.end_ms,
+            text: caption.text.clone(),
+        })
+        .collect();
+    let vertical = sequence.aspect_ratio == crate::shorts::ASPECT_VERTICAL;
+    state
+        .engine
+        .render_short(
+            &segments,
+            &captions,
+            vertical,
+            output,
+            claimed.has_audio,
+            report,
+        )
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::JobState;
+    use crate::media::{write_pcm16_wav, EngineStatus, FfmpegMediaEngine, MediaError, ProbeInfo};
+    use std::path::Path;
+
+    struct FakeEngine;
+
+    impl MediaEngine for FakeEngine {
+        fn availability(&self) -> EngineStatus {
+            EngineStatus {
+                ready: true,
+                ffmpeg: true,
+                ffprobe: true,
+                message: "fake".into(),
+            }
+        }
+
+        fn probe(&self, path: &Path) -> Result<ProbeInfo, MediaError> {
+            if !path.is_file() {
+                return Err(MediaError::Message("missing file".into()));
+            }
+            Ok(ProbeInfo {
+                duration_ms: 2000,
+                width: 320,
+                height: 180,
+                frame_rate: 24.0,
+                video_codec: "mpeg4".into(),
+                audio_codec: "aac".into(),
+                size_bytes: 12,
+            })
+        }
+
+        fn create_proxy(
+            &self,
+            _input: &Path,
+            output: &Path,
+            _duration_ms: u64,
+            _has_audio: bool,
+            progress: &mut dyn FnMut(f64),
+        ) -> Result<(), MediaError> {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(output, b"proxy").unwrap();
+            progress(1.0);
+            Ok(())
+        }
+
+        fn extract_audio(&self, _input: &Path, output: &Path) -> Result<(), MediaError> {
+            let mut samples = vec![0i16; 96];
+            samples[4] = 22000;
+            write_pcm16_wav(output, &samples)
+        }
+
+        fn trim(
+            &self,
+            _input: &Path,
+            output: &Path,
+            _start_ms: u64,
+            _end_ms: u64,
+            _has_audio: bool,
+        ) -> Result<(), MediaError> {
+            std::fs::write(output, b"trim").map_err(|err| MediaError::Message(err.to_string()))
+        }
+
+        fn render_sequence(
+            &self,
+            _segments: &[crate::media::RenderSegment],
+            output: &Path,
+            _has_audio: bool,
+        ) -> Result<(), MediaError> {
+            std::fs::write(output, b"sequence").map_err(|err| MediaError::Message(err.to_string()))
+        }
+
+        fn render_short(
+            &self,
+            _segments: &[crate::media::RenderSegment],
+            _captions: &[crate::media::ShortCaption],
+            _vertical: bool,
+            output: &Path,
+            _has_audio: bool,
+            progress: &mut dyn FnMut(f64),
+        ) -> Result<(), MediaError> {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(output, b"short").map_err(|err| MediaError::Message(err.to_string()))?;
+            progress(1.0);
+            Ok(())
+        }
+
+        fn create_thumbnail(
+            &self,
+            _input: &Path,
+            output: &Path,
+            _at_ms: u64,
+        ) -> Result<(), MediaError> {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(output, b"png").map_err(|err| MediaError::Message(err.to_string()))
+        }
+
+        fn detect_scenes(
+            &self,
+            _input: &Path,
+            duration_ms: u64,
+        ) -> Result<Vec<crate::media::SceneSpan>, MediaError> {
+            Ok(vec![crate::media::SceneSpan {
+                start_ms: 0,
+                end_ms: duration_ms,
+                thumbnail_path: None,
+            }])
+        }
+
+        fn detect_silence(
+            &self,
+            _input: &Path,
+            _duration_ms: u64,
+        ) -> Result<Vec<crate::media::SilenceSpan>, MediaError> {
+            Ok(vec![crate::media::SilenceSpan {
+                start_ms: 100,
+                end_ms: 400,
+            }])
+        }
+
+        fn extract_speech(&self, _input: &Path, output: &Path) -> Result<(), MediaError> {
+            write_pcm16_wav(output, &[0, 1000, 0])
+        }
+
+        fn export_video(
+            &self,
+            _input: &Path,
+            output: &Path,
+            _duration_ms: u64,
+            _has_audio: bool,
+            progress: &mut dyn FnMut(f64),
+        ) -> Result<(), MediaError> {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(output, b"export").unwrap();
+            progress(1.0);
+            Ok(())
+        }
+    }
+
+    fn scripted_speech() -> crate::speech::ScriptedSpeech {
+        crate::speech::ScriptedSpeech {
+            text: "I was talking about GTA six".into(),
+            start_ms: 12_400,
+            end_ms: 15_000,
+        }
+    }
+
+    fn state() -> (PathBuf, AppState) {
+        let root =
+            std::env::temp_dir().join(format!("tippy-svc-{}", uuid::Uuid::new_v4().simple()));
+        let state = AppState::open(
+            root.clone(),
+            Box::new(FakeEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        (root, state)
+    }
+
+    #[test]
+    fn import_proxy_waveform_export_and_reopen() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"original-bytes").unwrap();
+        let created = create_project(&state, "Evening stream").unwrap();
+        let imported = import_video(&state, &created.project_id, &source).unwrap();
+        assert_eq!(imported.jobs.len(), 8);
+        assert!(imported
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Queued));
+        assert!(imported
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::WaitingForDependency));
+        run_pending(&state, &created.project_id, &mut |_project, event| {
+            assert!(crate::runtime::event_is_small(event));
+        })
+        .unwrap();
+        let mut project = open_project(&state, &created.project_id).unwrap();
+        let media = &project.media[0];
+        assert_eq!(media.probe.as_ref().unwrap().width, 320);
+        assert!(media.proxy_path.as_ref().unwrap().ends_with("proxy.mp4"));
+        assert!(!media.waveform.is_empty());
+        assert!(media.waveform.iter().copied().fold(0f32, f32::max) > 0.4);
+        assert!(media.thumbnail_path.is_some());
+        assert!(!media.scenes.is_empty());
+        assert_eq!(media.silences.len(), 1);
+        assert_eq!(
+            project.transcript.segments[0].text,
+            "I was talking about GTA six"
+        );
+        let (message, hits) = crate::speech::answer_question(
+            &project.transcript.segments,
+            "Where did I talk about GTA VI?",
+        )
+        .unwrap();
+        assert_eq!(hits[0].start_ms, 12_400);
+        assert!(message.contains("0:12"));
+        assert_eq!(project.moments.len(), 1);
+        assert_eq!(project.moments[0].category, "Gameplay");
+        assert!(project.moments[0].quote.to_lowercase().contains("gta"));
+        assert!(!project.moments[0].explanation.is_empty());
+        assert!(project.moments[0].preview_path.is_some());
+        assert!(project.moments[0].end_ms > project.moments[0].start_ms);
+        let encoded = serde_json::to_value(&project.moments[0]).unwrap();
+        assert!(encoded.get("score").is_none());
+        assert!(encoded.get("viralScore").is_none());
+        let reply = ask_tippy(&state, Some(&project.project_id), "Find my best clips");
+        assert!(reply.handled);
+        assert!(!reply.connected);
+        assert!(reply.message.contains("Gameplay"));
+        assert_eq!(reply.hits[0].start_ms, project.moments[0].start_ms);
+        assert!(project
+            .jobs
+            .iter()
+            .all(|job| job.state == JobState::Completed));
+        assert!(project
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Scouted moments"));
+        assert!(project
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Transcribed video"));
+        assert_eq!(std::fs::read(&source).unwrap(), b"original-bytes");
+        export_video(&state, &project.project_id, &media.media_id).unwrap();
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        project = open_project(&state, &project.project_id).unwrap();
+        assert_eq!(project.exports.len(), 1);
+        assert!(project
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Exported video"));
+        let reopened = AppState::open(
+            root.clone(),
+            Box::new(FakeEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        let again = open_project(&reopened, &project.project_id).unwrap();
+        assert_eq!(again.name, "Evening stream");
+        assert_eq!(again.media.len(), 1);
+        assert_eq!(again.owner_id, reopened.account.owner_id);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_four_shorts_stays_local_and_can_be_undone() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"original-bytes").unwrap();
+        let created = create_project(&state, "Shorts").unwrap();
+        import_video(&state, &created.project_id, &source).unwrap();
+        run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
+        let reply = ask_tippy(&state, Some(&created.project_id), "Create 4 Shorts");
+        assert!(reply.handled);
+        assert!(!reply.connected);
+        assert_eq!(reply.message, "Tippy is making 1 Short.");
+        let queued = open_project(&state, &created.project_id).unwrap();
+        let short_jobs: Vec<_> = queued
+            .jobs
+            .iter()
+            .filter(|job| job.job_type == "create_short")
+            .collect();
+        assert_eq!(short_jobs.len(), 1);
+        assert_eq!(short_jobs[0].subject_id, queued.moments[0].moment_id);
+        assert_eq!(short_jobs[0].agent, "clip_editor");
+        assert!(short_jobs[0].explanation.contains("vertical Short"));
+        let package = queued
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "package_content")
+            .unwrap();
+        let qa = queued
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "qa_content")
+            .unwrap();
+        assert_eq!(package.agent, "packaging_agent");
+        assert_eq!(package.state, JobState::WaitingForDependency);
+        assert!(package.explanation.contains("Nothing is published"));
+        assert_eq!(qa.agent, "qa_agent");
+        assert_eq!(qa.state, JobState::WaitingForDependency);
+        let qa_id = qa.job_id.clone();
+        let paused = pause_job(&state, &created.project_id, &qa_id).unwrap();
+        assert_eq!(
+            paused
+                .jobs
+                .iter()
+                .find(|job| job.job_id == qa_id)
+                .unwrap()
+                .state,
+            JobState::Paused
+        );
+        let resumed = resume_job(&state, &created.project_id, &qa_id).unwrap();
+        assert_eq!(
+            resumed
+                .jobs
+                .iter()
+                .find(|job| job.job_id == qa_id)
+                .unwrap()
+                .state,
+            JobState::WaitingForDependency
+        );
+        run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
+        let project = open_project(&state, &created.project_id).unwrap();
+        let original = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.variation == "original")
+            .unwrap();
+        let tippy = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.variation == "tippy")
+            .unwrap();
+        assert_ne!(original.sequence_id, tippy.sequence_id);
+        assert_eq!(original.clips.len(), 1);
+        assert_eq!(tippy.aspect_ratio, "9:16");
+        assert_eq!(tippy.caption_theme, "Bold");
+        assert_eq!(tippy.export_preset, "Short 9:16");
+        assert!(!tippy.captions.is_empty());
+        assert!(tippy.preview_path.as_ref().unwrap().ends_with(".mp4"));
+        assert!(tippy
+            .changes
+            .iter()
+            .all(|change| !change.label.to_lowercase().contains("viral")));
+        assert!(tippy
+            .changes
+            .iter()
+            .any(|change| change.label.contains("9:16")));
+        assert!(project
+            .sequences
+            .iter()
+            .any(|sequence| sequence.name == "Assembly"));
+        let packaged = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "package_content")
+            .unwrap();
+        let checked = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "qa_content")
+            .unwrap();
+        assert_eq!(packaged.state, JobState::Completed);
+        assert!(packaged.message.contains('—'));
+        assert_eq!(checked.state, JobState::Completed);
+        assert!(checked.message.contains("ready to review"));
+        assert!(project
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Prepared a title and hook"));
+        assert!(project
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Checked the Shorts"));
+        let again = ask_tippy(&state, Some(&created.project_id), "Create 4 Shorts");
+        assert_eq!(again.message, "Those moments already have Shorts.");
+        let undone = undo_short_change(&state, &created.project_id, &tippy.sequence_id).unwrap();
+        let tippy = undone
+            .sequences
+            .iter()
+            .find(|sequence| sequence.variation == "tippy")
+            .unwrap();
+        assert!(tippy.export_preset.is_empty());
+        assert!(undone
+            .jobs
+            .iter()
+            .any(|job| job.job_type == "refresh_short"));
+        run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
+        accept_short_changes(&state, &created.project_id, &tippy.sequence_id).unwrap();
+        export_short(&state, &created.project_id, &tippy.sequence_id).unwrap();
+        run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
+        let exported = open_project(&state, &created.project_id).unwrap();
+        assert!(exported
+            .exports
+            .iter()
+            .any(|item| item.sequence_id == tippy.sequence_id));
+        assert!(exported
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Created a Short"));
+        assert!(exported
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Undid a change"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn interrupted_running_job_pauses_until_manual_resume() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Crash").unwrap();
+        import_video(&state, &project.project_id, &source).unwrap();
+        {
+            let store = lock(&state.store);
+            let mut saved = store.load_project(&project.project_id).unwrap();
+            saved.jobs[0].state = JobState::Running;
+            store.save_project(&saved, true).unwrap();
+        }
+        drop(state);
+        let relaunched = AppState::open(
+            root.clone(),
+            Box::new(FakeEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        let ids = recover_all(&relaunched);
+        assert_eq!(ids, vec![project.project_id.clone()]);
+        let recovered = open_project(&relaunched, &project.project_id).unwrap();
+        assert!(recovered
+            .jobs
+            .iter()
+            .any(|job| job.state == JobState::Paused));
+        assert!(!recovered
+            .jobs
+            .iter()
+            .any(|job| job.state.is_runnable()));
+        for job in &recovered.jobs {
+            if job.state == JobState::Paused {
+                resume_job(&relaunched, &project.project_id, &job.job_id).unwrap();
+            }
+        }
+        run_pending(&relaunched, &project.project_id, &mut |_, _| {}).unwrap();
+        let done = open_project(&relaunched, &project.project_id).unwrap();
+        assert!(done.jobs.iter().all(|job| job.state == JobState::Completed));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn killed_writer_keeps_the_last_snapshot() {
+        let (root, state) = state();
+        let project = create_project(&state, "Autosave").unwrap();
+        let dir = root.join("projects").join(&project.project_id);
+        std::fs::write(dir.join("project.json"), b"{not-json").unwrap();
+        let recovered = lock(&state.store)
+            .recover_on_launch(&project.project_id)
+            .unwrap();
+        assert_eq!(recovered.name, "Autosave");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn real_ffmpeg_import_round_trip() {
+        let engine = FfmpegMediaEngine::status();
+        assert!(engine.ready, "{}", engine.message);
+        let root =
+            std::env::temp_dir().join(format!("tippy-real-{}", uuid::Uuid::new_v4().simple()));
+        let state = AppState::open(
+            root.clone(),
+            Box::new(FfmpegMediaEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        let source = root.join("bars.mp4");
+        crate::media::render_color_bars(&source).unwrap();
+        let project = create_project(&state, "Color bars").unwrap();
+        import_video(&state, &project.project_id, &source).unwrap();
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        let loaded = open_project(&state, &project.project_id).unwrap();
+        let media = &loaded.media[0];
+        assert!(media.probe.as_ref().unwrap().duration_ms >= 1500);
+        assert!(std::path::Path::new(media.proxy_path.as_ref().unwrap()).is_file());
+        assert!(media.waveform.iter().any(|peak| *peak > 0.0));
+        export_video(&state, &loaded.project_id, &media.media_id).unwrap();
+        run_pending(&state, &loaded.project_id, &mut |_, _| {}).unwrap();
+        let exported = open_project(&state, &loaded.project_id).unwrap();
+        assert!(std::path::Path::new(&exported.exports[0].path).is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn editor_save_version_uses_creator_language() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"original-bytes").unwrap();
+        let created = create_project(&state, "Edit").unwrap();
+        import_video(&state, &created.project_id, &source).unwrap();
+        run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
+        let project = open_project(&state, &created.project_id).unwrap();
+        let assembly = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.variation.is_empty())
+            .unwrap();
+        let tracks: Vec<_> = assembly
+            .editor
+            .clips
+            .iter()
+            .map(|clip| clip.track.as_str())
+            .collect();
+        assert_eq!(tracks, vec!["v1", "v2", "a1", "a2"]);
+        assert!(!assembly.captions.is_empty());
+        let saved = edit_timeline(
+            &state,
+            &created.project_id,
+            TimelineEdit {
+                op: "save_version".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert!(saved
+            .tippy_context
+            .versions
+            .iter()
+            .any(|version| version.label == "Saved this edit"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

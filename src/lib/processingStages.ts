@@ -1,0 +1,247 @@
+import { jobPhase } from "./format";
+import type { Job, JobListItem, JobState } from "../types";
+
+export type ProcessingStageId =
+  | "preparing"
+  | "listening"
+  | "story"
+  | "moments"
+  | "editing"
+  | "rendering"
+  | "approval";
+
+export type StageStatus = "pending" | "active" | "complete" | "failed" | "skipped";
+
+export interface ProcessingStage {
+  id: ProcessingStageId;
+  label: string;
+  status: StageStatus;
+  jobTypes: readonly string[];
+}
+
+export interface ProjectProcessingSummary {
+  projectId: string;
+  projectName: string;
+  fileName: string;
+  active: boolean;
+  percent: number | null;
+  stageLabel: string;
+  statusLabel: string;
+  tone: "running" | "queued" | "paused" | "failed" | "cancelled" | "complete" | "live";
+  jobs: JobListItem[];
+  stages: ProcessingStage[];
+  error: string | null;
+}
+
+const STAGE_DEFS: ReadonlyArray<{
+  id: ProcessingStageId;
+  label: string;
+  jobTypes: readonly string[];
+}> = [
+  {
+    id: "preparing",
+    label: "Preparing your recording",
+    jobTypes: ["probe_media", "create_proxy", "create_thumbnail"],
+  },
+  {
+    id: "listening",
+    label: "Listening to your content",
+    jobTypes: ["extract_audio", "detect_silence"],
+  },
+  {
+    id: "story",
+    label: "Understanding the story",
+    jobTypes: ["transcribe_media"],
+  },
+  {
+    id: "moments",
+    label: "Finding your best moments",
+    jobTypes: ["detect_scenes", "scout_moments"],
+  },
+  {
+    id: "editing",
+    label: "Editing your highlights",
+    jobTypes: ["create_short", "refresh_short"],
+  },
+  {
+    id: "rendering",
+    label: "Creating your videos",
+    jobTypes: ["export_short", "create_export", "package_content"],
+  },
+  {
+    id: "approval",
+    label: "Preparing for approval",
+    jobTypes: ["qa_content"],
+  },
+];
+
+const ACTIVE_STATES: readonly JobState[] = [
+  "queued",
+  "planning",
+  "ready",
+  "running",
+  "waiting_for_dependency",
+  "waiting_for_tool",
+  "waiting_for_user",
+  "retrying",
+];
+
+export function isJobActive(state: JobState): boolean {
+  return ACTIVE_STATES.includes(state);
+}
+
+export function isJobTerminal(state: JobState): boolean {
+  return state === "completed" || state === "failed" || state === "cancelled";
+}
+
+function stageStatus(jobs: Array<Pick<Job, "type" | "state">>): StageStatus {
+  if (jobs.length === 0) {
+    return "skipped";
+  }
+  if (jobs.some((job) => job.state === "failed")) {
+    return "failed";
+  }
+  if (jobs.every((job) => job.state === "completed")) {
+    return "complete";
+  }
+  if (jobs.some((job) => job.state === "running" || job.state === "retrying")) {
+    return "active";
+  }
+  if (jobs.some((job) => isJobActive(job.state) || job.state === "paused")) {
+    return "active";
+  }
+  if (jobs.some((job) => job.state === "cancelled") && jobs.every((job) => isJobTerminal(job.state))) {
+    return "failed";
+  }
+  return "pending";
+}
+
+export function buildStagesFromJobs(jobs: Array<Pick<Job, "type" | "state">>): ProcessingStage[] {
+  return STAGE_DEFS.map((def) => {
+    const matched = jobs.filter((job) => def.jobTypes.includes(job.type));
+    return {
+      id: def.id,
+      label: def.label,
+      status: stageStatus(matched),
+      jobTypes: def.jobTypes,
+    };
+  }).filter((stage) => stage.status !== "skipped");
+}
+
+export function aggregateProgress(jobs: Array<Pick<Job, "progress" | "state">>): number | null {
+  const active = jobs.filter((job) => isJobActive(job.state) || job.state === "paused");
+  if (active.length === 0) {
+    const terminals = jobs.filter((job) => isJobTerminal(job.state));
+    if (terminals.length === 0) {
+      return null;
+    }
+    if (terminals.every((job) => job.state === "completed")) {
+      return 100;
+    }
+    return null;
+  }
+  const measurable = active.filter((job) => Number.isFinite(job.progress) && job.progress > 0);
+  if (measurable.length === 0) {
+    return null;
+  }
+  const avg = measurable.reduce((sum, job) => sum + Math.min(1, Math.max(0, job.progress)), 0) / measurable.length;
+  return Math.round(avg * 100);
+}
+
+export function activityStatusLabel(jobs: JobListItem[]): string {
+  if (jobs.some((job) => job.state === "failed")) {
+    return "Retry with a clear error message";
+  }
+  if (jobs.some((job) => job.state === "cancelled") && !jobs.some((job) => isJobActive(job.state))) {
+    return "Processing stopped";
+  }
+  if (jobs.some((job) => job.state === "paused")) {
+    return "Resume processing";
+  }
+  if (jobs.length > 0 && jobs.every((job) => job.state === "completed")) {
+    return "Highlights ready for review";
+  }
+  if (jobs.some((job) => ["create_export", "export_short", "package_content"].includes(job.jobType) && isJobActive(job.state))) {
+    return "Creating finished videos";
+  }
+  if (jobs.some((job) => ["create_short", "refresh_short"].includes(job.jobType) && isJobActive(job.state))) {
+    return "Preparing clips and captions";
+  }
+  if (jobs.some((job) => ["transcribe_media", "scout_moments", "detect_scenes"].includes(job.jobType) && isJobActive(job.state))) {
+    return "Tippy is finding highlights";
+  }
+  if (jobs.some((job) => ["probe_media", "create_proxy", "extract_audio", "create_thumbnail"].includes(job.jobType) && (job.state === "running" || job.state === "retrying"))) {
+    return "Checking recording";
+  }
+  if (jobs.some((job) => job.state === "queued" || job.state === "ready" || job.state === "planning")) {
+    return "Waiting to process";
+  }
+  if (jobs.some((job) => job.state === "running" || job.state === "retrying")) {
+    return "Tippy is finding highlights";
+  }
+  return "Processing content";
+}
+
+export function summarizeProjectJobs(
+  projectId: string,
+  projectName: string,
+  fileName: string,
+  jobs: JobListItem[],
+  detailJobs?: Job[],
+): ProjectProcessingSummary {
+  const projectJobs = jobs.filter((job) => job.projectId === projectId);
+  const stageSource =
+    detailJobs?.map((job) => ({ type: job.type, state: job.state, progress: job.progress })) ??
+    projectJobs.map((job) => ({ type: job.jobType, state: job.state, progress: job.progress }));
+  const stages = buildStagesFromJobs(stageSource);
+  const activeJobs = projectJobs.filter((job) => isJobActive(job.state) || job.state === "paused");
+  const failed = projectJobs.find((job) => job.state === "failed");
+  const percent = aggregateProgress(stageSource);
+  const activeStage = stages.find((stage) => stage.status === "active");
+  const complete = projectJobs.length > 0 && projectJobs.every((job) => job.state === "completed");
+  let tone: ProjectProcessingSummary["tone"] = "queued";
+  if (failed) tone = "failed";
+  else if (projectJobs.some((job) => job.state === "cancelled") && activeJobs.length === 0) tone = "cancelled";
+  else if (projectJobs.some((job) => job.state === "paused")) tone = "paused";
+  else if (complete) tone = "complete";
+  else if (projectJobs.some((job) => job.state === "running" || job.state === "retrying")) tone = "running";
+  else if (activeJobs.length > 0) tone = "queued";
+
+  return {
+    projectId,
+    projectName,
+    fileName,
+    active: activeJobs.length > 0 || Boolean(failed),
+    percent,
+    stageLabel: activeStage?.label ?? (complete ? "Preparing for approval" : activityStatusLabel(projectJobs)),
+    statusLabel: activityStatusLabel(projectJobs),
+    tone,
+    jobs: projectJobs,
+    stages,
+    error: failed?.error ?? null,
+  };
+}
+
+export function groupActiveProjects(jobs: JobListItem[]): string[] {
+  const ids: string[] = [];
+  for (const job of jobs) {
+    if ((isJobActive(job.state) || job.state === "paused" || job.state === "failed") && !ids.includes(job.projectId)) {
+      ids.push(job.projectId);
+    }
+  }
+  return ids;
+}
+
+export function leadActiveJob(jobs: JobListItem[]): JobListItem | null {
+  return (
+    jobs.find((job) => job.state === "running" || job.state === "retrying") ??
+    jobs.find((job) => job.state === "paused") ??
+    jobs.find((job) => job.state === "failed") ??
+    jobs.find((job) => isJobActive(job.state)) ??
+    null
+  );
+}
+
+export function phaseChip(state: JobState): string {
+  return jobPhase(state);
+}

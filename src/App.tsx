@@ -1,0 +1,798 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  cancelJob,
+  pauseJob,
+  resumeJob,
+  retryJob,
+  createProject,
+  acceptShortChanges,
+  createShort,
+  exportShort,
+  editTimeline,
+  exportVideo,
+  exportAssembly,
+  getAppMeta,
+  importVideo,
+  listWorkspace,
+  onTippyEvent,
+  openProject,
+  projectFromHighlight,
+  pickVideo,
+  submitTippy,
+  undoShortChange,
+} from "./api";
+import { isVideoFile } from "./lib/library";
+import { JobBar } from "./components/JobBar";
+import { TippyActivityCenter } from "./components/TippyActivityCenter";
+import {
+  IconAnalytics,
+  IconBrand,
+  IconCapture,
+  IconHome,
+  IconLibrary,
+  IconPlanner,
+  IconPlus,
+  IconProjects,
+  IconReview,
+  IconSettings,
+  IconUser,
+} from "./components/Icons";
+import { TIPPY_NOT_CONNECTED } from "./components/TippyRail";
+import type { AppMeta, JobListItem, Project, ProjectCard, TimelineEdit } from "./types";
+import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
+import { SHELL_NAV, SHELL_SETTINGS_NAV } from "./lib/nav";
+import type { LibraryFilter } from "./lib/library";
+import { isJobActive } from "./lib/processingStages";
+import { CaptureView } from "./views/CaptureView";
+import { EditClipView } from "./views/EditClipView";
+import { EmptyDestinationView } from "./views/EmptyDestinationView";
+import { HomeView } from "./views/HomeView";
+import { ApprovalsView } from "./views/ApprovalsView";
+import { LibraryView } from "./views/LibraryView";
+import { NewProjectView, type NewProjectPhase } from "./views/NewProjectView";
+import { OnboardingOverlay } from "./views/OnboardingOverlay";
+import { PlannerView } from "./views/PlannerView";
+import { ProjectView } from "./views/ProjectView";
+import { ProjectsView } from "./views/ProjectsView";
+import { SettingsView } from "./views/SettingsView";
+import { interpretAskTippyCommand, messageForAskTippyCommand } from "./lib/askTippyCommands";
+import type { IntelligenceMode } from "./obs/intelligenceMode";
+
+const ONBOARDING_KEY = "tippy-onboarding-done";
+
+type Route =
+  | { name: "home" }
+  | { name: "projects" }
+  | { name: "project"; projectId: string }
+  | { name: "capture" }
+  | { name: "highlights" }
+  | { name: "review" }
+  | { name: "planner" }
+  | { name: "edit-clip" }
+  | { name: "settings" }
+  | { name: "tippy" }
+  | { name: "new-project"; phase?: NewProjectPhase; projectId?: string }
+  | { name: "library"; filter: LibraryFilter }
+  | { name: "placeholder"; id: PlaceholderDestinationId };
+
+function libraryFilterFromNav(filter: LibraryNavFilter): LibraryFilter {
+  if (filter === "folders") {
+    return "all";
+  }
+  return filter;
+}
+
+const NAV_ICONS = {
+  overview: IconHome,
+  projects: IconProjects,
+  library: IconLibrary,
+  "tippy-ai": IconPlus,
+  settings: IconSettings,
+  capture: IconCapture,
+  create: IconPlus,
+  "all-videos": IconLibrary,
+  "my-folders": IconLibrary,
+  favorites: IconLibrary,
+  trash: IconLibrary,
+  "ai-highlights": IconReview,
+  "video-editor": IconProjects,
+  "processing-jobs": IconPlanner,
+  recordings: IconCapture,
+  review: IconReview,
+  planner: IconPlanner,
+  analytics: IconAnalytics,
+  templates: IconPlanner,
+  brand: IconBrand,
+  integrations: IconCapture,
+} as const;
+
+export function App() {
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const saved = localStorage.getItem("tippy-theme");
+    if (saved === "dark" || saved === "light") return saved;
+    return "light";
+  });
+  const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem("tippy-nav-collapsed") === "1");
+  const [showOnboarding, setShowOnboarding] = useState(() => localStorage.getItem(ONBOARDING_KEY) !== "1");
+  const importingDrop = useRef(false);
+  const [route, setRoute] = useState<Route>({ name: "home" });
+  const [meta, setMeta] = useState<AppMeta | null>(null);
+  const [projects, setProjects] = useState<ProjectCard[]>([]);
+  const [jobs, setJobs] = useState<JobListItem[]>([]);
+  const [project, setProject] = useState<Project | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [seek, setSeek] = useState<{ ms: number; token: number } | null>(null);
+  const routeRef = useRef(route);
+  const workspaceGen = useRef(0);
+  const projectGen = useRef(0);
+  routeRef.current = route;
+
+  const refreshWorkspace = useCallback(async () => {
+    const gen = ++workspaceGen.current;
+    const workspace = await listWorkspace();
+    if (gen !== workspaceGen.current) {
+      return;
+    }
+    setProjects(workspace.projects);
+    setJobs(workspace.jobs);
+  }, []);
+
+  const refreshOpenProject = useCallback(async (projectId: string) => {
+    const gen = ++projectGen.current;
+    const next = await openProject(projectId);
+    if (gen !== projectGen.current) {
+      return;
+    }
+    setProject(next);
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let timer = 0;
+    void (async () => {
+      try {
+        const [nextMeta] = await Promise.all([getAppMeta(), refreshWorkspace()]);
+        setMeta(nextMeta);
+        unlisten = await onTippyEvent(() => {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            void refreshWorkspace().catch((err: unknown) => {
+              setError(err instanceof Error ? err.message : String(err));
+            });
+            const current = routeRef.current;
+            if (current.name === "project") {
+              void refreshOpenProject(current.projectId).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err));
+              });
+            }
+            if (current.name === "new-project" && current.projectId) {
+              void refreshOpenProject(current.projectId).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err));
+              });
+            }
+          }, 120);
+        });
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+    return () => {
+      window.clearTimeout(timer);
+      unlisten?.();
+    };
+  }, [refreshOpenProject, refreshWorkspace]);
+
+  useEffect(() => {
+    const active = jobs.some((job) => {
+      const state = job.state;
+      return (
+        state === "queued" ||
+        state === "ready" ||
+        state === "running" ||
+        state === "retrying" ||
+        state === "planning" ||
+        state === "waiting_for_dependency" ||
+        state === "waiting_for_tool"
+      );
+    });
+    if (!active) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refreshWorkspace();
+      const current = routeRef.current;
+      if (current.name === "project") {
+        void refreshOpenProject(current.projectId);
+      }
+      if (current.name === "new-project" && current.projectId) {
+        void refreshOpenProject(current.projectId);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [jobs, refreshOpenProject, refreshWorkspace]);
+
+  async function handleCreate(name: string) {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError("project name is required");
+      return;
+    }
+    setError(null);
+    try {
+      const created = await createProject(trimmed);
+      setProject(created);
+      setRoute({ name: "edit-clip" });
+      await refreshWorkspace();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleOpen(projectId: string) {
+    setError(null);
+    try {
+      const opened = await openProject(projectId);
+      setProject(opened);
+      setRoute({ name: "edit-clip" });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function handleNewProject() {
+    setRoute({ name: "new-project", phase: "setup" });
+  }
+
+  async function handleNewProjectImport(path: string, _mode: IntelligenceMode) {
+    setError(null);
+    const fileName = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
+    const created = await createProject(fileName);
+    const imported = await importVideo(created.projectId, path);
+    setProject(imported);
+    setRoute({ name: "new-project", phase: "processing", projectId: imported.projectId });
+    await refreshWorkspace();
+  }
+
+  async function openProcessingProject(projectId: string, phase: NewProjectPhase = "processing") {
+    setError(null);
+    const opened = await openProject(projectId);
+    setProject(opened);
+    setRoute({ name: "new-project", phase, projectId });
+  }
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("tippy-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("tippy-nav-collapsed", navCollapsed ? "1" : "0");
+  }, [navCollapsed]);
+
+  useEffect(() => {
+    if (route.name !== "new-project" || route.phase !== "processing" || !project) {
+      return;
+    }
+    const projectJobs = jobs.filter((job) => job.projectId === project.projectId);
+    if (projectJobs.length === 0) {
+      return;
+    }
+    const anyActive = projectJobs.some((job) => isJobActive(job.state) || job.state === "paused");
+    const allComplete = projectJobs.every((job) => job.state === "completed");
+    if (!anyActive && allComplete) {
+      setRoute({ name: "new-project", phase: "complete", projectId: project.projectId });
+    }
+  }, [route, project, jobs]);
+
+  useEffect(() => {
+    function onNavigate(event: Event) {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail === "home") setRoute({ name: "home" });
+      if (detail === "projects") setRoute({ name: "projects" });
+      if (detail === "capture") setRoute({ name: "capture" });
+      if (detail === "highlights") setRoute({ name: "highlights" });
+      if (detail === "review") setRoute({ name: "review" });
+      if (detail === "planner") setRoute({ name: "planner" });
+      if (detail === "edit-clip") setRoute({ name: "edit-clip" });
+      if (detail === "settings") setRoute({ name: "settings" });
+      if (detail === "tippy") setRoute({ name: "tippy" });
+      if (detail === "new-project") setRoute({ name: "new-project", phase: "setup" });
+      if (detail === "library") setRoute({ name: "library", filter: "all" });
+    }
+    window.addEventListener("tippy-navigate", onNavigate as EventListener);
+    return () => window.removeEventListener("tippy-navigate", onNavigate as EventListener);
+  }, []);
+
+  function finishOnboarding() {
+    localStorage.setItem(ONBOARDING_KEY, "1");
+    setShowOnboarding(false);
+  }
+
+  useEffect(() => {
+    let mounted = true;
+    const subscription = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (!mounted || payload.type !== "drop" || importingDrop.current) return;
+      const paths = [...new Set(payload.paths.filter(isVideoFile))];
+      if (!paths.length) {
+        setError("Drop a supported video file to import.");
+        return;
+      }
+      importingDrop.current = true;
+      setError(null);
+      void (async () => {
+        const previous = routeRef.current;
+        const name = paths[0].split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
+        const projectId = previous.name === "project" ? previous.projectId : (await createProject(name)).projectId;
+        for (const path of paths) await importVideo(projectId, path);
+        if (previous.name === "project") {
+          await refreshOpenProject(projectId);
+        } else if (routeRef.current === previous) {
+          const opened = await openProject(projectId);
+          if (routeRef.current === previous) {
+            setProject(opened);
+            setRoute({ name: "project", projectId });
+          }
+        }
+      })().catch((err: unknown) => setError(String(err))).finally(() => {
+        importingDrop.current = false;
+        void refreshWorkspace().catch((err: unknown) => setError(String(err)));
+      });
+    });
+    void subscription.catch((err: unknown) => { if (mounted) setError(String(err)); });
+    return () => {
+      mounted = false;
+      void subscription.then((unlisten) => unlisten(), () => undefined);
+    };
+  }, [refreshOpenProject, refreshWorkspace]);
+
+  async function handleImport() {
+    if (!project) {
+      return;
+    }
+    setError(null);
+    const path = await pickVideo();
+    if (!path) {
+      return;
+    }
+    const projectId = project.projectId;
+    await importVideo(projectId, path);
+    await refreshOpenProject(projectId);
+    await refreshWorkspace();
+  }
+
+  async function handleExport(mediaId: string) {
+    if (!project) {
+      return;
+    }
+    setError(null);
+    const projectId = project.projectId;
+    await exportVideo(projectId, mediaId);
+    await refreshOpenProject(projectId);
+    await refreshWorkspace();
+  }
+
+  async function handleCreateShort(momentId: string) {
+    if (!project) {
+      return;
+    }
+    setError(null);
+    const projectId = project.projectId;
+    await createShort(projectId, momentId);
+    await refreshOpenProject(projectId);
+    await refreshWorkspace();
+  }
+
+  async function handleUndoShort(sequenceId: string) {
+    if (!project) {
+      return;
+    }
+    setError(null);
+    const projectId = project.projectId;
+    const next = await undoShortChange(projectId, sequenceId);
+    setProject(next);
+    await refreshWorkspace();
+  }
+
+  async function handleAcceptShort(sequenceId: string) {
+    if (!project) {
+      return;
+    }
+    setError(null);
+    const next = await acceptShortChanges(project.projectId, sequenceId);
+    setProject(next);
+  }
+
+  async function handleEdit(edit: TimelineEdit) {
+    if (!project) {
+      return;
+    }
+    setError(null);
+    const next = await editTimeline(project.projectId, edit);
+    setProject(next);
+    await refreshWorkspace();
+  }
+
+  async function handleExportShort(sequenceId: string) {
+    if (!project) {
+      return;
+    }
+    setError(null);
+    const projectId = project.projectId;
+    await exportShort(projectId, sequenceId);
+    await refreshOpenProject(projectId);
+    await refreshWorkspace();
+  }
+
+  async function handleCancel(job: JobListItem) {
+    const next = await cancelJob(job.projectId, job.jobId);
+    if (project?.projectId === job.projectId) {
+      setProject(next);
+    }
+    await refreshWorkspace();
+  }
+
+  function requestSeek(ms: number) {
+    setSeek({ ms, token: Date.now() });
+  }
+
+  const accountLabel =
+    meta?.account.label ?? "Waiting for the shared StreamersTip identity contract";
+
+  const projectTitle = project?.name ?? "Untitled Project";
+
+  return (
+    <>
+      <div className="app-atmosphere" aria-hidden="true" />
+      <div className={navCollapsed ? "app-shell tippy-studio-shell nav-collapsed" : "app-shell tippy-studio-shell"}>
+        <header className="topbar studio-topbar">
+          <div className="brand-lockup">
+            <span className="brand-mark" aria-hidden="true">S</span>
+            <div className="brand-copy">
+              <span className="wordmark">Tippy Studio <em>BETA</em></span>
+              <span className="product-name">Create · Edit · Repurpose · Publish</span>
+            </div>
+          </div>
+          <div className="topbar-project">
+            <strong>{projectTitle}</strong>
+            <span>Saved locally</span>
+          </div>
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="ghost"
+              aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-pressed={navCollapsed}
+              onClick={() => setNavCollapsed((value) => !value)}
+            >
+              {navCollapsed ? "Expand" : "Collapse"}
+            </button>
+            <button type="button" className="ghost" aria-label="Theme" aria-pressed={theme === "light"}
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+              {theme === "dark" ? "Light" : "Dark"}
+            </button>
+            <button type="button" className="ghost">Export</button>
+            <button type="button" className="primary share-cta">Share</button>
+            <div className="avatar" title={accountLabel} aria-label={accountLabel}>
+              <IconUser />
+            </div>
+          </div>
+        </header>
+        <nav className="nav studio-nav" aria-label="Primary">
+          <div className="nav-brand">
+            <strong className="nav-label">Tippy Studio</strong>
+            <span className="nav-label nav-powered">Powered by StreamersTip</span>
+          </div>
+          <button
+            type="button"
+            className="nav-item nav-create"
+            title="New Project"
+            data-testid="nav-create"
+            onClick={handleNewProject}
+          >
+            <IconPlus />
+            <span className="nav-label">New Project</span>
+          </button>
+          <div className="nav-primary">
+            {SHELL_NAV.map((item) => {
+              const Icon = NAV_ICONS[item.id as keyof typeof NAV_ICONS] ?? IconLibrary;
+              const target = item.target;
+              const active =
+                (item.id === "overview" && route.name === "home") ||
+                (item.id === "projects" && (route.name === "projects" || route.name === "project")) ||
+                (item.id === "capture" && route.name === "capture") ||
+                (item.id === "ai-highlights" && route.name === "highlights") ||
+                (item.id === "planner" && route.name === "planner") ||
+                (item.id === "review" && route.name === "review") ||
+                (item.id === "tippy-ai" && route.name === "tippy") ||
+                (target.kind === "library" &&
+                  route.name === "library" &&
+                  route.filter === libraryFilterFromNav(target.filter));
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={["nav-item", active ? "active" : ""].filter(Boolean).join(" ")}
+                  title={item.label}
+                  data-testid={`nav-${item.testId}`}
+                  onClick={() => {
+                    if (target.kind === "home") setRoute({ name: "home" });
+                    if (target.kind === "projects") setRoute({ name: "projects" });
+                    if (target.kind === "capture") setRoute({ name: "capture" });
+                    if (target.kind === "highlights") setRoute({ name: "highlights" });
+                    if (target.kind === "review") setRoute({ name: "review" });
+                    if (target.kind === "planner") setRoute({ name: "planner" });
+                    if (target.kind === "settings") setRoute({ name: "settings" });
+                    if (target.kind === "tippy") setRoute({ name: "tippy" });
+                    if (target.kind === "library") {
+                      setRoute({
+                        name: "library",
+                        filter: libraryFilterFromNav(target.filter),
+                      });
+                    }
+                  }}
+                >
+                  <Icon />
+                  <span className="nav-label">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="nav-footer">
+            <TippyActivityCenter
+              jobs={jobs}
+              projects={projects}
+              collapsed={navCollapsed}
+              onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
+              onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
+            />
+            <button
+              type="button"
+              className={["nav-item", route.name === "settings" ? "active" : ""].filter(Boolean).join(" ")}
+              title={SHELL_SETTINGS_NAV.label}
+              data-testid={`nav-${SHELL_SETTINGS_NAV.testId}`}
+              onClick={() => setRoute({ name: "settings" })}
+            >
+              <IconSettings />
+              <span className="nav-label">{SHELL_SETTINGS_NAV.label}</span>
+            </button>
+            <button
+              type="button"
+              className="nav-item nav-collapse"
+              aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-pressed={navCollapsed}
+              data-testid="nav-collapse"
+              title={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              onClick={() => setNavCollapsed((value) => !value)}
+            >
+              <IconPlanner />
+              <span className="nav-label">{navCollapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
+            </button>
+          </div>
+        </nav>
+        <main className="main">
+          {error ? <p className="banner">{error}</p> : null}
+          {route.name === "home" || route.name === "tippy" ? (
+            <HomeView
+              projects={projects}
+              accountLabel={accountLabel}
+              onCreate={handleCreate}
+              onOpen={(id) => void handleOpen(id)}
+              onAskTippy={async (text) => {
+                const command = interpretAskTippyCommand(text);
+                const guided = messageForAskTippyCommand(command);
+                if (command.kind === "prepare_planner") setRoute({ name: "planner" });
+                if (command.kind === "find_highlights") setRoute({ name: "highlights" });
+                if (command.kind === "improve_clip") setRoute({ name: "edit-clip" });
+                if (guided && command.kind !== "unknown") return guided;
+                const reply = await submitTippy(text, project?.projectId);
+                if (reply.hits[0]) {
+                  requestSeek(reply.hits[0].startMs);
+                }
+                if (project) {
+                  await refreshOpenProject(project.projectId);
+                  await refreshWorkspace();
+                }
+                if (reply.handled || reply.connected) {
+                  return reply.message;
+                }
+                return TIPPY_NOT_CONNECTED;
+              }}
+            />
+          ) : null}
+          {route.name === "planner" ? <PlannerView /> : null}
+          {route.name === "capture" ? (
+            <CaptureView
+              deviceId={meta?.account.ownerId ?? "this-pc"}
+              chatEnabled={meta?.flags.desktopChatReplay ?? false}
+              vodEnabled={meta?.flags.desktopVodIntelligence ?? false}
+              vodScannerCli={meta?.vodScannerCli ?? ""}
+              vodWorkDir={meta?.dataDir ? meta.dataDir + "/vod" : ""}
+              recordingPath={project?.media[0]?.originalPath ?? ""}
+            />
+          ) : null}
+          {route.name === "projects" ? (
+            <ProjectsView
+              projects={projects}
+              onCreate={handleCreate}
+              onOpen={(id) => void handleOpen(id)}
+            />
+          ) : null}
+          {(route.name === "highlights" || route.name === "review") && (() => {
+            const openHighlight = async (itemId: string, version: string | null) => {
+              const opened = await projectFromHighlight(itemId, version);
+              setProject(opened);
+              setRoute({ name: "edit-clip" });
+              await refreshWorkspace();
+            };
+            return route.name === "review"
+              ? <ApprovalsView onOpenHighlight={openHighlight} />
+              : <LibraryView highlights onOpenHighlight={openHighlight} />;
+          })()}
+          {route.name === "library" ? (
+            <LibraryView
+              projectId={project?.projectId ?? null}
+              projectMedia={project?.media ?? []}
+              initialFilter={route.filter}
+            />
+          ) : null}
+          {route.name === "placeholder" ? (
+            <EmptyDestinationView id={route.id} />
+          ) : null}
+          {route.name === "edit-clip" ? (
+            <EditClipView
+              project={project}
+              projects={projects}
+              previewOrigin={meta?.previewOrigin ?? ""}
+              onOpen={(id) => void handleOpen(id).then(() => setRoute({ name: "edit-clip" }))}
+              onEdit={handleEdit}
+              onExportAssembly={async (orientation, settings, previewOnly) => {
+                if (!project) {
+                  return;
+                }
+                await exportAssembly(project.projectId, orientation, settings, previewOnly);
+                await refreshOpenProject(project.projectId);
+                await refreshWorkspace();
+              }}
+              onImport={project ? handleImport : undefined}
+            />
+          ) : null}
+          {route.name === "settings" ? (
+            <SettingsView
+              meta={meta}
+              theme={theme}
+              onThemeChange={setTheme}
+              onReplayOnboarding={() => {
+                localStorage.removeItem(ONBOARDING_KEY);
+                setShowOnboarding(true);
+              }}
+            />
+          ) : null}
+          {route.name === "new-project" ? (
+            <NewProjectView
+              phase={route.phase ?? "setup"}
+              project={
+                route.projectId && project?.projectId === route.projectId
+                  ? project
+                  : route.phase === "setup"
+                    ? null
+                    : project
+              }
+              jobs={jobs}
+              error={error}
+              onImportPath={handleNewProjectImport}
+              onBrowse={pickVideo}
+              onContinueBackground={() => setRoute({ name: "home" })}
+              onCancelActive={async () => {
+                if (!project) return;
+                const active = project.jobs.find((job) => isJobActive(job.state) || job.state === "paused" || job.state === "failed");
+                if (!active) return;
+                const next = await cancelJob(project.projectId, active.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onPauseActive={async () => {
+                if (!project) return;
+                const active = project.jobs.find((job) => isJobActive(job.state));
+                if (!active) return;
+                const next = await pauseJob(project.projectId, active.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onResumeActive={async () => {
+                if (!project) return;
+                const active = project.jobs.find((job) => job.state === "paused");
+                if (!active) return;
+                const next = await resumeJob(project.projectId, active.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onRetryFailed={async () => {
+                if (!project) return;
+                const failed = project.jobs.find((job) => job.state === "failed");
+                if (!failed) return;
+                const next = await retryJob(project.projectId, failed.jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onOpenProject={() => {
+                if (project) setRoute({ name: "edit-clip" });
+              }}
+              onOpenLibrary={() => setRoute({ name: "library", filter: "all" })}
+              onOpenApprovals={() => setRoute({ name: "review" })}
+              onConnectObs={() => setRoute({ name: "capture" })}
+              onSelectProject={(projectId) => void openProcessingProject(projectId, "processing")}
+            />
+          ) : null}
+          {route.name === "project" && project ? (
+            <ProjectView
+              project={project}
+              engineReady={meta?.engine.ready ?? false}
+              engineMessage={
+                meta?.engine.message ??
+                "FFmpeg was not found. Install the apt package `ffmpeg`."
+              }
+              previewOrigin={meta?.previewOrigin ?? ""}
+              seekToken={seek?.token ?? 0}
+              seekMs={seek?.ms ?? null}
+              onSeek={requestSeek}
+              onImport={handleImport}
+              onAnalyze={meta?.flags.desktopVodIntelligence && meta.vodScannerCli ? () => setRoute({ name: "capture" }) : undefined}
+              onExport={handleExport}
+              onCreateShort={handleCreateShort}
+              onPauseJob={async (jobId) => {
+                if (!project) {
+                  return;
+                }
+                setError(null);
+                const next = await pauseJob(project.projectId, jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onResumeJob={async (jobId) => {
+                if (!project) {
+                  return;
+                }
+                setError(null);
+                const next = await resumeJob(project.projectId, jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onCancelJob={async (jobId) => {
+                if (!project) {
+                  return;
+                }
+                setError(null);
+                const next = await cancelJob(project.projectId, jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onRetryJob={async (jobId) => {
+                if (!project) {
+                  return;
+                }
+                setError(null);
+                const next = await retryJob(project.projectId, jobId);
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onUndoShort={handleUndoShort}
+              onAcceptShort={handleAcceptShort}
+              onExportShort={handleExportShort}
+              onEdit={handleEdit}
+              onExportAssembly={async (orientation, settings, previewOnly) => {
+                await exportAssembly(project.projectId, orientation, settings, previewOnly);
+                await refreshOpenProject(project.projectId);
+                await refreshWorkspace();
+              }}
+            />
+          ) : null}
+        </main>
+        <JobBar jobs={jobs} onCancel={(job) => void handleCancel(job)} />
+      </div>
+      {showOnboarding ? <OnboardingOverlay onDone={finishOnboarding} /> : null}
+    </>
+  );
+}

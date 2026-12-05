@@ -1,0 +1,1248 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { CompatibleVideo } from "./CompatibleVideo";
+import { TippyMascot } from "./TippyMascot";
+import { Waveform } from "./Waveform";
+import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
+import { AdaptivePreview } from "./AdaptivePreview";
+import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
+import { useEffect, useRef, useState } from "react";
+
+import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
+import { formatDuration } from "../lib/format";
+import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
+
+type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
+
+const TRACKS = [
+  { id: "v1", label: "Gameplay" },
+  { id: "a1", label: "Source audio" },
+] as const;
+
+const PUNCH_MS = 800;
+const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8,
+  captionFont: "Arial", captionColor: "#ffffff", captionPosition: "bottom", captionOutline: 3, captionShadow: 0, audioGain: 100, audioMuted: false, fadeInMs: 0, fadeOutMs: 0, audioTrack: 0,
+};
+const TIMELINE_HEIGHT_KEY = "studio-timeline-height";
+const PROFILE_KEY = "tippy-creator-layouts-by-source";
+const LEGACY_PROFILE_KEY = "tippy-creator-layout";
+
+interface EditorBoardProps {
+  project: Project;
+  previewOrigin: string;
+  onEdit: (edit: TimelineEdit) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
+  /** Full Edit Clip workspace chrome (dual previews + side tools). */
+  studio?: boolean;
+}
+
+export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, studio = false }: EditorBoardProps) {
+  const sequence =
+    project.sequences.find(
+      (item) => item.variation === "" && item.momentId === "",
+    ) ?? null;
+  const media = project.media[0] ?? null;
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const playbackFrame = useRef(0);
+  const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
+  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(160, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 260)));
+  const [timelineZoom, setTimelineZoom] = useState(100);
+  useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
+  const [playhead, setPlayhead] = useState(0);
+  const [selectedId, setSelectedId] = useState("");
+  const [note, setNote] = useState("");
+  const caption = sequence?.captions[0] ?? null;
+  const [captionText, setCaptionText] = useState(caption?.text ?? "");
+  const [captionStart, setCaptionStart] = useState(caption?.startMs ?? 0);
+  const [captionEnd, setCaptionEnd] = useState(caption?.endMs ?? 2000);
+  const [overlayText, setOverlayText] = useState(sequence?.editor.overlayText ?? "");
+  const [overlayStart, setOverlayStart] = useState(0);
+  const [overlayEnd, setOverlayEnd] = useState(2000);
+
+  useEffect(() => {
+    setCaptionText(caption?.text ?? "");
+    setCaptionStart(caption?.startMs ?? 0);
+    setCaptionEnd(caption?.endMs ?? 2000);
+  }, [caption?.captionId, caption?.text, caption?.startMs, caption?.endMs]);
+
+  useEffect(() => {
+    setOverlayText(sequence?.editor.overlayText ?? "");
+    setOverlayStart(sequence?.editor.overlayStartMs ?? 0);
+    setOverlayEnd(sequence?.editor.overlayEndMs || 2000);
+  }, [sequence?.sequenceId, sequence?.editor.overlayText, sequence?.editor.overlayStartMs, sequence?.editor.overlayEndMs]);
+
+  const clips = sequence?.editor.clips ?? [];
+  const primaryClips = clips.filter((clip) => clip.track === "v1" && clip.sourceOutMs > clip.sourceInMs)
+    .sort((a, b) => a.timelineInMs - b.timelineInMs);
+  const [exporting, setExporting] = useState(false);
+  const compositionKey = `tippy-assembly-${project.projectId}`;
+  const [composition, setComposition] = useState<AssemblyLayout>(() => {
+    try { return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") }; }
+    catch { return DEFAULT_COMPOSITION; }
+  });
+  useEffect(() => { localStorage.setItem(compositionKey, JSON.stringify(composition)); }, [compositionKey, composition]);
+  const geometry = sourceGeometry(media?.probe);
+  const [profiles, setProfiles] = useState(() => readCompositionProfiles(localStorage.getItem(PROFILE_KEY)));
+  const [legacyProfile] = useState<Partial<AssemblyLayout> | null>(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(LEGACY_PROFILE_KEY) ?? "null");
+      return value && typeof value.layout === "string" ? value : null;
+    } catch { return null; }
+  });
+  const savedProfile = matchingCompositionProfile(profiles, geometry);
+  const [checkingLayout, setCheckingLayout] = useState(false);
+  const [insetSuggestion, setInsetSuggestion] = useState<string | null>(null);
+  const independentCamera = Boolean(composition.cameraSource && !composition.cameraSource.hidden);
+  const usesCamera = !composition.cameraSource && ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
+  function changeLayer(key: "cameraSource" | "audioSource", change: Partial<IndependentSource>) {
+    setComposition(previous => {
+      const current = previous[key];
+      return current ? { ...previous, [key]: { ...current, ...change } } : previous;
+    });
+  }
+
+  async function chooseLayer(key: "cameraSource" | "audioSource") {
+    try {
+      const path = await pickVideo(key === "audioSource");
+      if (path) setComposition(previous => ({ ...previous, [key]: { path, offsetMs: 0 } }));
+    } catch (error) { setNote(String(error)); }
+  }
+  const rendered = project.exports.filter((item) => item.sequenceId === sequence?.sequenceId).at(-1);
+  const duration = Math.max(
+    project.originEncounterId ? 0 : media?.probe?.durationMs ?? 0,
+    ...clips.map((clip) => clipEnd(clip)),
+    1000,
+  );
+  const selected =
+    clips.find((clip) => clip.clipId === selectedId) ??
+    clips.find((clip) => clip.track === "v1") ??
+    null;
+  const sourceDuration = project.media.find((item) => item.mediaId === selected?.mediaId)?.probe?.durationMs ?? 0;
+  const earliestStart = selected ? Math.max(0, selected.sourceInMs - selected.timelineInMs) : 0;
+  const sourceAtPlayhead = selected ? selected.sourceInMs + Math.round(playhead) - selected.timelineInMs : 0;
+  const [trimStart, setTrimStart] = useState(0);
+  const [trimEnd, setTrimEnd] = useState(0);
+  const savingTrim = useRef(false);
+
+  useEffect(() => {
+    setTrimStart(selected?.sourceInMs ?? 0);
+    setTrimEnd(selected?.sourceOutMs ?? 0);
+  }, [selected?.clipId, selected?.sourceInMs, selected?.sourceOutMs]);
+
+  const audio =
+    clips.find((clip) => clip.clipId === selectedId && isAudio(clip.track)) ??
+    clips.find((clip) => clip.track === "a1") ??
+    null;
+  const punching =
+    Boolean(sequence?.editor.punchIn) &&
+    playhead >= (sequence?.editor.punchInMs ?? 0) &&
+    playhead < (sequence?.editor.punchInMs ?? 0) + PUNCH_MS;
+  const showCaption =
+    caption != null &&
+    playhead >= caption.startMs &&
+    playhead < caption.endMs &&
+    caption.text.trim().length > 0;
+  const showOverlay =
+    (sequence?.editor.overlayText.trim().length ?? 0) > 0 &&
+    playhead >= (sequence?.editor.overlayStartMs ?? 0) &&
+    playhead < (sequence?.editor.overlayEndMs ?? 0);
+  const preview = media ? convertFileSrc(media.originalPath) : "";
+  const latest = project.tippyContext.versions.at(-1);
+
+  useEffect(() => {
+    if (videoRef.current && audio) {
+      videoRef.current.volume = audio.volume;
+    }
+  }, [audio?.clipId, audio?.volume]);
+
+  async function run(edit: TimelineEdit) {
+    videoRef.current?.pause();
+    setNote("");
+    try {
+      await onEdit(edit);
+    } catch (err: unknown) {
+      setNote(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function commitTrim(start: number, end: number) {
+    if (!selected || savingTrim.current || sourceDuration < 40) return;
+    const startMs = Math.max(earliestStart, Math.min(sourceDuration - 40, start));
+    const endMs = Math.max(startMs + 40, Math.min(sourceDuration, end));
+    if (startMs === selected.sourceInMs && endMs === selected.sourceOutMs) return;
+    savingTrim.current = true;
+    void run({ op: "trim", clipId: selected.clipId, startMs, endMs })
+      .finally(() => { savingTrim.current = false; });
+  }
+
+  async function exportSequence(orientation: "horizontal" | "vertical", previewOnly = false) {
+    setExporting(true);
+    setNote("");
+    try {
+      await onExportAssembly(orientation, composition, previewOnly);
+    } catch (error) {
+      setNote(String(error));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function syncPlayback(video: HTMLVideoElement) {
+    const sourceMs = video.currentTime * 1000;
+    const clip = primaryClips.find((item) => sourceMs >= item.sourceInMs - 1 && sourceMs < item.sourceOutMs - 1);
+    if (clip) {
+      setPlayhead(clip.timelineInMs + Math.max(0, sourceMs - clip.sourceInMs));
+      return;
+    }
+    const next = primaryClips.find((item) => item.sourceInMs >= sourceMs);
+    if (next) {
+      video.currentTime = next.sourceInMs / 1000;
+      setPlayhead(next.timelineInMs);
+    } else if (primaryClips.length > 0) {
+      video.pause();
+      setPlayhead(clipEnd(primaryClips.at(-1)!));
+    }
+  }
+
+  syncFrame.current = syncPlayback;
+  useEffect(() => () => cancelAnimationFrame(playbackFrame.current), []);
+
+  function monitorPlayback(video: HTMLVideoElement) {
+    cancelAnimationFrame(playbackFrame.current);
+    const tick = () => {
+      if (video.paused || video.ended) return;
+      if (!video.seeking) syncFrame.current(video);
+      playbackFrame.current = requestAnimationFrame(tick);
+    };
+    playbackFrame.current = requestAnimationFrame(tick);
+  }
+
+  function togglePlay() {
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+    if (video.paused) {
+      if (primaryClips.length === 0) return;
+      if (playhead >= clipEnd(primaryClips.at(-1)!)) seek(0);
+      void video.play();
+      return;
+    }
+    video.pause();
+  }
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT";
+      if (event.code === "Space" && !typing) {
+        event.preventDefault();
+        togglePlay();
+        return;
+      }
+      if (typing) {
+        return;
+      }
+      if (event.key === "s" || event.key === "S") {
+        event.preventDefault();
+        if (selected) {
+          void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) });
+        }
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        if (selected) {
+          void run({ op: "delete", clipId: selected.clipId });
+        }
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        void run({ op: event.shiftKey ? "redo" : "undo" });
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  function seek(ms: number) {
+    const next = Math.max(0, Math.min(duration, ms));
+    const active = primaryClips.find((clip) => next < clipEnd(clip));
+    const clip = active ?? primaryClips.at(-1);
+    const mapped = clip ? Math.max(clip.timelineInMs, Math.min(clipEnd(clip), next)) : next;
+    setPlayhead(mapped);
+    const video = videoRef.current;
+    if (video && clip) {
+      video.currentTime = (clip.sourceInMs + mapped - clip.timelineInMs) / 1000;
+    }
+  }
+
+  if (!sequence) {
+    return (
+      <section className={studio ? "panel editor edit-clip-studio fidelity-board" : "panel editor"} data-testid="editor">
+        {studio ? (
+          <div className="fidelity-body">
+            <div className="fidelity-main">
+              <div className="fidelity-upper">
+                <div className="fidelity-preview-stack">
+                  <div className="edit-clip-previews">
+                    <div className="edit-preview-pane horizontal">
+                      <div className="preview-frame-h edit-preview-empty">
+                        <p className="empty">Import a video to open the timeline.</p>
+                      </div>
+                    </div>
+                    <div className="edit-preview-pane vertical">
+                      <div className="preview-frame-v edit-preview-empty">
+                        <p className="empty">9:16</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <aside className="ai-inspector" aria-label="AI Features">
+                  <p className="section-label">AI Features</p>
+                  <p className="empty">Import media to enable Tippy actions.</p>
+                </aside>
+              </div>
+              <div className="fidelity-timeline-span">
+                <p className="empty">Timeline opens after import.</p>
+              </div>
+            </div>
+            <aside className="edit-utility-rail" aria-label="Contextual tools">
+              {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
+                <button key={label} type="button" className="ghost" disabled title={label}>{label.slice(0, 2)}</button>
+              ))}
+            </aside>
+          </div>
+        ) : (
+          <>
+            <p className="section-label">Editor</p>
+            <p className="empty">Import a video to open the timeline.</p>
+          </>
+        )}
+      </section>
+    );
+  }
+
+  const stageClass = [
+    "editor-stage",
+    sequence.editor.crop === "center" ? "cropped" : "",
+    punching ? "punched" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const verticalPreview =
+    sequence.previewPath && previewOrigin
+      ? `${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`
+      : preview;
+  const moments = project.moments.slice(0, 6);
+
+  const toolbar = (
+    <div className="editor-tools edit-clip-toolbar">
+      <span data-testid="editor-clip-duration">
+        {selected
+          ? `${formatDuration(Math.max(0, playhead - (selected.timelineInMs)))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
+          : formatDuration(duration)}
+      </span>
+      <button type="button" className="ghost" onClick={togglePlay}>
+        Play
+      </button>
+      <button
+        type="button"
+        className="ghost"
+        data-testid="split-clip"
+        onClick={() => {
+          if (selected) {
+            void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) });
+          }
+        }}
+      >
+        Split
+      </button>
+      <button
+        type="button"
+        className="ghost"
+        data-testid="delete-clip"
+        onClick={() => {
+          if (selected) {
+            void run({ op: "delete", clipId: selected.clipId });
+          }
+        }}
+      >
+        Delete
+      </button>
+      <button type="button" className="ghost" disabled={selected?.track !== "v1"}
+        onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>Ripple Delete</button>
+      <button
+        type="button"
+        className="ghost"
+        data-testid="undo-edit"
+        onClick={() => void run({ op: "undo" })}
+      >
+        Undo
+      </button>
+      <button type="button" className="ghost" disabled={!sequence.editor.redo?.length}
+        onClick={() => void run({ op: "redo" })}>Redo</button>
+      <button
+        type="button"
+        className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
+        data-testid="crop-toggle"
+        onClick={() =>
+          void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })
+        }
+      >
+        Crop
+      </button>
+      <button
+        type="button"
+        className={sequence.editor.punchIn ? "ghost on" : "ghost"}
+        data-testid="punch-toggle"
+        onClick={() =>
+          void run({
+            op: "set_punch_in",
+            enabled: !sequence.editor.punchIn,
+            atMs: Math.round(playhead),
+          })
+        }
+      >
+        Punch-in
+      </button>
+      <button
+        type="button"
+        className={sequence.editor.transition === "cut" ? "ghost on" : "ghost"}
+        data-testid="transition-cut"
+        onClick={() => void run({ op: "set_transition", kind: "cut" })}
+      >
+        Cut
+      </button>
+      <button
+        type="button"
+        className={sequence.editor.transition === "crossfade" ? "ghost on" : "ghost"}
+        data-testid="transition-crossfade"
+        onClick={() => void run({ op: "set_transition", kind: "crossfade" })}
+      >
+        Crossfade
+      </button>
+      <button
+        type="button"
+        className="primary"
+        data-testid="save-version"
+        onClick={() => void run({ op: "save_version" })}
+      >
+        Save Version
+      </button>
+    </div>
+  );
+
+  const sourceStage = (
+    <AdaptivePreview label="Source playback" mediaKey={preview}>
+      <div className={stageClass}>
+        {preview && media ? (
+          <CompatibleVideo
+            sourcePath={media.originalPath}
+            ref={videoRef}
+            className="editor-video"
+            data-testid="editor-preview"
+            src={preview}
+            onLoadedMetadata={() => seek(0)}
+            onPlay={(event) => monitorPlayback(event.currentTarget)}
+            onPause={() => cancelAnimationFrame(playbackFrame.current)}
+            onSeeked={(event) => syncPlayback(event.currentTarget)}
+            onClick={togglePlay}
+          />
+        ) : (
+          <p className="empty">Import a video to preview the recording.</p>
+        )}
+        {showCaption ? <p className="editor-caption">{caption?.text}</p> : null}
+        {showOverlay ? (
+          <p className="editor-overlay">{sequence.editor.overlayText}</p>
+        ) : null}
+      </div>
+    </AdaptivePreview>
+  );
+
+  if (studio) {
+    const durationLabel = selected
+      ? `${formatDuration(Math.max(0, playhead - selected.timelineInMs))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
+      : `${formatDuration(playhead)} / ${formatDuration(duration)}`;
+    return (
+      <section className="panel editor edit-clip-studio fidelity-board" data-testid="editor">
+        <div className="fidelity-body">
+          <div className="fidelity-main">
+            <div className="fidelity-upper">
+              <div className="fidelity-preview-stack">
+                <div className="edit-clip-previews">
+                  <div className="edit-preview-pane horizontal">
+                    <div className="preview-frame-h">
+                      {sourceStage}
+                      {sequence.editor.crop === "center" ? (
+                        <>
+                          <div className="crop-box facecam" aria-hidden="true"><span>Facecam</span></div>
+                          <div className="crop-box gameplay" aria-hidden="true"><span>Gameplay</span></div>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="edit-preview-pane vertical">
+                    <div className="preview-frame-v">
+                      {verticalPreview && media ? (
+                        sequence.previewPath && previewOrigin ? (
+                          <CompatibleVideo
+                            sourcePath={sequence.previewPath}
+                            className="editor-video"
+                            data-testid="editor-vertical-preview"
+                            controls
+                            preload="metadata"
+                            src={verticalPreview}
+                          />
+                        ) : (
+                          <div className="edit-preview-portrait-proxy" aria-hidden="true">
+                            <img
+                              src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : preview}
+                              alt=""
+                            />
+                            <span>Render composition preview for live 9:16</span>
+                          </div>
+                        )
+                      ) : (
+                        <p className="empty">Vertical output appears after a composition preview.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="preview-controls-bar">
+                  <button
+                    type="button"
+                    className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
+                    data-testid="crop-toggle"
+                    onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
+                  >
+                    + Add Crop
+                  </button>
+                  <label className="snap-toggle">
+                    <input type="checkbox" checked={Boolean(sequence.editor.punchIn)} onChange={() =>
+                      void run({ op: "set_punch_in", enabled: !sequence.editor.punchIn, atMs: Math.round(playhead) })} />
+                    Snap
+                  </label>
+                  <div className="aspect-presets" role="group" aria-label="Aspect ratio">
+                    {["16:9", "9:16", "1:1", "4:5"].map((ratio) => (
+                      <button key={ratio} type="button" className={ratio === "16:9" ? "ghost on" : "ghost"} disabled={ratio !== "16:9" && ratio !== "9:16"}>
+                        {ratio}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="playback-cluster">
+                    <button type="button" className="ghost" onClick={togglePlay}>Play</button>
+                    <span data-testid="editor-clip-duration">{durationLabel}</span>
+                  </div>
+                </div>
+              </div>
+              <aside className="ai-inspector" aria-label="AI Features">
+                <p className="section-label">AI Features</p>
+                <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
+                <div className="ai-feature-cards">
+                  <button type="button" className="ai-feature-card hero" disabled title="Not wired in this build">
+                    <strong>Auto Edit</strong>
+                    <span>Let Tippy cut, caption, and style your clip.</span>
+                  </button>
+                  <button type="button" className="ai-feature-card purple" onClick={() =>
+                    void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
+                    <strong>Auto Layout</strong>
+                    <span>Best format for each platform.</span>
+                  </button>
+                  <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
+                    onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
+                    <strong>Remove Silence</strong>
+                    <span>Cut dead air & keep the action.</span>
+                  </button>
+                  <button type="button" className="ai-feature-card teal"
+                    onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
+                    <strong>Title Hook</strong>
+                    <span>Generate attention-grabbing titles.</span>
+                  </button>
+                  <button type="button" className="ai-feature-card sky" disabled title="Not wired in this build">
+                    <strong>Censor Bad Words</strong>
+                    <span>Automatically blur or bleep profanity.</span>
+                  </button>
+                  <button type="button" className="ai-feature-card more" disabled title="Not wired in this build">
+                    <strong>More AI Tools</strong>
+                    <span>Audio cleanup, highlights, transcripts, and more.</span>
+                  </button>
+                </div>
+                <p className="section-label">Detected moments</p>
+                <ul className="edit-moment-list">
+                  {moments.length === 0 ? (
+                    <li className="empty">Moments appear after the scout pass.</li>
+                  ) : (
+                    moments.map((moment) => (
+                      <li key={moment.momentId}>
+                        <button type="button" className="edit-moment-card" onClick={() => seek(moment.startMs)}>
+                          <strong>{moment.category}</strong>
+                          <span>{formatDuration(moment.startMs)} · {moment.quote.slice(0, 48)}</span>
+                        </button>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </aside>
+            </div>
+            <div className="fidelity-timeline-span">
+              <div className="editor-tools studio-timeline-tools">
+                <button type="button" className="primary" data-testid="split-clip" disabled={!selected}
+                  onClick={() => selected && void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) })}>
+                  Split
+                </button>
+                <button type="button" className="primary" disabled={!selected || sourceDuration < 40}
+                  onClick={() => selected && commitTrim(trimStart, trimEnd)}>
+                  Trim
+                </button>
+                <button type="button" className="ghost" data-testid="delete-clip" disabled={!selected}
+                  onClick={() => selected && void run({ op: "delete", clipId: selected.clipId })}>
+                  Delete
+                </button>
+                <button type="button" className="ghost" disabled title="Not wired as a separate editor op in this build">
+                  Duplicate
+                </button>
+                <button type="button" className="ghost" data-testid="undo-edit" onClick={() => void run({ op: "undo" })}>Undo</button>
+                <button type="button" className="ghost" disabled={!sequence.editor.redo?.length}
+                  onClick={() => void run({ op: "redo" })}>Redo</button>
+                <label className="timeline-zoom-label">
+                  Zoom
+                  <input aria-label="Timeline zoom" type="range" min={100} max={400} step={25} value={timelineZoom}
+                    onChange={(event) => setTimelineZoom(event.currentTarget.valueAsNumber)} />
+                </label>
+              </div>
+              <div className="timeline-ruler" aria-hidden="true">
+                {[0, 0.2, 0.4, 0.6, 0.8, 1].map((ratio) => (
+                  <span key={ratio}>{formatDuration(Math.round(duration * ratio))}</span>
+                ))}
+              </div>
+              <div className="timeline-scroll" style={{ height: timelineHeight }} data-testid="timeline">
+                <div className="timeline" style={{ minWidth: `${timelineZoom}%` }}>
+                  <div className="playhead-line" style={{ left: `${duration ? (playhead / duration) * 100 : 0}%` }} />
+                  {sequence.editor.overlayText ? (
+                    <TrackLane
+                      label="Text / Stickers"
+                      tone="overlay"
+                      clips={[]}
+                      duration={duration}
+                      selectedId=""
+                      transition=""
+                      caption={{ startMs: sequence.editor.overlayStartMs, endMs: sequence.editor.overlayEndMs, text: sequence.editor.overlayText }}
+                      onSelect={(_clipId, ms) => seek(ms)}
+                    />
+                  ) : (
+                    <div className="track sample-track tone-overlay">
+                      <span className="track-meta">
+                        <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
+                        <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+                        Text / Stickers
+                      </span>
+                      <div className="track-lane" />
+                    </div>
+                  )}
+                  {TRACKS.filter((track) => track.id === "v1" || (track.id === "a1" && Boolean(media?.probe?.audioCodec))).map((track) => (
+                    <TrackLane
+                      key={track.id}
+                      label={track.label}
+                      tone={track.id === "v1" ? "video" : "audio"}
+                      clips={clips.filter((clip) => clip.track === track.id)}
+                      duration={duration}
+                      selectedId={selected?.clipId ?? ""}
+                      transition={track.id === "v1" ? sequence.editor.transition : ""}
+                      onSelect={(clipId, ms) => {
+                        setSelectedId(clipId);
+                        seek(ms);
+                      }}
+                    />
+                  ))}
+                  {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
+                    const layer = composition[key];
+                    return layer ? (
+                      <div className={`track tone-${key === "cameraSource" ? "video" : "audio"}`} key={key}>
+                        <span className="track-meta">
+                          <button type="button" className="ghost track-icon" aria-label="Visibility"
+                            onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
+                            {key === "cameraSource" ? (layer.hidden ? "◌" : "◉") : (layer.muted ? "◌" : "◉")}
+                          </button>
+                          <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+                          {label}
+                        </span>
+                        <div className="track-lane layer-lane">
+                          <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
+                        </div>
+                      </div>
+                    ) : null;
+                  })}
+                  <TrackLane
+                    label="Captions"
+                    tone="captions"
+                    clips={[]}
+                    duration={duration}
+                    selectedId=""
+                    transition=""
+                    caption={caption}
+                    onSelect={(_clipId, ms) => seek(ms)}
+                  />
+                  {media && media.waveform.length > 0 ? <Waveform peaks={media.waveform} progress={playhead / duration} /> : null}
+                </div>
+              </div>
+              <div className="edit-clip-mascot" aria-hidden="true">
+                <TippyMascot mood={exporting ? "thinking" : "idle"} size="md" />
+              </div>
+              {note ? <p className="editor-note">{note}</p> : null}
+              <details className="editor-inspector fidelity-advanced">
+                <summary>Advanced edit controls</summary>
+                <div className="editor-tools studio-timeline-tools">
+                  <label className="timeline-zoom-label">
+                    Height
+                    <input aria-label="Timeline height" type="range" min={140} max={480} value={timelineHeight}
+                      onChange={(event) => setTimelineHeight(event.currentTarget.valueAsNumber)} />
+                  </label>
+                  <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
+                    onClick={() => void exportSequence("horizontal")}>Export horizontal</button>
+                  <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                    onClick={() => void exportSequence("vertical")}>Export vertical</button>
+                  <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                    onClick={() => void exportSequence("vertical", true)}>Compose vertical</button>
+                </div>
+                {toolbar}
+                <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
+                <p className="editor-version" data-testid="editor-version">
+                  {latest ? latest.label : "No saved version yet"}
+                </p>
+              </details>
+            </div>
+          </div>
+          <aside className="edit-utility-rail" aria-label="Contextual tools">
+            {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
+              <button key={label} type="button" className="ghost" title={label} disabled={label !== "AI" && label !== "Captions" && label !== "Layouts"}>
+                {label.slice(0, 2)}
+              </button>
+            ))}
+            <button type="button" className="ghost" title="Save version" data-testid="save-version"
+              onClick={() => void run({ op: "save_version" })}>Sv</button>
+            <button type="button" className="ghost" title="Export horizontal"
+              disabled={exporting || primaryClips.length === 0}
+              onClick={() => void exportSequence("horizontal")}>Ex</button>
+          </aside>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="panel editor" data-testid="editor">
+      <div className="editor-head">
+        <p className="section-label">Editor</p>
+        <p className="editor-version" data-testid="editor-version">
+          {latest ? latest.label : "No saved version yet"}
+        </p>
+      </div>
+      {sourceStage}
+      {toolbar}
+      <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
+      <details className="editor-inspector"><summary>Caption timing, title and audio level</summary>
+      <div className="editor-fields">
+        <label>
+          Caption
+          <input
+            data-testid="caption-text"
+            value={captionText}
+            onChange={(event) => setCaptionText(event.target.value)}
+            onBlur={() =>
+              void run({
+                op: "set_caption",
+                captionId: caption?.captionId ?? "",
+                text: captionText,
+                startMs: captionStart,
+                endMs: captionEnd,
+              })
+            }
+          />
+        </label>
+        <label>
+          Start
+          <input
+            type="number"
+            min={0}
+            step={0.1}
+            value={(captionStart / 1000).toFixed(1)}
+            onChange={(event) => setCaptionStart(Math.round(Number(event.target.value) * 1000))}
+            onBlur={() =>
+              void run({
+                op: "set_caption",
+                captionId: caption?.captionId ?? "",
+                text: captionText,
+                startMs: captionStart,
+                endMs: captionEnd,
+              })
+            }
+          />
+        </label>
+        <label>
+          End
+          <input
+            type="number"
+            min={0}
+            step={0.1}
+            value={(captionEnd / 1000).toFixed(1)}
+            onChange={(event) => setCaptionEnd(Math.round(Number(event.target.value) * 1000))}
+            onBlur={() =>
+              void run({
+                op: "set_caption",
+                captionId: caption?.captionId ?? "",
+                text: captionText,
+                startMs: captionStart,
+                endMs: captionEnd,
+              })
+            }
+          />
+        </label>
+        <label>
+          Text overlay
+          <input
+            data-testid="overlay-text"
+            value={overlayText}
+            onChange={(event) => setOverlayText(event.target.value)}
+          />
+        </label>
+        <label>Overlay start (seconds)
+          <input type="number" min={0} step={0.01} value={overlayStart / 1000}
+            onChange={(event) => setOverlayStart(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
+        </label>
+        <label>Overlay end (seconds)
+          <input type="number" min={0} step={0.01} value={overlayEnd / 1000}
+            onChange={(event) => setOverlayEnd(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
+        </label>
+        <button type="button" className="ghost" disabled={overlayStart < 0 || overlayEnd <= overlayStart}
+          onClick={() => void run({ op: "set_overlay", text: overlayText, startMs: overlayStart, endMs: overlayEnd })}>Apply text overlay</button>
+        <label>
+          Audio volume
+          <input
+            data-testid="audio-volume"
+            type="range"
+            min={0}
+            max={100}
+            value={Math.round((audio?.volume ?? 1) * 100)}
+            onChange={(event) => {
+              const video = videoRef.current;
+              if (video) {
+                video.volume = Number(event.target.value) / 100;
+              }
+            }}
+            onPointerUp={(event) => {
+              if (!audio) {
+                return;
+              }
+              void run({
+                op: "set_volume",
+                clipId: audio.clipId,
+                volume: Number(event.currentTarget.value) / 100,
+              });
+            }}
+          />
+        </label>
+      </div>
+      </details>
+      {note ? <p className="editor-note">{note}</p> : null}
+      <div className="editor-tools">
+        <label className="timeline-scrubber">
+          Playhead <output>{timecode(playhead)}</output>
+          <input type="range" min={0} max={duration} step={1} value={Math.round(playhead)}
+            onChange={(event) => seek(event.currentTarget.valueAsNumber)} />
+        </label>
+      </div>
+      {media && (
+        <div className="editor-filmstrip">
+          {(media.scenes.some((scene) => scene.thumbnailPath)
+            ? media.scenes.filter((scene) => scene.thumbnailPath)
+            : media.thumbnailPath ? [{ startMs: 0, thumbnailPath: media.thumbnailPath }] : []
+          ).map(({ startMs, thumbnailPath }) => (
+            <button key={startMs} type="button" className="scene-card" onClick={() => seek(startMs)}>
+              <img src={convertFileSrc(thumbnailPath!)} alt="" />
+              <span>{timecode(startMs)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {media && media.waveform.length > 0 && <Waveform peaks={media.waveform} progress={playhead / duration} />}
+      {selected && sourceDuration >= 40 && (
+        <div className="editor-tools">
+          <label>Source in {timecode(trimStart)}
+            <input type="range" min={earliestStart} max={Math.max(earliestStart, trimEnd - 40)} step={1}
+              value={trimStart} onChange={(event) => setTrimStart(event.currentTarget.valueAsNumber)}
+              onPointerUp={() => commitTrim(trimStart, trimEnd)} onBlur={() => commitTrim(trimStart, trimEnd)} />
+          </label>
+          <label>Source out {timecode(trimEnd)}
+            <input type="range" min={Math.min(sourceDuration, trimStart + 40)} max={sourceDuration} step={1}
+              value={trimEnd} onChange={(event) => setTrimEnd(event.currentTarget.valueAsNumber)}
+              onPointerUp={() => commitTrim(trimStart, trimEnd)} onBlur={() => commitTrim(trimStart, trimEnd)} />
+          </label>
+          <button type="button" className="ghost" onClick={() => commitTrim(sourceAtPlayhead, trimEnd)}>Set In</button>
+          <button type="button" className="ghost" onClick={() => commitTrim(trimStart, sourceAtPlayhead)}>Set Out</button>
+          <button type="button" className="ghost" onClick={() => commitTrim(trimStart - 1000, trimEnd)}>Expand Start</button>
+          <button type="button" className="ghost" onClick={() => commitTrim(trimStart, trimEnd + 1000)}>Expand End</button>
+        </div>
+      )}
+      <details className="editor-inspector">
+        <summary>Camera and independent sources</summary>
+      <fieldset className="editor-tools" aria-label="Independent sources">
+        <button type="button" className="ghost" onClick={() => void chooseLayer("cameraSource")}>Choose camera file</button>
+        <button type="button" className="ghost" onClick={() => void chooseLayer("audioSource")}>Choose audio file</button>
+        {(["cameraSource", "audioSource"] as const).map((key) => {
+          const layer = composition[key];
+          if (!layer) return null;
+          const label = key === "cameraSource" ? "Camera" : "Independent audio";
+          return (
+            <div key={key}>
+              <p className="notice" title={layer.path}>{label}: {layer.path.split(/[\\/]/).pop()}</p>
+              <label>{label} offset (ms)
+                <input type="number" value={layer.offsetMs} onChange={(event) =>
+                  changeLayer(key, { offsetMs: Math.round(event.currentTarget.valueAsNumber || 0) })} />
+              </label>
+              {key === "cameraSource" ? (
+                <>
+                  <label><input type="checkbox" checked={!layer.hidden} onChange={(event) =>
+                    changeLayer(key, { hidden: !event.currentTarget.checked })} /> Show camera</label>
+                  <label>Independent camera crop (%)
+                    <input value={layer.crop ?? ""} placeholder="Optional x,y,width,height" onChange={(event) =>
+                      changeLayer(key, { crop: event.currentTarget.value })} />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label><input type="checkbox" checked={layer.muted ?? false} onChange={(event) =>
+                    changeLayer(key, { muted: event.currentTarget.checked })} /> Mute independent audio</label>
+                  {([
+                    ["gain", "Independent volume (%)", 200, 100],
+                    ["fadeInMs", "Independent fade in (ms)", 5000, 0],
+                    ["fadeOutMs", "Independent fade out (ms)", 5000, 0],
+                  ] as const).map(([field, title, max, fallback]) => (
+                    <label key={field}>{title}<input type="number" min={0} max={max} value={layer[field] ?? fallback}
+                      onChange={(event) => changeLayer(key, { [field]: Math.max(0, Math.min(max, event.currentTarget.valueAsNumber || 0)) })} /></label>
+                  ))}
+                </>
+              )}
+              <button type="button" className="ghost" onClick={() =>
+                setComposition((previous) => ({ ...previous, [key]: undefined }))}>Remove {label.toLowerCase()}</button>
+            </div>
+          );
+        })}
+      </fieldset>
+      </details>
+      <details className="editor-inspector"><summary>Layout</summary>
+      <fieldset className="editor-tools" aria-label="Vertical composition">
+        <label>Layout
+          <select disabled={Boolean(composition.cameraSource)} value={composition.layout} onChange={(event) =>
+            setComposition({ ...composition, layout: event.target.value as AssemblyLayout["layout"] })}>
+            <option value="full">Fit original frame</option>
+            <option value="gaming">Gaming (30/70)</option>
+            <option value="gameplay-heavy">Gameplay-heavy (20/80)</option>
+            <option value="balanced">Balanced</option>
+            <option value="floating">Floating webcam</option>
+            <option value="gameplay">Gameplay only</option>
+            <option value="blurred">Gameplay with blurred background</option>
+          </select>
+        </label>
+        {independentCamera && <p className="notice">Independent camera uses floating placement.</p>}
+        {usesCamera && <label>Webcam crop (%) <input value={composition.facecam}
+          placeholder="x,y,width,height" onChange={(event) =>
+            setComposition({ ...composition, facecam: event.target.value })} /></label>}
+        {usesCamera && <button type="button" className="ghost" disabled={checkingLayout || !geometry} onClick={async () => {
+          setCheckingLayout(true);
+          setInsetSuggestion(null);
+          try {
+            const found = suggestCameraInset(await sampleSourceLayout(project.projectId));
+            setInsetSuggestion(found);
+            setNote(found ? "Studio found a possible inset. Confirm it contains your webcam before applying."
+              : "Studio could not identify a stable inset. You can enter a crop or keep the full frame.");
+          } catch (error) { setNote(String(error)); }
+          finally { setCheckingLayout(false); }
+        }}>Find possible inset</button>}
+        {usesCamera && insetSuggestion && <button type="button" className="ghost" onClick={() => {
+          setComposition(previous => ({ ...previous, facecam: insetSuggestion }));
+          setInsetSuggestion(null);
+          setNote("Inset crop applied. Check the composition preview before exporting.");
+        }}>Use suggested inset ({insetSuggestion})</button>}
+        {(composition.layout !== "full" || independentCamera) && <label>Gameplay crop (%) <input value={composition.gameplay}
+          placeholder="Optional x,y,width,height" onChange={(event) =>
+            setComposition({ ...composition, gameplay: event.target.value })} /></label>}
+        {(independentCamera || composition.layout === "floating") && (
+          ([
+            ["cameraSize", "Camera size", 15, 55],
+            ["cameraX", "Camera horizontal position", 0, 100],
+            ["cameraY", "Camera vertical position", 0, 100],
+          ] as const).map(([key, label, min, max]) => (
+            <label key={key}>{label}
+              <input aria-label={label} type="range" min={min} max={max} value={composition[key]}
+                onChange={(event) => setComposition({ ...composition, [key]: event.target.valueAsNumber })} />
+            </label>
+          ))
+        )}
+        <button type="button" className="ghost" disabled={checkingLayout || !geometry || (usesCamera && !composition.facecam.trim())} onClick={async () => {
+          if (!geometry) return;
+          setCheckingLayout(true);
+          try {
+            const border = usesCamera ? cameraBorderSignature(await sampleSourceLayout(project.projectId), composition.facecam) : null;
+            const next = saveCompositionProfile(profiles, geometry, { ...composition, cameraSource: undefined, audioSource: undefined }, border ?? undefined);
+            localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
+            setProfiles(next);
+            setNote(usesCamera && !border ? "Saved the crop for manual review. The recording has no consistent camera border." : "Creator layout saved.");
+          } catch (error) { setNote(String(error)); }
+          finally { setCheckingLayout(false); }
+        }}>Save creator layout</button>
+        <button type="button" className="ghost" disabled={!savedProfile || checkingLayout} onClick={async () => {
+          if (!savedProfile) return;
+          setCheckingLayout(true);
+          try {
+            const settings = savedProfile.settings;
+            if (["gaming", "gameplay-heavy", "balanced", "floating"].includes(settings.layout)) {
+              const border = savedProfile.cameraBorder && cameraBorderSignature(await sampleSourceLayout(project.projectId), settings.facecam);
+              if (!savedProfile.cameraBorder || !matchesCameraBorder(savedProfile.cameraBorder, border ?? null)) {
+                setComposition(previous => ({ ...previous, layout: "blurred", facecam: "", gameplay: "" }));
+                setNote("Camera placement could not be confirmed. Studio kept the full frame. Set the crop manually to use a webcam layout.");
+                return;
+              }
+            }
+            setComposition(previous => ({ ...DEFAULT_COMPOSITION, ...settings, cameraSource: previous.cameraSource, audioSource: previous.audioSource }));
+            setNote("Saved layout applied.");
+          } catch (error) { setNote(String(error)); }
+          finally { setCheckingLayout(false); }
+        }}>Use saved layout</button>
+        {geometry && profiles.length > 0 && !savedProfile && <p className="notice">No saved crop matches {geometry}. Preview the full frame or set a new crop.</p>}
+        {legacyProfile && !savedProfile && <button type="button" className="ghost" onClick={() => {
+          setComposition({ ...DEFAULT_COMPOSITION, ...legacyProfile });
+          setNote("Confirm the crop in the composition preview before saving it for this source.");
+        }}>Load previous layout for review</button>}
+        <button type="button" className="ghost" onClick={() =>
+          setComposition({ ...composition, layout: "blurred", facecam: "", gameplay: "" })}>Use safe full-frame layout</button>
+      </fieldset>
+      </details>
+      <details className="editor-inspector"><summary>Captions and audio</summary>
+      <fieldset className="editor-tools" aria-label="Director captions and audio">
+        <label>Caption font
+          <select aria-label="Caption font" value={composition.captionFont} onChange={(event) =>
+            setComposition({ ...composition, captionFont: event.target.value })}>
+            <option>Arial</option><option>Segoe UI</option><option>Verdana</option>
+          </select>
+        </label>
+        <label>Caption color <input type="color" value={composition.captionColor} onChange={(event) =>
+          setComposition({ ...composition, captionColor: event.target.value })} /></label>
+        <label>Caption position
+          <select aria-label="Caption position" value={composition.captionPosition} onChange={(event) =>
+            setComposition({ ...composition, captionPosition: event.target.value as AssemblyLayout["captionPosition"] })}>
+            <option value="bottom">Bottom safe zone</option><option value="top">Top safe zone</option>
+          </select>
+        </label>
+        {([
+          ["captionOutline", "Caption outline", 0, 8],
+          ["captionShadow", "Caption shadow", 0, 8],
+        ] as const).map(([key, label, min, max]) => (
+          <label key={key}>{label}<input aria-label={label} type="range" min={min} max={max} value={composition[key]}
+            onChange={(event) => setComposition({ ...composition, [key]: event.target.valueAsNumber })} /></label>
+        ))}
+        {media?.probe?.audioCodec && (
+          <>
+            <label>Source audio track (zero-based)
+              <input aria-label="Source audio track" type="number" min={0} value={composition.audioTrack}
+                onChange={(event) => setComposition({ ...composition, audioTrack: Math.max(0, Math.floor(event.target.valueAsNumber || 0)) })} />
+            </label>
+            <label><input type="checkbox" checked={composition.audioMuted} onChange={(event) =>
+              setComposition({ ...composition, audioMuted: event.target.checked })} /> Mute export</label>
+            {([
+              ["audioGain", "Director volume (%)", 0, 200],
+              ["fadeInMs", "Fade in (ms)", 0, 5000],
+              ["fadeOutMs", "Fade out (ms)", 0, 5000],
+            ] as const).map(([key, label, min, max]) => (
+              <label key={key}>{label}<input aria-label={label} type="number" min={min} max={max} value={composition[key]}
+                onChange={(event) => setComposition({ ...composition, [key]: Math.max(min, Math.min(max, event.target.valueAsNumber || 0)) })} /></label>
+            ))}
+          </>
+        )}
+      </fieldset>
+      </details>
+      <div className="editor-tools">
+        <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
+          onClick={() => void exportSequence("horizontal")}>Export edited horizontal</button>
+        <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+          onClick={() => void exportSequence("vertical")}>Export edited vertical</button>
+        <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+          onClick={() => void exportSequence("vertical", true)}>Render composition preview</button>
+        {exporting && (
+          <>
+            <span role="status">Director is rendering…</span>
+            <button type="button" className="ghost" onClick={() =>
+              void cancelDirectorRender(project.projectId).catch(error => setNote(String(error)))}>Cancel render</button>
+          </>
+        )}
+      </div>
+      {sequence.previewPath && previewOrigin && (
+        <details>
+          <summary>Play last composition preview</summary>
+          <AdaptivePreview label="Edited composition preview" mediaKey={sequence.previewPath}>
+            <CompatibleVideo key={sequence.previewPath} sourcePath={sequence.previewPath} controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`} />
+          </AdaptivePreview>
+        </details>
+      )}
+      {rendered && previewOrigin && (
+        <details>
+          <summary>Play last rendered edit</summary>
+          <AdaptivePreview label="Exported video" mediaKey={rendered.exportId}>
+            <CompatibleVideo key={rendered.path} sourcePath={rendered.path} controls preload="metadata" src={`${previewOrigin}/v/${encodeURIComponent(rendered.path)}`} />
+          </AdaptivePreview>
+        </details>
+      )}
+      <div className="editor-tools preview-toolbar">
+        <strong>Timeline</strong>
+        <label>Height <input aria-label="Timeline height" type="range" min={160} max={640} value={timelineHeight}
+          onChange={event => setTimelineHeight(event.currentTarget.valueAsNumber)} /></label>
+        <label>Zoom <input aria-label="Timeline zoom" type="range" min={100} max={400} step={25} value={timelineZoom}
+          onChange={event => setTimelineZoom(event.currentTarget.valueAsNumber)} /></label>
+      </div>
+      <div className="timeline-scroll" style={{ height: timelineHeight }}>
+      <div className="timeline" data-testid="timeline" style={{ minWidth: timelineZoom + "%" }}>
+        {TRACKS.filter(track => track.id === "v1" || (track.id === "a1" && Boolean(media?.probe?.audioCodec))).map((track) => (
+          <TrackLane
+            key={track.id}
+            label={track.label}
+            clips={clips.filter((clip) => clip.track === track.id)}
+            duration={duration}
+            selectedId={selected?.clipId ?? ""}
+            transition={track.id === "v1" ? sequence.editor.transition : ""}
+            onSelect={(clipId, ms) => {
+              setSelectedId(clipId);
+              seek(ms);
+            }}
+          />
+        ))}
+        {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
+          const layer = composition[key];
+          return layer && (
+            <div className="track" key={key}>
+              <span>{label}</span>
+              <div className="track-lane layer-lane">
+                <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
+                <button type="button" className="ghost" aria-pressed={key === "cameraSource" ? Boolean(layer.hidden) : Boolean(layer.muted)}
+                  onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
+                  {key === "cameraSource" ? (layer.hidden ? "Show" : "Hide") : (layer.muted ? "Unmute" : "Mute")}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+        {sequence.editor.overlayText && <TrackLane
+          label="Text overlay" clips={[]} duration={duration} selectedId="" transition=""
+          caption={{ startMs: sequence.editor.overlayStartMs, endMs: sequence.editor.overlayEndMs, text: sequence.editor.overlayText }}
+          onSelect={(_clipId, ms) => seek(ms)} />}
+        <TrackLane
+          label="Captions"
+          clips={[]}
+          duration={duration}
+          selectedId=""
+          transition=""
+          caption={caption}
+          onSelect={(_clipId, ms) => seek(ms)}
+        />
+      </div>
+      </div>
+    </section>
+  );
+}
+
+function timecode(ms: number): string {
+  const total = Math.floor(ms);
+  const seconds = Math.floor(total / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const clock = [hours, minutes, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":");
+  return clock + "." + String(total % 1000).padStart(3, "0");
+}
+
+function TrackLane({
+  label,
+  tone = "main",
+  clips,
+  duration,
+  selectedId,
+  transition,
+  caption,
+  onSelect,
+}: {
+  label: string;
+  tone?: TrackTone;
+  clips: EditorClip[];
+  duration: number;
+  selectedId: string;
+  transition: string;
+  caption?: { startMs: number; endMs: number; text: string } | null;
+  onSelect: (clipId: string, ms: number) => void;
+}) {
+  return (
+    <div className={`track tone-${tone}`}>
+      <span className="track-meta">
+        <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
+        <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+        {label}
+      </span>
+      <div
+        className="track-lane"
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const ratio = (event.clientX - rect.left) / rect.width;
+          onSelect("", Math.round(ratio * duration));
+        }}
+      >
+        {clips.map((clip) => {
+          const span = Math.max(40, clip.sourceOutMs - clip.sourceInMs);
+          const left = (clip.timelineInMs / duration) * 100;
+          const width = (span / duration) * 100;
+          return (
+            <button
+              key={clip.clipId}
+              type="button"
+              className={clip.clipId === selectedId ? `clip-bar tone-${tone} selected` : `clip-bar tone-${tone}`}
+              style={{ left: `${left}%`, width: `${Math.max(width, 4)}%` }}
+              onClick={(event) => {
+                event.stopPropagation();
+                const lane = event.currentTarget.parentElement?.getBoundingClientRect();
+                const rect = lane ?? event.currentTarget.getBoundingClientRect();
+                const ratio = (event.clientX - rect.left) / rect.width;
+                onSelect(clip.clipId, Math.round(Math.max(0, Math.min(1, ratio)) * duration));
+              }}
+            >
+              {label === "Source audio" ? `${Math.round(clip.volume * 100)}%` : label}
+            </button>
+          );
+        })}
+        {caption ? (
+          <button
+            type="button"
+            className={`clip-bar caption-bar tone-${tone === "overlay" ? "overlay" : "captions"}`}
+            style={{
+              left: `${(caption.startMs / duration) * 100}%`,
+              width: `${Math.max(((caption.endMs - caption.startMs) / duration) * 100, 8)}%`,
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelect("", caption.startMs);
+            }}
+          >
+            {caption.text || "Caption"}
+          </button>
+        ) : null}
+        {transition && clips.length > 1 ? (
+          <em className="transition-mark">{transition === "crossfade" ? "Crossfade" : "Cut"}</em>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function clipEnd(clip: EditorClip): number {
+  return clip.timelineInMs + Math.max(0, clip.sourceOutMs - clip.sourceInMs);
+}
+
+function isAudio(track: string): boolean {
+  return track === "a1" || track === "a2";
+}
