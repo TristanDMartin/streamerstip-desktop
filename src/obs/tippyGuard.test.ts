@@ -10,6 +10,7 @@ import {
   initialGuardState,
   isIntensiveImportJob,
   shouldDeferIntensiveImport,
+  simulateEmergencyStop,
   stageFromJobType,
 } from './tippyGuard'
 import { RESOURCE_COOLDOWN_MS } from './resourceMonitor'
@@ -111,6 +112,18 @@ test('crash recovery blocks resume until cleared', () => {
   // After clear + calm sample from suspended initial state, still needs cooldown path;
   // level must not stay crash_recovery.
   assert.notEqual(next.snapshot.level, 'crash_recovery')
+})
+
+test('simulateEmergencyStop is UI-independent and blocks resume', () => {
+  const { event, state } = simulateEmergencyStop({
+    state: initialGuardState('balanced'),
+    issue: 'simulated critical pressure',
+    now: new Date('2026-12-05T21:00:00Z'),
+  })
+  assert.equal(event.processingStopped, true)
+  assert.equal(event.resumeAvailable, false)
+  assert.equal(state.emergencyActive, true)
+  assert.equal(state.crashRecovery, true)
 })
 
 test('stage heartbeat timeout is longer for proxy/transcription', () => {

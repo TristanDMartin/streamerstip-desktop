@@ -384,6 +384,39 @@ export function clearCrashRecovery(state: TippyGuardControllerState): TippyGuard
   }
 }
 
+/** Simulated backend emergency stop result for unit tests (no real processes). */
+export function simulateEmergencyStop(input: {
+  state: TippyGuardControllerState
+  issue: string
+  now?: Date
+}): {
+  state: TippyGuardControllerState
+  event: TippyEmergencyEvent
+} {
+  const at = (input.now ?? new Date()).toISOString()
+  const event = buildEmergencyEvent({
+    at,
+    level: input.state.crashRecovery ? 'crash_recovery' : 'critical',
+    issue: input.issue,
+    projectId: null,
+    projectName: null,
+    stage: null,
+    lastVerifiedProgress: null,
+    checkpointExists: true,
+    sourceRecordingStatus: 'unknown',
+  })
+  return {
+    state: {
+      ...input.state,
+      crashRecovery: true,
+      emergencyActive: true,
+      lastEmergency: event,
+      lastHeartbeatAt: at,
+    },
+    event,
+  }
+}
+
 export function heartbeatStale(input: {
   lastHeartbeatAt: string | null
   nowMs: number

@@ -675,6 +675,18 @@ fn execute(
     };
     match claimed.job_type.as_str() {
         "probe_media" => {
+            // Reuse a valid prior probe for the same media to avoid repeated ffprobe I/O.
+            if let Ok(project) = lock(&state.store).load_project(project_id) {
+                if let Some(existing) = project
+                    .media
+                    .iter()
+                    .find(|media| media.media_id == claimed.media_id)
+                    .and_then(|media| media.probe.clone())
+                {
+                    report(1.0);
+                    return Ok(Execution::Probe(existing));
+                }
+            }
             let probe = state
                 .engine
                 .probe(&claimed.input)

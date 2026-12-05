@@ -5,6 +5,7 @@ mod atomic;
 mod editor;
 mod error;
 mod flags;
+mod guard;
 mod http_framing;
 mod jobs;
 mod keychain;
@@ -80,6 +81,122 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         streamerstip_react_root: react_root,
         vod_scanner_cli,
     }
+}
+
+#[tauri::command]
+fn guard_get_snapshot(state: State<'_, AppState>) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    Ok(guard::snapshot_dto(&guard::load_state(&data_dir)))
+}
+
+#[tauri::command]
+fn guard_set_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile: String,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted = guard::set_profile(&data_dir, &profile).map_err(|err| err.to_string())?;
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_acknowledge_emergency(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted =
+        guard::acknowledge_emergency(&data_dir).map_err(|err| err.to_string())?;
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_clear_crash_recovery(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted =
+        guard::clear_crash_recovery(&data_dir).map_err(|err| err.to_string())?;
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_emergency_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    issue: Option<String>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let issue = issue.unwrap_or_else(|| "Tippy Guard emergency stop".into());
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let ids = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .list_ids()
+        .map_err(|err| err.to_string())?;
+    let mut projects = Vec::new();
+    for id in &ids {
+        if let Ok(project) = state.store.lock().map_err(|_| "store_busy".to_string())?.load_project(id)
+        {
+            projects.push(project);
+        }
+    }
+    let (persisted, kills) =
+        guard::emergency_stop(&data_dir, &mut projects, &issue).map_err(|err| err.to_string())?;
+    {
+        let store = state.store.lock().map_err(|_| "store_busy".to_string())?;
+        for project in &projects {
+            store
+                .save_project(project, true)
+                .map_err(|err| err.to_string())?;
+        }
+    }
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/emergency", &snap);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    let _ = app.emit("tippy://guard/kills", &kills);
+    log::log_line(
+        &state.log_path,
+        "info",
+        &format!(
+            "Tippy Guard emergency stop issue={issue} kills={}",
+            kills.len()
+        ),
+    );
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -171,8 +288,23 @@ fn resume_job(
     project_id: String,
     job_id: String,
 ) -> Result<Project, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let guard_state = guard::load_state(&data_dir);
+    if guard_state.restart_loop_blocked {
+        return Err(
+            "Tippy Guard restart-loop protection is active. Clear it only after the host is stable."
+                .into(),
+        );
+    }
     let project =
         service::resume_job(state.inner(), &project_id, &job_id).map_err(|err| err.to_string())?;
+    // Manual resume is allowed even in crash_recovery; clear emergency popup but keep recovery until creator clears.
+    let _ = guard::acknowledge_emergency(&data_dir);
     kick(&app, &project_id);
     Ok(project)
 }
@@ -269,6 +401,23 @@ fn kick(app: &AppHandle, project_id: &str) {
     let project_id = project_id.to_string();
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
+        let data_dir = state
+            .store
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .root()
+            .to_path_buf();
+        let guard_state = guard::load_state(&data_dir);
+        let snap = guard::snapshot_dto(&guard_state);
+        if snap.intensive_blocked || snap.restart_loop_blocked || !snap.processing_allowed {
+            let _ = app.emit("tippy://guard/snapshot", &snap);
+            log::log_line(
+                &state.log_path,
+                "info",
+                "Tippy Guard blocked auto job kick until manual resume",
+            );
+            return;
+        }
         let gate = drain_gate(&project_id);
         let _guard = gate.lock().unwrap_or_else(|err| err.into_inner());
         let emitter = app.clone();
@@ -659,21 +808,34 @@ pub fn run() {
                 );
             }
             let ids = service::recover_all(&state);
-            if !ids.is_empty() {
+            let data_dir = {
+                let store = state.store.lock().expect("store");
+                store.root().to_path_buf()
+            };
+            let guard_state = guard::on_crash_safe_startup(&data_dir, ids.len());
+            if !ids.is_empty() || guard_state.crash_recovery {
                 log::log_line(
                     &state.log_path,
                     "info",
                     &format!(
-                        "recovery mode: {} project(s) settled without auto-resume",
-                        ids.len()
+                        "Tippy Guard recovery: {} project(s) settled; crash_recovery={} restart_loop_blocked={}",
+                        ids.len(),
+                        guard_state.crash_recovery,
+                        guard_state.restart_loop_blocked
                     ),
                 );
             }
+            let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
             app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_meta,
+            guard_get_snapshot,
+            guard_set_profile,
+            guard_acknowledge_emergency,
+            guard_clear_crash_recovery,
+            guard_emergency_stop,
             list_workspace,
             create_project,
             open_project,
