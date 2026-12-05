@@ -22,6 +22,112 @@ export function listWorkspace(): Promise<Workspace> {
   return invoke<Workspace>("list_workspace");
 }
 
+export interface HostResourcesReading {
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+  gpuUtilPercent: number | null;
+  vramTotalMb: number | null;
+  vramUsedMb: number | null;
+  encoderUtilPercent: number | null;
+}
+
+export function hostResources(): Promise<HostResourcesReading> {
+  return invoke<HostResourcesReading>("host_resources");
+}
+
+export function logResourceDecision(line: string): Promise<void> {
+  return invoke<void>("log_resource_decision", { line });
+}
+
+/** Matches `guard::GuardSnapshotDto` from the desktop Tippy Guard backend (PR #16). */
+export interface BackendGuardSnapshot {
+  schemaVersion: number;
+  policy: string;
+  profile: string;
+  level: string;
+  crashRecovery: boolean;
+  emergencyActive: boolean;
+  processingAllowed: boolean;
+  intensiveBlocked: boolean;
+  restartLoopBlocked: boolean;
+  uncleanExitCount: number;
+  lastIssue: string | null;
+  lastHeartbeatAt: string;
+  message: string;
+}
+
+export interface ProcessKillResult {
+  pid: number;
+  requested: boolean;
+  verifiedDead: boolean;
+}
+
+export function isBackendGuardSnapshot(value: unknown): value is BackendGuardSnapshot {
+  if (!value || typeof value !== "object") return false;
+  const snap = value as BackendGuardSnapshot;
+  return (
+    snap.schemaVersion === 1 &&
+    typeof snap.policy === "string" &&
+    typeof snap.profile === "string" &&
+    typeof snap.emergencyActive === "boolean" &&
+    typeof snap.intensiveBlocked === "boolean" &&
+    typeof snap.crashRecovery === "boolean"
+  );
+}
+
+/** Contract command — returns null when the backend Guard handler is unavailable. */
+export async function guardGetSnapshot(): Promise<BackendGuardSnapshot | null> {
+  try {
+    const snap = await invoke<BackendGuardSnapshot>("guard_get_snapshot");
+    return isBackendGuardSnapshot(snap) ? snap : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function guardSetProfile(
+  profile: string,
+): Promise<BackendGuardSnapshot | null> {
+  try {
+    const snap = await invoke<BackendGuardSnapshot>("guard_set_profile", { profile });
+    return isBackendGuardSnapshot(snap) ? snap : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function guardAcknowledgeEmergency(): Promise<BackendGuardSnapshot | null> {
+  try {
+    const snap = await invoke<BackendGuardSnapshot>("guard_acknowledge_emergency");
+    return isBackendGuardSnapshot(snap) ? snap : null;
+  } catch {
+    return null;
+  }
+}
+
+export function onGuardEmergency(
+  handler: (payload: unknown) => void,
+): Promise<UnlistenFn> {
+  return listen("tippy://guard/emergency", (event) => handler(event.payload));
+}
+
+export function onGuardSnapshot(
+  handler: (payload: unknown) => void,
+): Promise<UnlistenFn> {
+  return listen("tippy://guard/snapshot", (event) => handler(event.payload));
+}
+
+export function onGuardKills(
+  handler: (payload: ProcessKillResult[]) => void,
+): Promise<UnlistenFn> {
+  return listen("tippy://guard/kills", (event) => {
+    const payload = event.payload;
+    if (Array.isArray(payload)) {
+      handler(payload as ProcessKillResult[]);
+    }
+  });
+}
+
 export function createProject(name: string): Promise<Project> {
   return invoke<Project>("create_project", { name });
 }

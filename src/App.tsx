@@ -24,6 +24,7 @@ import {
   undoShortChange,
 } from "./api";
 import { isVideoFile } from "./lib/library";
+import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
 import { JobBar } from "./components/JobBar";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
 import {
@@ -44,7 +45,9 @@ import type { AppMeta, JobListItem, Project, ProjectCard, TimelineEdit } from ".
 import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
 import { SHELL_NAV, SHELL_SETTINGS_NAV } from "./lib/nav";
 import type { LibraryFilter } from "./lib/library";
+import { bindWindowResizeStability } from "./lib/layoutStability";
 import { isJobActive } from "./lib/processingStages";
+import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
@@ -128,6 +131,7 @@ export function App() {
   const workspaceGen = useRef(0);
   const projectGen = useRef(0);
   routeRef.current = route;
+  const tippyGuard = useTippyGuard({ jobs, project });
 
   const refreshWorkspace = useCallback(async () => {
     const gen = ++workspaceGen.current;
@@ -261,6 +265,10 @@ export function App() {
     setProject(opened);
     setRoute({ name: "new-project", phase, projectId });
   }
+
+  useEffect(() => {
+    return bindWindowResizeStability({ debounceMs: 140 });
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -544,8 +552,11 @@ export function App() {
               jobs={jobs}
               projects={projects}
               collapsed={navCollapsed}
+              guard={tippyGuard.snapshot}
+              emergency={tippyGuard.emergency}
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
+              onOpenGuard={() => setRoute({ name: "settings" })}
             />
             <button
               type="button"
@@ -667,6 +678,10 @@ export function App() {
                 localStorage.removeItem(ONBOARDING_KEY);
                 setShowOnboarding(true);
               }}
+              guardSnapshot={tippyGuard.snapshot}
+              guardProfile={tippyGuard.profile}
+              onGuardProfileChange={tippyGuard.setProfile}
+              onGuardRefresh={() => void tippyGuard.refresh()}
             />
           ) : null}
           {route.name === "new-project" ? (
@@ -792,6 +807,17 @@ export function App() {
         </main>
         <JobBar jobs={jobs} onCancel={(job) => void handleCancel(job)} />
       </div>
+      {tippyGuard.emergency ? (
+        <EmergencyPausePopup
+          state={tippyGuard.emergency}
+          onResumeSafeMode={() => tippyGuard.resumeSafeMode()}
+          onKeepPaused={() => tippyGuard.dismissEmergency()}
+          onViewDiagnostics={() => {
+            tippyGuard.dismissEmergency();
+            setRoute({ name: "settings" });
+          }}
+        />
+      ) : null}
       {showOnboarding ? <OnboardingOverlay onDone={finishOnboarding} /> : null}
     </>
   );

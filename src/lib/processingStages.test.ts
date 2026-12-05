@@ -4,9 +4,11 @@ import {
   aggregateProgress,
   buildStagesFromJobs,
   activityStatusLabel,
+  computeElapsedMs,
+  estimateEtaMs,
   summarizeProjectJobs,
 } from "./processingStages";
-import type { JobListItem } from "../types";
+import type { Job, JobListItem } from "../types";
 
 describe("processingStages", () => {
   it("maps probe jobs to preparing and transcript to story", () => {
@@ -49,5 +51,62 @@ describe("processingStages", () => {
     expect(summary.percent).toBe(25);
     expect(summary.statusLabel).toBe("Checking recording");
     expect(activityStatusLabel(jobs)).toBe("Checking recording");
+    expect(summary.etaMs).toBeNull();
+  });
+
+  it("computes elapsed from verified start times and ETA only when reliable", () => {
+    const now = Date.parse("2026-12-05T20:00:00.000Z");
+    const elapsed = computeElapsedMs(
+      [
+        {
+          state: "running",
+          startedAt: "2026-12-05T19:59:00.000Z",
+          createdAt: "2026-12-05T19:58:00.000Z",
+        },
+      ],
+      now,
+    );
+    expect(elapsed).toBe(60_000);
+    expect(estimateEtaMs(0.02, 60_000)).toBeNull();
+    expect(estimateEtaMs(0.5, 10_000)).toBeNull();
+    expect(estimateEtaMs(0.5, 60_000)).toBe(60_000);
+  });
+
+  it("marks recovery tone for waiting_for_user without fake percent", () => {
+    const jobs: JobListItem[] = [
+      {
+        jobId: "1",
+        projectId: "p1",
+        projectName: "Clip",
+        jobType: "transcribe_media",
+        state: "waiting_for_user",
+        progress: 0,
+        error: null,
+        message: "Paused after unexpected stop",
+      },
+    ];
+    const detail: Job[] = [
+      {
+        jobId: "1",
+        projectId: "p1",
+        type: "transcribe_media",
+        agent: "desktop",
+        state: "waiting_for_user",
+        progress: 0,
+        dependencies: [],
+        createdAt: "2026-12-05T19:00:00.000Z",
+        startedAt: "2026-12-05T19:01:00.000Z",
+        completedAt: null,
+        error: null,
+        mediaId: "m1",
+        message: "Paused after unexpected stop",
+        subjectId: "",
+        explanation: "",
+      },
+    ];
+    const summary = summarizeProjectJobs("p1", "Clip", "Clip.mp4", jobs, detail);
+    expect(summary.tone).toBe("recovery");
+    expect(summary.percent).toBeNull();
+    expect(summary.statusLabel).toBe("Recovery — waiting for you");
   });
 });

@@ -9,6 +9,7 @@ import type { ProcessingMode } from './scheduler'
 /** Creator-facing resource profiles. Every profile keeps safety protections. */
 export const RESOURCE_PROFILES = [
   'automatic',
+  'streaming_safe',
   'lightweight',
   'balanced',
   'high_performance',
@@ -18,6 +19,7 @@ export type ResourceProfile = (typeof RESOURCE_PROFILES)[number]
 
 export const RESOURCE_PROFILE_LABELS: Record<ResourceProfile, string> = {
   automatic: 'Automatic',
+  streaming_safe: 'Streaming Safe',
   lightweight: 'Lightweight',
   balanced: 'Balanced',
   high_performance: 'High Performance',
@@ -81,13 +83,15 @@ export function resolveEffectiveProfile(
   requested: ResourceProfile,
   sample: Pick<ResourceSample, 'streaming' | 'recording'>,
 ): ResourceProfile {
+  if (requested === 'streaming_safe') return 'streaming_safe'
   if (requested !== 'automatic') return requested
-  if (sample.streaming || sample.recording) return 'lightweight'
+  if (sample.streaming || sample.recording) return 'streaming_safe'
   return 'balanced'
 }
 
 export function limitsForProfile(profile: ResourceProfile): ProfileLimits {
   switch (profile) {
+    case 'streaming_safe':
     case 'lightweight':
     case 'automatic':
       return {

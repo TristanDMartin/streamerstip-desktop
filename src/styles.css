@@ -3098,3 +3098,124 @@ textarea:focus,
   .new-project-grid,
   .new-project-stats { grid-template-columns: 1fr; }
 }
+
+/* Tippy Guard + emergency protection (creator UI) */
+.tippy-guard-panel h2 {
+  margin: 4px 0 8px;
+  font-family: var(--brand);
+  font-size: 22px;
+}
+.tippy-guard-profile {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+.tippy-guard-profile select {
+  max-width: 280px;
+}
+.tippy-guard-facts {
+  margin-bottom: 12px;
+}
+.tippy-guard-readings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tippy-guard-readings > div {
+  display: grid;
+  gap: 2px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border-soft);
+  background: var(--glass-fill-soft);
+}
+.tippy-guard-readings span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.tippy-guard-readings .unmeasured strong {
+  color: var(--muted);
+  font-weight: 600;
+}
+.tippy-guard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tippy-activity-guard {
+  border-color: rgba(214, 69, 106, 0.35);
+  background: linear-gradient(160deg, rgba(214, 69, 106, 0.14), rgba(123, 77, 255, 0.1));
+}
+.tippy-activity-alert {
+  background: var(--red);
+  color: #fff;
+}
+.tippy-emergency-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(12, 10, 20, 0.55);
+}
+.tippy-emergency-card {
+  width: min(560px, 100%);
+  display: grid;
+  gap: 12px;
+  animation: none;
+}
+.tippy-emergency-card h2 {
+  margin: 0;
+  font-family: var(--brand);
+  font-size: 24px;
+  line-height: 1.25;
+}
+.tippy-emergency-facts {
+  margin: 0;
+}
+.tippy-emergency-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-resizing="1"] .panel,
+html[data-resizing="1"] .topbar,
+html[data-resizing="1"] .nav,
+html[data-resizing="1"] .tippy-rail,
+html[data-resizing="1"] .job-bar,
+html[data-resizing="1"] .home-widget {
+  animation: none !important;
+  transition: none !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+html[data-resizing="1"] .tippy-mascot-thinking .tippy-mascot-glow,
+html[data-resizing="1"] .tippy-activity-track .indeterminate,
+html[data-resizing="1"] .new-project-progress-track .indeterminate {
+  animation: none !important;
+}
+.adaptive-preview-viewport,
+.adaptive-preview-frame,
+.preview-frame-h,
+.preview-frame-v {
+  contain: layout paint;
+}
+.adaptive-preview-frame video,
+.editor-video {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.tippy-guard-source-warn {
+  border-color: rgba(214, 69, 106, 0.35);
+  color: var(--red);
+}
+.tippy-guard-source-ok {
+  border-color: rgba(46, 196, 182, 0.35);
+}
+.tippy-activity-guard-warn {
+  border-color: rgba(255, 138, 76, 0.4);
+  background: linear-gradient(160deg, rgba(255, 138, 76, 0.12), rgba(123, 77, 255, 0.08));
+}

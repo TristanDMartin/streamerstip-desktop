@@ -396,7 +396,7 @@ pub struct ProjectCard {
 }
 
 pub struct ProjectStore {
-    root: PathBuf,
+    pub root: PathBuf,
 }
 
 impl ProjectStore {

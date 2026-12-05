@@ -11,6 +11,7 @@ import {
 import {
   buildStagesFromJobs,
   aggregateProgress,
+  formatElapsedLabel,
   isJobActive,
   summarizeProjectJobs,
 } from "../lib/processingStages";
@@ -243,8 +244,14 @@ export function NewProjectView({
         </div>
         <div className="new-project-progress panel">
           <div className="new-project-progress-meta">
-            <strong>{percent != null ? `${percent}%` : "Working"}</strong>
-            <span>{summary.statusLabel}</span>
+            <strong>{percent != null ? `${percent}%` : summary.tone === "queued" ? "Queued" : summary.tone === "paused" || summary.tone === "recovery" ? "Paused" : "Working"}</strong>
+            <span>
+              {summary.statusLabel}
+              {formatElapsedLabel(summary.elapsedMs) ? ` · Elapsed ${formatElapsedLabel(summary.elapsedMs)}` : ""}
+              {summary.etaMs != null && formatElapsedLabel(summary.etaMs)
+                ? ` · ETA ~${formatElapsedLabel(summary.etaMs)}`
+                : ""}
+            </span>
           </div>
           <div className="new-project-progress-track" aria-hidden="true">
             {percent != null ? <span style={{ width: `${percent}%` }} /> : <span className="indeterminate" />}
