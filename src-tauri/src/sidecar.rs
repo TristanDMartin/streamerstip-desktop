@@ -278,14 +278,27 @@ mod tests {
 
     #[test]
     fn accepts_desktop_job_with_content_profile() {
+        let (cli, file, out) = if cfg!(windows) {
+            (
+                "E:/tippy-vod-codex-integration/services/tippy-vod-scanner/src/cli.ts",
+                "E:/media/clip.mp4",
+                "E:/jobs/out",
+            )
+        } else {
+            (
+                "/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts",
+                "/tmp/media/clip.mp4",
+                "/tmp/jobs/out",
+            )
+        };
         let args = vec![
             "--experimental-strip-types".into(),
-            "E:/tippy-vod-codex-integration/services/tippy-vod-scanner/src/cli.ts".into(),
+            cli.into(),
             "job".into(),
             "--file".into(),
-            "E:/media/clip.mp4".into(),
+            file.into(),
             "--out".into(),
-            "E:/jobs/out".into(),
+            out.into(),
             "--owner".into(),
             "owner_1".into(),
             "--desktop-local".into(),
