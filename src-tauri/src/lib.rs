@@ -609,7 +609,18 @@ pub fn run() {
                 Box::new(media::FfmpegMediaEngine),
                 Box::new(speech::WhisperCli::discover()),
             )?;
-            if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
+            let safe_startup = matches!(
+                std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
+                Ok("1") | Ok("true") | Ok("TRUE")
+            );
+            if safe_startup {
+                state.flags.desktop_vod_intelligence = false;
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    "TIPPY_SAFE_STARTUP: intensive VOD intelligence disabled until manually enabled",
+                );
+            } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
                 state.flags.desktop_vod_intelligence = true;
             }
             match preview::serve(dir) {
@@ -648,10 +659,17 @@ pub fn run() {
                 );
             }
             let ids = service::recover_all(&state);
-            app.manage(state);
-            for id in ids {
-                kick(app.handle(), &id);
+            if !ids.is_empty() {
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    &format!(
+                        "recovery mode: {} project(s) settled without auto-resume",
+                        ids.len()
+                    ),
+                );
             }
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

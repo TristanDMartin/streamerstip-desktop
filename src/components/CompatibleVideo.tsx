@@ -14,7 +14,15 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
   const [state, setState] = useState<"ready" | "needs-copy" | "working" | "failed">("ready");
   const active = useRef(false);
   const generation = useRef(0);
-  useEffect(() => () => { generation.current++; }, []);
+  const videoNode = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => () => {
+    generation.current++;
+    const video = videoNode.current;
+    if (!video) return;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }, []);
 
   async function repair() {
     if (active.current) return;
@@ -40,7 +48,11 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
 
   return (
     <>
-      <video {...properties} ref={ref} src={copy ?? src}
+      <video {...properties} ref={(node) => {
+        videoNode.current = node;
+        if (typeof ref === "function") ref(node);
+        else if (ref) ref.current = node;
+      }} src={copy ?? src}
         onLoadedMetadata={event => {
           if (!event.currentTarget.videoWidth) {
             unavailable(event.currentTarget);

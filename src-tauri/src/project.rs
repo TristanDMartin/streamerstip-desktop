@@ -724,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn running_jobs_are_retried_on_launch() {
+    fn running_jobs_are_paused_for_manual_resume_on_launch() {
         let (dir, store) = store();
         let mut project = store.create_project("Jobs", "owner_1").unwrap();
         project.jobs.push(Job {
@@ -746,9 +746,10 @@ mod tests {
         });
         store.save_project(&project, true).unwrap();
         let recovered = store.recover_on_launch(&project.project_id).unwrap();
-        assert_eq!(recovered.jobs[0].state, JobState::Retrying);
+        assert_eq!(recovered.jobs[0].state, JobState::Paused);
+        assert!(recovered.jobs[0].message.contains("Resume manually"));
         let again = store.load_project(&project.project_id).unwrap();
-        assert_eq!(again.jobs[0].state, JobState::Retrying);
+        assert_eq!(again.jobs[0].state, JobState::Paused);
         let _ = fs::remove_dir_all(dir);
     }
 }

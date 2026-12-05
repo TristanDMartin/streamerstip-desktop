@@ -645,8 +645,29 @@ fn escape_filter_path(path: &Path) -> String {
         .replace('\'', "\\'")
 }
 
+fn ffmpeg_thread_limit() -> usize {
+    if let Ok(raw) = std::env::var("TIPPY_FFMPEG_THREADS") {
+        if let Ok(parsed) = raw.trim().parse::<usize>() {
+            return parsed.clamp(1, 2);
+        }
+    }
+    let profile = std::env::var("TIPPY_RESOURCE_PROFILE")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match profile.as_str() {
+        "lightweight" | "automatic" => 1,
+        _ => 2,
+    }
+}
+
 fn base_args(input: &Path) -> Vec<String> {
-    vec!["-y".into(), "-i".into(), input.display().to_string()]
+    vec![
+        "-y".into(),
+        "-threads".into(),
+        ffmpeg_thread_limit().to_string(),
+        "-i".into(),
+        input.display().to_string(),
+    ]
 }
 
 fn encode_args(has_audio: bool, quality: u8) -> Vec<String> {
@@ -698,6 +719,8 @@ fn run_ffmpeg(
     assert_lgpl_args(args)?;
     let mut command_args = vec![
         "-hide_banner".to_string(),
+        "-threads".into(),
+        ffmpeg_thread_limit().to_string(),
         "-progress".into(),
         "pipe:1".into(),
         "-nostats".into(),
@@ -728,9 +751,7 @@ fn run_ffmpeg(
     let reader = BufReader::new(stdout);
     for line in reader.lines() {
         if cancel_requested() {
-            let _ = Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status();
+            terminate_ffmpeg(pid);
             break;
         }
         let line = line.map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
@@ -762,6 +783,29 @@ fn run_ffmpeg(
         return Err(MediaError::Ffmpeg(tail(err_text.as_bytes())));
     }
     Ok(())
+}
+
+fn terminate_ffmpeg(pid: u32) {
+    #[cfg(windows)]
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
+        let _ = Command::new(taskkill)
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = pid;
 }
 
 fn assert_lgpl_args(args: &[String]) -> Result<(), MediaError> {

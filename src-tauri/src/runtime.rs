@@ -120,10 +120,23 @@ pub fn plan_short_followup(action_id: &str, sequence_id: &str) -> Vec<TaskNode> 
 }
 
 pub fn parallel_limit() -> usize {
+    if let Ok(raw) = std::env::var("TIPPY_PARALLEL_LIMIT") {
+        if let Ok(parsed) = raw.trim().parse::<usize>() {
+            return parsed.clamp(1, 2);
+        }
+    }
+    let profile = std::env::var("TIPPY_RESOURCE_PROFILE")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let cap = match profile.as_str() {
+        "lightweight" | "automatic" => 1,
+        "high_performance" | "high-performance" => 2,
+        _ => 2,
+    };
     std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
-        .clamp(1, 4)
+        .clamp(1, cap)
 }
 
 pub fn runnable_batch(jobs: &[Job], limit: usize) -> Vec<usize> {
@@ -330,9 +343,23 @@ pub fn settle_interrupted(project: &mut Project) -> bool {
     let mut changed = false;
     for job in &mut project.jobs {
         if job.state == JobState::Running {
-            job.state = JobState::Retrying;
+            job.state = JobState::Paused;
             job.error = None;
-            job.message = "Interrupted. Retrying.".into();
+            job.message =
+                "Interrupted by an unexpected stop. Resume manually when Processing can run."
+                    .into();
+            changed = true;
+            continue;
+        }
+        if matches!(
+            job.state,
+            JobState::Queued | JobState::Ready | JobState::Retrying
+        ) {
+            job.state = JobState::Paused;
+            job.error = None;
+            job.message =
+                "Paused after Tippy restarted. Resume manually when the machine is ready."
+                    .into();
             changed = true;
         }
     }
@@ -591,7 +618,7 @@ mod tests {
         let mut mixed = vec![queued("probe", "probe_media")];
         mixed.extend(shorts);
         assert_eq!(runnable_batch(&mixed, 4), vec![0]);
-        assert!(parallel_limit() >= 1 && parallel_limit() <= 4);
+        assert!(parallel_limit() >= 1 && parallel_limit() <= 2);
         let plan = plan_shorts(&["moment_a".into(), "moment_b".into()]);
         assert_eq!(plan.len(), 4);
         assert!(plan[..2].iter().all(|node| node.depends_on.is_empty()));
@@ -641,8 +668,9 @@ mod tests {
         running.state = JobState::Running;
         project.jobs = vec![queued, running];
         assert!(settle_interrupted(&mut project));
-        assert_eq!(project.jobs[0].state, JobState::Queued);
-        assert_eq!(project.jobs[1].state, JobState::Retrying);
+        assert_eq!(project.jobs[0].state, JobState::Paused);
+        assert_eq!(project.jobs[1].state, JobState::Paused);
+        assert!(project.jobs[1].message.contains("Resume manually"));
     }
 
     #[test]

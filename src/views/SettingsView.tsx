@@ -59,23 +59,32 @@ export function SettingsView({
               <dd>{meta?.account.label ?? "Waiting for identity"}</dd>
             </div>
             <div>
-              <dt>Data folder</dt>
-              <dd className="mono">{meta?.dataDir ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>Engine</dt>
-              <dd>{meta?.engine.ready ? "Ready" : meta?.engine.message ?? "Checking…"}</dd>
+              <dt>Media engine</dt>
+              <dd>{meta?.engine.ready ? "Ready" : "Unavailable"}</dd>
             </div>
           </dl>
+          <p className="lede">
+            After an unexpected stop, Tippy opens in recovery mode and does not
+            auto-resume intensive jobs. Resume from the project when Processing
+            can run.
+          </p>
         </article>
-        <article className="panel home-widget">
-          <p className="section-label">Feature flags</p>
-          <ul className="settings-flags">
-            <li>VOD intelligence · {meta?.flags.desktopVodIntelligence ? "On" : "Off"}</li>
-            <li>Chat replay · {meta?.flags.desktopChatReplay ? "On" : "Off"}</li>
-            <li>Auto reframe · {meta?.flags.desktopAutoReframe ? "On" : "Off"}</li>
-          </ul>
-        </article>
+        {meta?.flags.desktopOperatorMode ? (
+          <article className="panel home-widget" data-testid="operator-flags">
+            <p className="section-label">Operator</p>
+            <dl className="facts">
+              <div>
+                <dt>Data folder</dt>
+                <dd className="mono">{meta.dataDir}</dd>
+              </div>
+            </dl>
+            <ul className="settings-flags">
+              <li>VOD intelligence · {meta.flags.desktopVodIntelligence ? "On" : "Off"}</li>
+              <li>Chat replay · {meta.flags.desktopChatReplay ? "On" : "Off"}</li>
+              <li>Auto reframe · {meta.flags.desktopAutoReframe ? "On" : "Off"}</li>
+            </ul>
+          </article>
+        ) : null}
       </div>
     </section>
   );

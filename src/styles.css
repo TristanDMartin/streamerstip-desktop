@@ -1792,6 +1792,20 @@ textarea:focus,
   .nav-item {
     transition: none;
   }
+
+  :root {
+    --glass-blur: 8px;
+  }
+
+  .panel,
+  .home-widget,
+  .tippy-rail,
+  .job-bar,
+  .nav,
+  .topbar {
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+  }
 }
 
 .capture-board {
