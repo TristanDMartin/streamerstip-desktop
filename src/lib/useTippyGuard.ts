@@ -5,85 +5,94 @@ import {
   guardGetSnapshot,
   guardSetProfile,
   hostResources,
+  isBackendGuardSnapshot,
   logResourceDecision,
   onGuardEmergency,
+  onGuardKills,
   onGuardSnapshot,
+  type BackendGuardSnapshot,
+  type ProcessKillResult,
 } from "../api";
 import {
   buildEmergencyPauseState,
   createGuardState,
   emptyHostReading,
+  isResourceProfile,
   loadGuardProfile,
   saveGuardProfile,
   stepTippyGuard,
-  toContractSnapshot,
   type EmergencyPauseState,
+  type GuardPressureLevel,
   type ResourceProfile,
   type TippyGuardSnapshot,
 } from "./tippyGuard";
-import type { TippyEmergencyEvent, TippyGuardSnapshotContract } from "./tippyGuardContract";
 import type { JobListItem, Project } from "../types";
 import { leadActiveJob, summarizeProjectJobs } from "./processingStages";
 
-function isContractSnapshot(value: unknown): value is TippyGuardSnapshotContract {
-  return Boolean(
-    value &&
-      typeof value === "object" &&
-      (value as TippyGuardSnapshotContract).schemaVersion === 1 &&
-      typeof (value as TippyGuardSnapshotContract).profile === "string",
-  );
+function levelFromBackend(level: string): GuardPressureLevel {
+  switch (level) {
+    case "elevated":
+    case "high":
+    case "critical":
+    case "crash_recovery":
+      return level;
+    default:
+      return "normal";
+  }
 }
 
-function isEmergencyEvent(value: unknown): value is TippyEmergencyEvent {
-  return Boolean(
-    value &&
-      typeof value === "object" &&
-      (value as TippyEmergencyEvent).schemaVersion === 1 &&
-      (value as TippyEmergencyEvent).processingStopped === true,
-  );
-}
-
-function snapshotFromContract(contract: TippyGuardSnapshotContract): TippyGuardSnapshot {
-  const readings = [
-    {
-      label: "CPU",
-      value: contract.telemetry.cpuPercent === null ? null : `${Math.round(contract.telemetry.cpuPercent)}%`,
-      measured: contract.telemetry.cpuPercent !== null,
-    },
-    {
-      label: "Memory",
-      value: contract.telemetry.ramPercent === null ? null : `${Math.round(contract.telemetry.ramPercent)}%`,
-      measured: contract.telemetry.ramPercent !== null,
-    },
-    {
-      label: "GPU",
-      value: contract.telemetry.gpuUtilPercent === null ? null : `${Math.round(contract.telemetry.gpuUtilPercent)}%`,
-      measured: contract.telemetry.gpuUtilPercent !== null,
-    },
-    {
-      label: "VRAM free",
-      value: contract.telemetry.vramFreeMb === null ? null : `${Math.round(contract.telemetry.vramFreeMb)} MB`,
-      measured: contract.telemetry.vramFreeMb !== null,
-    },
-    {
-      label: "OBS",
-      value: contract.obsActive ? "Active" : null,
-      measured: contract.obsActive,
-    },
-  ];
+export function snapshotFromBackend(
+  remote: BackendGuardSnapshot,
+  readingsHost?: TippyGuardSnapshot["readings"],
+): TippyGuardSnapshot {
+  const profile = isResourceProfile(remote.profile) ? remote.profile : "automatic";
+  const pressureLevel = levelFromBackend(remote.level);
   return {
-    policy: "tippy.guard.ui.v1",
-    requestedProfile: contract.profile,
-    effectiveProfile: contract.effectiveProfile,
+    policy: "tippy.guard.v1",
+    requestedProfile: profile,
+    effectiveProfile: profile,
     emergencyProtectionEnabled: true,
+    backendGuardActive: true,
+    protectionSource: "backend",
     obsPriority: true,
-    pressureLevel: contract.level,
-    suspendProcessing: !contract.processingAllowed,
-    criticalPressure: contract.emergencyActive || contract.level === "critical",
-    reasons: contract.message ? [contract.message] : [],
-    readings,
-    sampleAtMs: Date.parse(contract.lastHeartbeatAt) || Date.now(),
-    canResumeSafeMode: contract.processingAllowed && !contract.emergencyActive && contract.level !== "crash_recovery",
+    pressureLevel,
+    suspendProcessing: !remote.processingAllowed || remote.intensiveBlocked,
+    criticalPressure: remote.emergencyActive || pressureLevel === "critical",
+    intensiveBlocked: remote.intensiveBlocked,
+    crashRecovery: remote.crashRecovery,
+    restartLoopBlocked: remote.restartLoopBlocked,
+    uncleanExitCount: remote.uncleanExitCount,
+    reasons: remote.lastIssue ? [remote.lastIssue] : remote.message ? [remote.message] : [],
+    readings: readingsHost ?? [
+      { label: "CPU", value: null, measured: false },
+      { label: "Memory", value: null, measured: false },
+      { label: "GPU", value: null, measured: false },
+      { label: "VRAM free", value: null, measured: false },
+      { label: "OBS", value: null, measured: false },
+    ],
+    sampleAtMs: Date.parse(remote.lastHeartbeatAt) || Date.now(),
+    canResumeSafeMode:
+      remote.processingAllowed &&
+      !remote.emergencyActive &&
+      !remote.crashRecovery &&
+      !remote.restartLoopBlocked,
+    statusMessage: remote.message || remote.lastIssue || "Backend Tippy Guard is active.",
+  };
+}
+
+function summarizeKills(kills: ProcessKillResult[]): {
+  processingStopped: boolean | null;
+  workersTerminated: boolean | null;
+} {
+  if (kills.length === 0) {
+    // Backend reported an emergency stop with no live sidecar workers.
+    return { processingStopped: true, workersTerminated: true };
+  }
+  const allDead = kills.every((kill) => kill.verifiedDead);
+  const anyRequested = kills.some((kill) => kill.requested);
+  return {
+    processingStopped: allDead ? true : anyRequested ? false : null,
+    workersTerminated: allDead ? true : false,
   };
 }
 
@@ -94,25 +103,37 @@ export function useTippyGuard(input: {
 }) {
   const [profile, setProfileState] = useState<ResourceProfile>(() => loadGuardProfile());
   const [snapshot, setSnapshot] = useState<TippyGuardSnapshot | null>(null);
-  const [backendEmergency, setBackendEmergency] = useState<TippyEmergencyEvent | null>(null);
+  const [backendEmergency, setBackendEmergency] = useState<BackendGuardSnapshot | null>(null);
+  const [killSummary, setKillSummary] = useState<{
+    processingStopped: boolean | null;
+    workersTerminated: boolean | null;
+  }>({ processingStopped: null, workersTerminated: null });
   const [emergencyDismissed, setEmergencyDismissed] = useState(false);
   const stateRef = useRef(createGuardState());
+  const readingsRef = useRef<TippyGuardSnapshot["readings"] | null>(null);
 
-  const setProfile = useCallback((next: ResourceProfile) => {
-    setProfileState(next);
-    saveGuardProfile(next);
-    void guardSetProfile(next);
+  const applyBackend = useCallback((remote: BackendGuardSnapshot) => {
+    const mapped = snapshotFromBackend(remote, readingsRef.current ?? undefined);
+    setSnapshot(mapped);
+    setProfileState(mapped.requestedProfile);
+    if (mapped.criticalPressure || mapped.crashRecovery || mapped.restartLoopBlocked) {
+      setEmergencyDismissed(false);
+    }
+    return mapped;
   }, []);
 
+  const setProfile = useCallback(
+    (next: ResourceProfile) => {
+      setProfileState(next);
+      saveGuardProfile(next);
+      void guardSetProfile(next).then((remote) => {
+        if (remote) applyBackend(remote);
+      });
+    },
+    [applyBackend],
+  );
+
   const refresh = useCallback(async () => {
-    const remote = await guardGetSnapshot();
-    if (isContractSnapshot(remote)) {
-      const mapped = snapshotFromContract(remote);
-      setSnapshot(mapped);
-      setProfileState(remote.profile);
-      if (mapped.criticalPressure) setEmergencyDismissed(false);
-      return mapped;
-    }
     const host = await hostResources().catch(() => emptyHostReading());
     const stepped = stepTippyGuard({
       state: stateRef.current,
@@ -121,15 +142,17 @@ export function useTippyGuard(input: {
       requestedProfile: profile,
     });
     stateRef.current = stepped.state;
-    setSnapshot(stepped.snapshot);
+    readingsRef.current = stepped.snapshot.readings;
     void logResourceDecision(stepped.logLine).catch(() => undefined);
-    // Keep contract-shaped log for Codex alignment without inventing fields.
-    void toContractSnapshot(stepped.snapshot, stepped.sample);
-    if (stepped.snapshot.criticalPressure) {
-      setEmergencyDismissed(false);
+
+    const remote = await guardGetSnapshot();
+    if (remote) {
+      return applyBackend(remote);
     }
+    // Fallback telemetry only — never claim full Guard protection.
+    setSnapshot(stepped.snapshot);
     return stepped.snapshot;
-  }, [profile]);
+  }, [applyBackend, profile]);
 
   useEffect(() => {
     void refresh();
@@ -142,26 +165,40 @@ export function useTippyGuard(input: {
   useEffect(() => {
     let unlistenEmergency: (() => void) | undefined;
     let unlistenSnapshot: (() => void) | undefined;
+    let unlistenKills: (() => void) | undefined;
     void onGuardEmergency((payload) => {
-      if (isEmergencyEvent(payload)) {
+      if (isBackendGuardSnapshot(payload)) {
         setBackendEmergency(payload);
+        applyBackend(payload);
         setEmergencyDismissed(false);
       }
-    }).then((unlisten) => {
-      unlistenEmergency = unlisten;
-    }).catch(() => undefined);
+    })
+      .then((unlisten) => {
+        unlistenEmergency = unlisten;
+      })
+      .catch(() => undefined);
     void onGuardSnapshot((payload) => {
-      if (isContractSnapshot(payload)) {
-        setSnapshot(snapshotFromContract(payload));
+      if (isBackendGuardSnapshot(payload)) {
+        applyBackend(payload);
       }
-    }).then((unlisten) => {
-      unlistenSnapshot = unlisten;
-    }).catch(() => undefined);
+    })
+      .then((unlisten) => {
+        unlistenSnapshot = unlisten;
+      })
+      .catch(() => undefined);
+    void onGuardKills((kills) => {
+      setKillSummary(summarizeKills(kills));
+    })
+      .then((unlisten) => {
+        unlistenKills = unlisten;
+      })
+      .catch(() => undefined);
     return () => {
       unlistenEmergency?.();
       unlistenSnapshot?.();
+      unlistenKills?.();
     };
-  }, []);
+  }, [applyBackend]);
 
   const lead = leadActiveJob(input.jobs);
   const summary = lead
@@ -177,20 +214,27 @@ export function useTippyGuard(input: {
     : null;
 
   let emergency: EmergencyPauseState | null = null;
-  if (backendEmergency) {
+  if (backendEmergency && snapshot) {
+    emergency = buildEmergencyPauseState({
+      snapshot,
+      issue: backendEmergency.lastIssue ?? backendEmergency.message,
+      projectId: summary?.projectId ?? null,
+      projectName: summary?.projectName ?? null,
+      stage: summary?.stageLabel ?? null,
+      lastVerifiedProgress: summary?.percent ?? null,
+      processingStopped: killSummary.processingStopped,
+      workersTerminated: killSummary.workersTerminated,
+      checkpointExists: null,
+      sourceRecordingStatus: null,
+      recoveryState: backendEmergency.restartLoopBlocked
+        ? "Restart-loop lock active"
+        : backendEmergency.crashRecovery
+          ? "Crash recovery — manual resume only"
+          : "Emergency stop active",
+    });
     emergency = {
+      ...emergency,
       visible: !emergencyDismissed && !input.dismissed,
-      title: "Tippy paused processing to protect your PC",
-      issue: backendEmergency.issue,
-      projectId: backendEmergency.projectId,
-      projectName: backendEmergency.projectName,
-      stage: backendEmergency.stage,
-      lastVerifiedProgress: backendEmergency.lastVerifiedProgress
-        ? Number.parseInt(backendEmergency.lastVerifiedProgress, 10)
-        : null,
-      processingStopped: true,
-      checkpointExists: backendEmergency.checkpointExists,
-      sourceRecordingStatus: backendEmergency.sourceRecordingStatus,
       canResumeSafeMode: false,
     };
   } else if (snapshot) {
@@ -201,6 +245,7 @@ export function useTippyGuard(input: {
       stage: summary?.stageLabel ?? null,
       lastVerifiedProgress: summary?.percent ?? null,
       processingStopped: null,
+      workersTerminated: null,
       checkpointExists: null,
       sourceRecordingStatus: null,
     });
@@ -218,12 +263,19 @@ export function useTippyGuard(input: {
     refresh,
     dismissEmergency: () => {
       setEmergencyDismissed(true);
-      void guardAcknowledgeEmergency();
+      void guardAcknowledgeEmergency().then((remote) => {
+        if (remote) applyBackend(remote);
+      });
     },
     resumeSafeMode: () => {
+      if (!snapshot?.backendGuardActive || snapshot.crashRecovery || snapshot.restartLoopBlocked) {
+        return;
+      }
       setProfile("streaming_safe");
       setEmergencyDismissed(true);
-      void guardAcknowledgeEmergency();
+      void guardAcknowledgeEmergency().then((remote) => {
+        if (remote) applyBackend(remote);
+      });
     },
   };
 }

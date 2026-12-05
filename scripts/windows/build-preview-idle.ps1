@@ -1,0 +1,28 @@
+# Isolated Preview executable for idle native Windows testing.
+# Does NOT touch the founder build. No intensive analysis.
+# Output: src-tauri/target/preview/tippy-studio-preview.exe
+
+[CmdletBinding()]
+param(
+    [string]$OutputName = "tippy-studio-preview.exe"
+)
+$ErrorActionPreference = "Stop"
+$desktop = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+Set-Location $desktop
+
+Write-Host "Building Tippy Preview (idle verification only)..."
+npm run build
+if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
+
+Push-Location (Join-Path $desktop "src-tauri")
+cargo +1.91.0 build --features custom-protocol
+if ($LASTEXITCODE -ne 0) { throw "Rust build failed." }
+Pop-Location
+
+$src = Join-Path $desktop "src-tauri\target\debug\tippy-desktop.exe"
+$previewDir = Join-Path $desktop "src-tauri\target\preview"
+New-Item -ItemType Directory -Force -Path $previewDir | Out-Null
+$dst = Join-Path $previewDir $OutputName
+Copy-Item -LiteralPath $src -Destination $dst -Force
+Write-Host "Preview build ready: $dst"
+Write-Host "Founder app untouched. Launch with launch-preview-idle.ps1 only after Codex safety readiness."

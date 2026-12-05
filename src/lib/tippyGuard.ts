@@ -39,19 +39,31 @@ export interface GuardReading {
   measured: boolean;
 }
 
+/** Where Guard status came from. Fallback must never be shown as full protection. */
+export type GuardProtectionSource = "backend" | "fallback";
+
 export interface TippyGuardSnapshot {
-  policy: typeof TIPPY_GUARD_POLICY;
+  policy: typeof TIPPY_GUARD_POLICY | "tippy.guard.v1";
   requestedProfile: ResourceProfile;
   effectiveProfile: ResourceProfile;
+  /** Backend emergency always-on; frontend cannot disable it. */
   emergencyProtectionEnabled: true;
+  /** True only when `guard_get_snapshot` / tippy://guard events are live. */
+  backendGuardActive: boolean;
+  protectionSource: GuardProtectionSource;
   obsPriority: boolean;
   pressureLevel: GuardPressureLevel;
   suspendProcessing: boolean;
   criticalPressure: boolean;
+  intensiveBlocked: boolean;
+  crashRecovery: boolean;
+  restartLoopBlocked: boolean;
+  uncleanExitCount: number;
   reasons: string[];
   readings: GuardReading[];
   sampleAtMs: number | null;
   canResumeSafeMode: boolean;
+  statusMessage: string;
 }
 
 export interface EmergencyPauseClaim {
@@ -61,14 +73,17 @@ export interface EmergencyPauseClaim {
   stage: string | null;
   lastVerifiedProgress: number | null;
   processingStopped: boolean | null;
+  workersTerminated: boolean | null;
   checkpointExists: boolean | null;
   sourceRecordingStatus: string | null;
+  recoveryState: string | null;
 }
 
 export interface EmergencyPauseState extends EmergencyPauseClaim {
   visible: boolean;
   title: typeof TIPPY_GUARD_EMERGENCY_TITLE;
   canResumeSafeMode: boolean;
+  protectionSource: GuardProtectionSource;
 }
 
 export { RESOURCE_PROFILES, RESOURCE_PROFILE_LABELS, isResourceProfile };
@@ -202,15 +217,22 @@ export function stepTippyGuard(input: {
     requestedProfile: input.requestedProfile,
     effectiveProfile: effective,
     emergencyProtectionEnabled: true,
+    backendGuardActive: false,
+    protectionSource: "fallback",
     obsPriority: true,
     pressureLevel,
     suspendProcessing: stepped.decision.suspendProcessing,
     criticalPressure: stepped.decision.criticalPressure,
+    intensiveBlocked: stepped.decision.suspendProcessing,
+    crashRecovery: pressureLevel === "crash_recovery",
+    restartLoopBlocked: false,
+    uncleanExitCount: 0,
     reasons: stepped.decision.reasons,
     readings: buildGuardReadings(sample),
     sampleAtMs: sample.atMs,
-    canResumeSafeMode:
-      !stepped.decision.criticalPressure && !stepped.decision.suspendProcessing,
+    canResumeSafeMode: false,
+    statusMessage:
+      "Host readings only. Backend Tippy Guard commands are unavailable — this is not full protection.",
   };
   return {
     state: stepped.state,
@@ -228,16 +250,31 @@ export function buildEmergencyPauseState(input: {
   stage?: string | null;
   lastVerifiedProgress?: number | null;
   processingStopped?: boolean | null;
+  workersTerminated?: boolean | null;
   checkpointExists?: boolean | null;
   sourceRecordingStatus?: string | null;
   issue?: string | null;
+  recoveryState?: string | null;
 }): EmergencyPauseState {
-  const visible = input.snapshot.criticalPressure;
+  const visible =
+    input.snapshot.criticalPressure ||
+    input.snapshot.crashRecovery ||
+    input.snapshot.restartLoopBlocked ||
+    (input.snapshot.intensiveBlocked && input.snapshot.backendGuardActive);
   const issue =
     input.issue ??
     (visible
-      ? humanizeGuardReasons(input.snapshot.reasons)
+      ? input.snapshot.statusMessage || humanizeGuardReasons(input.snapshot.reasons)
       : null);
+  const recoveryState =
+    input.recoveryState ??
+    (input.snapshot.restartLoopBlocked
+      ? "Restart-loop lock active"
+      : input.snapshot.crashRecovery
+        ? "Crash recovery — manual resume only"
+        : input.snapshot.backendGuardActive
+          ? null
+          : "Fallback telemetry only");
   return {
     visible,
     title: TIPPY_GUARD_EMERGENCY_TITLE,
@@ -249,11 +286,39 @@ export function buildEmergencyPauseState(input: {
       input.lastVerifiedProgress === undefined ? null : input.lastVerifiedProgress,
     processingStopped:
       input.processingStopped === undefined ? null : input.processingStopped,
+    workersTerminated:
+      input.workersTerminated === undefined ? null : input.workersTerminated,
     checkpointExists:
       input.checkpointExists === undefined ? null : input.checkpointExists,
     sourceRecordingStatus: input.sourceRecordingStatus ?? null,
-    canResumeSafeMode: input.snapshot.canResumeSafeMode && !input.snapshot.criticalPressure,
+    recoveryState,
+    canResumeSafeMode:
+      input.snapshot.backendGuardActive &&
+      input.snapshot.canResumeSafeMode &&
+      !input.snapshot.criticalPressure &&
+      !input.snapshot.crashRecovery &&
+      !input.snapshot.restartLoopBlocked,
+    protectionSource: input.snapshot.protectionSource,
   };
+}
+
+export function protectionBanner(snapshot: TippyGuardSnapshot | null): string {
+  if (!snapshot) {
+    return "Tippy Guard status unknown — waiting for backend.";
+  }
+  if (!snapshot.backendGuardActive) {
+    return "Telemetry only — backend Tippy Guard is not connected. Do not treat the PC as fully protected.";
+  }
+  if (snapshot.restartLoopBlocked) {
+    return snapshot.statusMessage || "Restart-loop protection is blocking intensive work.";
+  }
+  if (snapshot.crashRecovery || snapshot.criticalPressure) {
+    return snapshot.statusMessage || "Tippy Guard has paused intensive work.";
+  }
+  if (snapshot.intensiveBlocked) {
+    return snapshot.statusMessage || "Intensive processing is blocked by Tippy Guard.";
+  }
+  return snapshot.statusMessage || "Backend Tippy Guard is active.";
 }
 
 export function humanizeGuardReasons(reasons: readonly string[]): string {
@@ -330,11 +395,14 @@ export function toContractSnapshot(
       childProcesses: null,
       measured,
     },
-    message: snapshot.criticalPressure
-      ? humanizeGuardReasons(snapshot.reasons)
-      : snapshot.suspendProcessing
-        ? `Processing suspended (${snapshot.reasons.join(", ") || "waiting"})`
-        : `Processing can run under ${RESOURCE_PROFILE_LABELS[snapshot.effectiveProfile]}.`,
+    message: !snapshot.backendGuardActive
+      ? snapshot.statusMessage
+      : snapshot.criticalPressure
+        ? humanizeGuardReasons(snapshot.reasons)
+        : snapshot.suspendProcessing
+          ? `Processing suspended (${snapshot.reasons.join(", ") || "waiting"})`
+          : snapshot.statusMessage ||
+            `Backend Tippy Guard active under ${RESOURCE_PROFILE_LABELS[snapshot.effectiveProfile]}.`,
   };
 }
 
