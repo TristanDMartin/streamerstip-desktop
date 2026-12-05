@@ -209,7 +209,7 @@ export function App() {
       if (current.name === "new-project" && current.projectId) {
         void refreshOpenProject(current.projectId);
       }
-    }, 400);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [jobs, refreshOpenProject, refreshWorkspace]);
 

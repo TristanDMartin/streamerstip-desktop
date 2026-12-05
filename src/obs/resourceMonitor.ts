@@ -23,6 +23,23 @@ export const RESUME_AT = {
   activeFps: 55,
 } as const
 
+export type ResourceThresholds = {
+  cpuPercent: number
+  memoryPercent: number
+  gpuUtilPercent: number
+  vramFreeMb: number
+  encoderUtilPercent: number
+  frameRenderMs: number
+  outputCongestion: number
+  activeFps: number
+}
+
+export interface ResourceMonitorOptions {
+  suspendAt?: ResourceThresholds
+  resumeAt?: ResourceThresholds
+  criticalReasons?: readonly string[]
+}
+
 export interface ResourceSample {
   atMs: number
   cpuPercent: number | null
@@ -59,6 +76,7 @@ export interface ResourceDecision {
   policy: typeof RESOURCE_POLICY
   phase: 'running' | 'suspended'
   suspendProcessing: boolean
+  criticalPressure: boolean
   reasons: string[]
   atMs: number
   obsProcessDetected: boolean
@@ -128,15 +146,25 @@ export function initialResourceState(): ResourceState {
   }
 }
 
-export function stepResourceMonitor(state: ResourceState, sample: ResourceSample): {
+export function stepResourceMonitor(
+  state: ResourceState,
+  sample: ResourceSample,
+  options: ResourceMonitorOptions = {},
+): {
   state: ResourceState
   decision: ResourceDecision
   logLine: string
 } {
+  const suspendAt = options.suspendAt ?? SUSPEND_AT
+  const resumeAt = options.resumeAt ?? RESUME_AT
   const encodingDelta = counterDelta(state.previousDropped, sample.encodingLagFrames)
   const renderDelta = counterDelta(state.previousLagged, sample.renderLagFrames)
   const networkDelta = counterDelta(state.previousNetworkDropped, sample.networkDroppedFrames)
-  const reasons = collectSuspendReasons(sample, encodingDelta, renderDelta)
+  const criticalReasons = [...(options.criticalReasons ?? [])]
+  const reasons = [
+    ...criticalReasons,
+    ...collectSuspendReasons(sample, encodingDelta, renderDelta, suspendAt),
+  ]
   let phase = state.phase
   let stableSinceMs = state.stableSinceMs
   let suspendReasons = state.suspendReasons
@@ -145,7 +173,7 @@ export function stepResourceMonitor(state: ResourceState, sample: ResourceSample
     stableSinceMs = null
     suspendReasons = reasons
   } else if (phase === 'suspended') {
-    if (!canResume(sample, suspendReasons, encodingDelta, renderDelta)) {
+    if (!canResume(sample, suspendReasons, encodingDelta, renderDelta, resumeAt)) {
       stableSinceMs = null
     } else if (stableSinceMs === null) {
       stableSinceMs = sample.atMs
@@ -163,10 +191,13 @@ export function stepResourceMonitor(state: ResourceState, sample: ResourceSample
     previousNetworkDropped: sample.networkDroppedFrames ?? state.previousNetworkDropped,
     suspendReasons,
   }
+  const criticalPressure = criticalReasons.length > 0 ||
+    suspendReasons.some((reason) => reason.startsWith('critical_'))
   const decision: ResourceDecision = {
     policy: RESOURCE_POLICY,
     phase,
     suspendProcessing: phase !== 'running',
+    criticalPressure: phase !== 'running' && criticalPressure,
     reasons: phase === 'running' ? [] : suspendReasons,
     atMs: sample.atMs,
     obsProcessDetected: sample.obsProcessDetected,
@@ -184,50 +215,65 @@ export function rememberResourceLog(existing: string, line: string): string {
   return lines.slice(-200).join('\n')
 }
 
-function collectSuspendReasons(sample: ResourceSample, encodingDelta: number, renderDelta: number): string[] {
+function collectSuspendReasons(
+  sample: ResourceSample,
+  encodingDelta: number,
+  renderDelta: number,
+  suspendAt: ResourceThresholds = SUSPEND_AT,
+): string[] {
   const reasons: string[] = []
   if (sample.cpuPercent === null || sample.memoryPercent === null) reasons.push('not_measured')
-  if (over(sample.cpuPercent, SUSPEND_AT.cpuPercent) || over(sample.obsCpuPercent, SUSPEND_AT.cpuPercent)) {
+  if (over(sample.cpuPercent, suspendAt.cpuPercent) || over(sample.obsCpuPercent, suspendAt.cpuPercent)) {
     reasons.push('cpu')
   }
-  if (over(sample.memoryPercent, SUSPEND_AT.memoryPercent)) reasons.push('memory')
-  if (over(sample.gpuUtilPercent, SUSPEND_AT.gpuUtilPercent)) reasons.push('gpu')
+  if (over(sample.memoryPercent, suspendAt.memoryPercent)) reasons.push('memory')
+  if (over(sample.gpuUtilPercent, suspendAt.gpuUtilPercent)) reasons.push('gpu')
   const free = freeVram(sample)
-  if (free !== null && free < SUSPEND_AT.vramFreeMb) reasons.push('vram')
-  if (over(sample.encoderUtilPercent, SUSPEND_AT.encoderUtilPercent)) reasons.push('encoder')
+  if (free !== null && free < suspendAt.vramFreeMb) reasons.push('vram')
+  if (over(sample.encoderUtilPercent, suspendAt.encoderUtilPercent)) reasons.push('encoder')
   if (sample.encoderSessions !== null && sample.encoderSessions >= 1) reasons.push('encoder_sessions')
   if (renderDelta > 0) reasons.push('render_lag')
   if (encodingDelta > 0) reasons.push('encoding_lag')
-  if (over(sample.averageFrameRenderTimeMs, SUSPEND_AT.frameRenderMs)) reasons.push('render_time')
-  if (over(sample.outputCongestion, SUSPEND_AT.outputCongestion)) reasons.push('congestion')
-  if ((sample.streaming || sample.recording) && sample.activeFps !== null && sample.activeFps < SUSPEND_AT.activeFps) {
+  if (over(sample.averageFrameRenderTimeMs, suspendAt.frameRenderMs)) reasons.push('render_time')
+  if (over(sample.outputCongestion, suspendAt.outputCongestion)) reasons.push('congestion')
+  if ((sample.streaming || sample.recording) && sample.activeFps !== null && sample.activeFps < suspendAt.activeFps) {
     reasons.push('active_fps')
   }
   return reasons
 }
 
-function canResume(sample: ResourceSample, reasons: readonly string[], encodingDelta: number, renderDelta: number): boolean {
-  if (sample.cpuPercent === null || sample.cpuPercent > RESUME_AT.cpuPercent) return false
-  if (sample.obsCpuPercent !== null && sample.obsCpuPercent > RESUME_AT.cpuPercent) return false
-  if (sample.memoryPercent === null || sample.memoryPercent > RESUME_AT.memoryPercent) return false
-  if (sample.gpuUtilPercent !== null && sample.gpuUtilPercent > RESUME_AT.gpuUtilPercent) return false
+function canResume(
+  sample: ResourceSample,
+  reasons: readonly string[],
+  encodingDelta: number,
+  renderDelta: number,
+  resumeAt: ResourceThresholds = RESUME_AT,
+): boolean {
+  if (reasons.some((reason) => reason.startsWith('critical_'))) {
+    if (sample.cpuPercent === null || sample.cpuPercent > resumeAt.cpuPercent) return false
+    if (sample.memoryPercent === null || sample.memoryPercent > resumeAt.memoryPercent) return false
+  }
+  if (sample.cpuPercent === null || sample.cpuPercent > resumeAt.cpuPercent) return false
+  if (sample.obsCpuPercent !== null && sample.obsCpuPercent > resumeAt.cpuPercent) return false
+  if (sample.memoryPercent === null || sample.memoryPercent > resumeAt.memoryPercent) return false
+  if (sample.gpuUtilPercent !== null && sample.gpuUtilPercent > resumeAt.gpuUtilPercent) return false
   if (reasons.includes('gpu') && sample.gpuUtilPercent === null) return false
   const free = freeVram(sample)
-  if (free !== null && free < RESUME_AT.vramFreeMb) return false
+  if (free !== null && free < resumeAt.vramFreeMb) return false
   if (reasons.includes('vram') && free === null) return false
-  if (sample.encoderUtilPercent !== null && sample.encoderUtilPercent > RESUME_AT.encoderUtilPercent) return false
+  if (sample.encoderUtilPercent !== null && sample.encoderUtilPercent > resumeAt.encoderUtilPercent) return false
   if (reasons.includes('encoder') && sample.encoderUtilPercent === null) return false
   if (sample.encoderSessions !== null && sample.encoderSessions > 0) return false
   if (reasons.includes('encoder_sessions') && sample.encoderSessions === null) return false
   if (renderDelta > 0 || encodingDelta > 0) return false
   if (reasons.includes('render_lag') && sample.renderLagFrames === null) return false
   if (reasons.includes('encoding_lag') && sample.encodingLagFrames === null) return false
-  if (sample.averageFrameRenderTimeMs !== null && sample.averageFrameRenderTimeMs > RESUME_AT.frameRenderMs) return false
+  if (sample.averageFrameRenderTimeMs !== null && sample.averageFrameRenderTimeMs > resumeAt.frameRenderMs) return false
   if (reasons.includes('render_time') && sample.averageFrameRenderTimeMs === null) return false
-  if (sample.outputCongestion !== null && sample.outputCongestion > RESUME_AT.outputCongestion) return false
+  if (sample.outputCongestion !== null && sample.outputCongestion > resumeAt.outputCongestion) return false
   if (reasons.includes('congestion') && sample.outputCongestion === null) return false
   if (sample.streaming || sample.recording) {
-    if (sample.activeFps === null || sample.activeFps < RESUME_AT.activeFps) return false
+    if (sample.activeFps === null || sample.activeFps < resumeAt.activeFps) return false
   }
   return true
 }

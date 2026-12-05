@@ -20,12 +20,23 @@ import {
   type HostReading,
   type ResourceDecision,
 } from "../obs/resourceMonitor";
-import { isProcessingMode, type ObsObservation, type ProcessingMode } from "../obs/scheduler";
+import {
+  detectCriticalPressure,
+  isResourceProfile,
+  limitsForProfile,
+  preferredStartupProfile,
+  resolveEffectiveProfile,
+  RESOURCE_PROFILE_LABELS,
+  RESOURCE_PROFILES,
+  type ResourceProfile,
+} from "../obs/resourceProfile";
+import { type ObsObservation, type ProcessingMode } from "../obs/scheduler";
 import { obsReadiness } from "../obs/readiness";
 import { VodPanel } from "./VodPanel";
 
 const INVENTORY_KEY = "tippy.obsInventory";
 const RESOURCE_LOG_KEY = "tippy.resourceLog";
+const RESOURCE_PROFILE_KEY = "tippy.resourceProfile";
 
 interface CaptureViewProps {
   deviceId: string;
@@ -63,10 +74,14 @@ export function CaptureView({
   const [consent, setConsent] = useState(false);
   const [localEditChecked, setLocalEditChecked] = useState(false);
   const [hotkeyNote, setHotkeyNote] = useState("Registering the global shortcut.");
-  const [mode, setMode] = useState<ProcessingMode>(vodEnabled ? "balanced" : "live");
+  const [resourceProfile, setResourceProfile] = useState<ResourceProfile>(() => loadResourceProfile());
   const [activity, setActivity] = useState<ObsObservation>(idleObservation);
+  const effectiveProfile = resolveEffectiveProfile(resourceProfile, activity);
+  const profileLimits = limitsForProfile(effectiveProfile);
+  const mode: ProcessingMode = profileLimits.processingMode;
   const [resourceNote, setResourceNote] = useState("Processing is suspended until CPU and memory are measured.");
   const [suspendProcessing, setSuspendProcessing] = useState(true);
+  const [criticalPressure, setCriticalPressure] = useState(false);
   const resourceState = useRef(initialResourceState());
   const connected = useRef(false);
   connected.current = status.connected;
@@ -96,10 +111,23 @@ export function CaptureView({
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void sampleResources(app, connected.current, resourceState, setActivity, setResourceNote, setSuspendProcessing);
+      void sampleResources(
+        app,
+        connected.current,
+        resourceState,
+        resourceProfile,
+        setActivity,
+        setResourceNote,
+        setSuspendProcessing,
+        setCriticalPressure,
+      );
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [app]);
+  }, [app, resourceProfile]);
+
+  useEffect(() => {
+    localStorage.setItem(RESOURCE_PROFILE_KEY, resourceProfile);
+  }, [resourceProfile]);
 
   useEffect(() => {
     let unbind: (() => Promise<void>) | undefined;
@@ -456,32 +484,52 @@ export function CaptureView({
       <section className="panel" data-testid="processing-mode">
         <h2>Settings</h2>
         <label>
-          Processing
+          Resource profile
           <select
-            value={mode}
+            value={resourceProfile}
             onChange={(event) => {
-              if (isProcessingMode(event.target.value)) setMode(event.target.value);
+              if (isResourceProfile(event.target.value)) setResourceProfile(event.target.value);
             }}
           >
-            <option value="live">Live</option>
-            <option value="balanced">Balanced</option>
-            <option value="performance">Performance</option>
+            {RESOURCE_PROFILES.map((profile) => (
+              <option key={profile} value={profile}>
+                {RESOURCE_PROFILE_LABELS[profile]}
+              </option>
+            ))}
           </select>
         </label>
+        <p className="lede">
+          Effective now: {RESOURCE_PROFILE_LABELS[effectiveProfile]}
+          {resourceProfile === "automatic" ? " (Automatic)" : ""}. Safety limits stay on for every profile.
+        </p>
         <button
           type="button"
           className="secondary"
           data-testid="check-system-resources"
           onClick={() => {
-            void sampleResources(app, status.connected, resourceState, setActivity, setResourceNote, setSuspendProcessing);
+            void sampleResources(
+              app,
+              status.connected,
+              resourceState,
+              resourceProfile,
+              setActivity,
+              setResourceNote,
+              setSuspendProcessing,
+              setCriticalPressure,
+            );
           }}
         >
           Check system resources
         </button>
         <p>{resourceNote}</p>
+        {criticalPressure ? (
+          <p className="notice" data-testid="critical-pressure-hint" role="alert">
+            Critical resource pressure detected. Intensive work stays paused until CPU, memory, and GPU headroom recover through the safety cooldown. Resume only after Processing can run.
+          </p>
+        ) : null}
         {suspendProcessing ? (
           <p className="notice" data-testid="resource-recovery-hint">
-            Analysis will not start while suspended. Free CPU/memory, keep processing on Balanced, then click Check system resources until it says Processing can run, and press Process again. An analysis that already started keeps running.
+            Analysis will not start while suspended. Free CPU/memory, keep a safe profile, then click Check system resources until it says Processing can run, and press Process or Resume again. New intensive jobs stay blocked until then.
           </p>
         ) : null}
       </section>
@@ -516,29 +564,44 @@ async function sampleResources(
   app: TippyApp,
   isConnected: boolean,
   resourceState: { current: ReturnType<typeof initialResourceState> },
+  requestedProfile: ResourceProfile,
   setActivity: (value: ObsObservation) => void,
   setResourceNote: (value: string) => void,
   setSuspendProcessing: (value: boolean) => void,
+  setCriticalPressure: (value: boolean) => void,
 ): Promise<void> {
   const host = await readHost();
   const obs = isConnected ? await app.resourceSample().catch(() => null) : null;
-  if (obs) {
-    setActivity({
-      processDetected: true,
-      streaming: obs.streaming,
-      recording: obs.recording,
-      droppedFrames: obs.encodingLagFrames,
-      laggedFrames: obs.renderLagFrames,
-      networkDroppedFrames: obs.networkDroppedFrames,
-    });
-  }
-  const stepped = stepResourceMonitor(
-    resourceState.current,
-    resourceSampleFrom(Date.now(), host, obs),
-  );
+  const activity: ObsObservation = obs
+    ? {
+        processDetected: true,
+        streaming: obs.streaming,
+        recording: obs.recording,
+        droppedFrames: obs.encodingLagFrames,
+        laggedFrames: obs.renderLagFrames,
+        networkDroppedFrames: obs.networkDroppedFrames,
+      }
+    : {
+        processDetected: false,
+        streaming: false,
+        recording: false,
+        droppedFrames: null,
+        laggedFrames: null,
+      };
+  if (obs) setActivity(activity);
+  const sample = resourceSampleFrom(Date.now(), host, obs);
+  const effective = resolveEffectiveProfile(requestedProfile, activity);
+  const limits = limitsForProfile(effective);
+  const criticalReasons = detectCriticalPressure(sample);
+  const stepped = stepResourceMonitor(resourceState.current, sample, {
+    suspendAt: limits.suspendAt,
+    resumeAt: limits.resumeAt,
+    criticalReasons,
+  });
   resourceState.current = stepped.state;
   setSuspendProcessing(stepped.decision.suspendProcessing);
-  setResourceNote(resourceNoteFor(stepped.decision));
+  setCriticalPressure(stepped.decision.criticalPressure);
+  setResourceNote(resourceNoteFor(stepped.decision, effective));
   rememberLocalResourceLog(stepped.logLine);
   try {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -548,13 +611,27 @@ async function sampleResources(
   }
 }
 
-function resourceNoteFor(decision: ResourceDecision): string {
+function resourceNoteFor(decision: ResourceDecision, profile: ResourceProfile): string {
   const network = decision.networkCondition === "network_drops"
     ? " Network drops are logged and do not suspend processing."
     : "";
-  if (!decision.suspendProcessing) return `Processing can run. Policy ${decision.policy}.${network}`;
+  const profileLabel = RESOURCE_PROFILE_LABELS[profile];
+  if (!decision.suspendProcessing) {
+    return `Processing can run (${profileLabel}). Policy ${decision.policy}.${network}`;
+  }
   const reasons = decision.reasons.length ? decision.reasons.join(", ") : "waiting for a stable sample";
-  return `Processing is suspended (${reasons}). Click Check system resources after the machine settles. Policy ${decision.policy}.${network}`;
+  const critical = decision.criticalPressure ? " Critical pressure holds resume until the cooldown clears." : "";
+  return `Processing is suspended (${reasons}) under ${profileLabel}.${critical} Click Check system resources after the machine settles. Policy ${decision.policy}.${network}`;
+}
+
+function loadResourceProfile(): ResourceProfile {
+  try {
+    const stored = localStorage.getItem(RESOURCE_PROFILE_KEY);
+    if (stored && isResourceProfile(stored)) return stored;
+  } catch {
+    // Ignore storage failures and use the startup default.
+  }
+  return preferredStartupProfile();
 }
 
 async function readHost(): Promise<HostReading> {

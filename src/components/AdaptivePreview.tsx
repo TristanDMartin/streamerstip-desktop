@@ -8,18 +8,20 @@ export function AdaptivePreview({ label, children, mediaKey }: {
   mediaKey: string;
 }) {
   const storageKey = "studio-preview-" + label;
-  const [height, setHeight] = useState(() => Math.max(180, Math.min(680, Number(localStorage.getItem(storageKey)) || 340)));
+  const [height, setHeight] = useState(() => clampPreviewHeight(Number(localStorage.getItem(storageKey)) || 340));
   const [mode, setMode] = useState<ViewMode>("fit");
   const [safe, setSafe] = useState(false);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const [fullscreenError, setFullscreenError] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
-  useEffect(() => { localStorage.setItem(storageKey, String(height)); }, [height]);
+  useEffect(() => { localStorage.setItem(storageKey, String(height)); }, [height, storageKey]);
+  const boundedWidth = Math.min(dimensions.width || 0, 1920);
+  const boundedHeight = Math.min(dimensions.height || 0, 1080);
   const style = {
     "--preview-height": height + "px",
-    "--preview-ratio": dimensions.width && dimensions.height ? dimensions.width / dimensions.height : 16 / 9,
-    "--native-width": dimensions.width ? dimensions.width + "px" : "100%",
-    "--native-height": dimensions.height ? dimensions.height + "px" : "100%",
+    "--preview-ratio": boundedWidth && boundedHeight ? boundedWidth / boundedHeight : 16 / 9,
+    "--native-width": boundedWidth ? Math.min(boundedWidth, 1280) + "px" : "100%",
+    "--native-height": boundedHeight ? Math.min(boundedHeight, 720) + "px" : "100%",
   } as CSSProperties;
 
   return (
@@ -33,7 +35,7 @@ export function AdaptivePreview({ label, children, mediaKey }: {
         </label>
         <label>Preview height
           <input aria-label={label + " height"} type="range" min={180} max={680} value={height}
-            onChange={event => setHeight(event.currentTarget.valueAsNumber)} />
+            onChange={event => setHeight(clampPreviewHeight(event.currentTarget.valueAsNumber))} />
         </label>
         <label><input type="checkbox" checked={safe} onChange={event => setSafe(event.currentTarget.checked)} /> Safe zones</label>
         <button type="button" className="ghost" onClick={() => {
@@ -45,7 +47,10 @@ export function AdaptivePreview({ label, children, mediaKey }: {
       <div ref={viewport} className={"adaptive-preview-viewport " + mode} style={style}
         onLoadedMetadataCapture={event => {
           if (event.target instanceof HTMLVideoElement) {
-            setDimensions({ width: event.target.videoWidth, height: event.target.videoHeight });
+            setDimensions({
+              width: Math.min(event.target.videoWidth || 0, 1920),
+              height: Math.min(event.target.videoHeight || 0, 1080),
+            });
           }
         }}>
         <div className="adaptive-preview-frame" key={mediaKey}>
@@ -55,4 +60,9 @@ export function AdaptivePreview({ label, children, mediaKey }: {
       </div>
     </section>
   );
+}
+
+function clampPreviewHeight(value: number): number {
+  if (!Number.isFinite(value)) return 340;
+  return Math.max(180, Math.min(680, Math.round(value)));
 }

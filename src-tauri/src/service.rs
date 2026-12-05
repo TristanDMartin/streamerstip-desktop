@@ -2555,7 +2555,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_running_job_retries_after_relaunch() {
+    fn interrupted_running_job_pauses_until_manual_resume() {
         let (root, state) = state();
         let source = root.join("clip.mp4");
         std::fs::write(&source, b"bytes").unwrap();
@@ -2580,7 +2580,16 @@ mod tests {
         assert!(recovered
             .jobs
             .iter()
-            .any(|job| job.state == JobState::Retrying));
+            .any(|job| job.state == JobState::Paused));
+        assert!(!recovered
+            .jobs
+            .iter()
+            .any(|job| job.state.is_runnable()));
+        for job in &recovered.jobs {
+            if job.state == JobState::Paused {
+                resume_job(&relaunched, &project.project_id, &job.job_id).unwrap();
+            }
+        }
         run_pending(&relaunched, &project.project_id, &mut |_, _| {}).unwrap();
         let done = open_project(&relaunched, &project.project_id).unwrap();
         assert!(done.jobs.iter().all(|job| job.state == JobState::Completed));
