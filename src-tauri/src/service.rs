@@ -2351,7 +2351,12 @@ mod tests {
         std::fs::write(&source, b"original-bytes").unwrap();
         let created = create_project(&state, "Evening stream").unwrap();
         let imported = import_video(&state, &created.project_id, &source).unwrap();
-        assert_eq!(imported.jobs.len(), 8);
+        // Lightweight import: 7 discovery jobs; full proxy is on-demand only.
+        assert_eq!(imported.jobs.len(), 7);
+        assert!(!imported
+            .jobs
+            .iter()
+            .any(|job| job.job_type == "create_proxy"));
         assert!(imported
             .jobs
             .iter()
@@ -2367,7 +2372,7 @@ mod tests {
         let mut project = open_project(&state, &created.project_id).unwrap();
         let media = &project.media[0];
         assert_eq!(media.probe.as_ref().unwrap().width, 320);
-        assert!(media.proxy_path.as_ref().unwrap().ends_with("proxy.mp4"));
+        assert!(media.proxy_path.is_none());
         assert!(!media.waveform.is_empty());
         assert!(media.waveform.iter().copied().fold(0f32, f32::max) > 0.4);
         assert!(media.thumbnail_path.is_some());
@@ -2658,7 +2663,11 @@ mod tests {
         let loaded = open_project(&state, &project.project_id).unwrap();
         let media = &loaded.media[0];
         assert!(media.probe.as_ref().unwrap().duration_ms >= 1500);
-        assert!(std::path::Path::new(media.proxy_path.as_ref().unwrap()).is_file());
+        assert!(media.proxy_path.is_none());
+        assert!(!loaded
+            .jobs
+            .iter()
+            .any(|job| job.job_type == "create_proxy"));
         assert!(media.waveform.iter().any(|peak| *peak > 0.0));
         export_video(&state, &loaded.project_id, &media.media_id).unwrap();
         run_pending(&state, &loaded.project_id, &mut |_, _| {}).unwrap();
