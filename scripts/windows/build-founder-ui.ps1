@@ -14,7 +14,7 @@ cargo +1.91.0 build --features custom-protocol
 if ($LASTEXITCODE -ne 0) { throw "Rust build failed." }
 Pop-Location
 $src = Join-Path $desktop "src-tauri\target\debug\tippy-desktop.exe"
-$founderDir = "E:\streamerstip-desktop-codex\src-tauri\target\founder"
+$founderDir = Join-Path $desktop "src-tauri\target\founder"
 New-Item -ItemType Directory -Force -Path $founderDir | Out-Null
 $dst = Join-Path $founderDir $OutputName
 Copy-Item -LiteralPath $src -Destination $dst -Force

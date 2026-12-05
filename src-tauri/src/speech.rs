@@ -405,10 +405,16 @@ fn which_first(names: &[&str]) -> Option<PathBuf> {
         dirs.push(PathBuf::from(home).join(".local/bin"));
     }
     dirs.push(PathBuf::from("/usr/local/bin"));
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    }
     for name in names {
         for dir in &dirs {
             let candidate = dir.join(name);
-            if candidate.is_file() { return Some(candidate); }
+            if candidate.is_file() {
+                return Some(candidate);
+            }
             if cfg!(windows) && candidate.with_extension("exe").is_file() {
                 return Some(candidate.with_extension("exe"));
             }

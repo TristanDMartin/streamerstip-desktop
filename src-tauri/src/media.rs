@@ -161,7 +161,7 @@ impl FfmpegMediaEngine {
             ready: false,
             ffmpeg,
             ffprobe,
-            message: "FFmpeg was not found. Install the apt package `ffmpeg` (it includes ffprobe). Tippy calls that system binary and does not ship a GPL build.".into(),
+            message: missing_ffmpeg_message(),
         }
     }
 }
@@ -1010,8 +1010,26 @@ fn require_binary(name: &str) -> Result<(), MediaError> {
         return Ok(());
     }
     Err(MediaError::Message(format!(
-        "{name} was not found. Install the apt package `ffmpeg`."
+        "{name} was not found. {}",
+        missing_ffmpeg_hint()
     )))
+}
+
+fn missing_ffmpeg_message() -> String {
+    format!(
+        "FFmpeg was not found. {}. Tippy calls that system binary and does not ship a GPL build.",
+        missing_ffmpeg_hint()
+    )
+}
+
+fn missing_ffmpeg_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Install FFmpeg (includes ffprobe), for example `brew install ffmpeg`"
+    } else if cfg!(target_os = "windows") {
+        "Install FFmpeg (includes ffprobe) and keep ffmpeg/ffprobe on PATH"
+    } else {
+        "Install the apt package `ffmpeg` (it includes ffprobe)"
+    }
 }
 
 #[cfg(test)]

@@ -1,10 +1,14 @@
 [CmdletBinding()]
 param(
-    [string]$FounderDir = "E:\streamerstip-desktop-codex\src-tauri\target\founder",
+    [string]$FounderDir,
     [string]$NewName = "tippy-studio-founder.new.exe",
     [string]$LiveName = "tippy-studio-founder.exe"
 )
 $ErrorActionPreference = "Stop"
+$desktop = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+if (-not $FounderDir) {
+    $FounderDir = Join-Path $desktop "src-tauri\target\founder"
+}
 $live = Join-Path $FounderDir $LiveName
 $new = Join-Path $FounderDir $NewName
 if (-not (Test-Path -LiteralPath $new -PathType Leaf)) {
@@ -22,5 +26,6 @@ if (Test-Path -LiteralPath $live -PathType Leaf) {
 }
 Copy-Item -LiteralPath $new -Destination $live -Force
 Write-Host "Installed redesign to $live"
-Write-Host "Launch with: powershell -File E:\streamerstip-desktop-codex\scripts\windows\launch-founder.ps1"
+$launch = Join-Path $desktop "scripts\windows\launch-founder.ps1"
+Write-Host "Launch with: powershell -File $launch"
 Write-Host "Data dir stays: %LOCALAPPDATA%\Tippy Studio Founder"

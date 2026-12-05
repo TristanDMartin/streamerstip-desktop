@@ -25,6 +25,8 @@ jobs:
             os: ubuntu-24.04
           - name: windows
             os: windows-latest
+          - name: macos
+            os: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -37,6 +39,10 @@ jobs:
       - name: Install FFmpeg
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
 
       - name: Setup Node
         uses: actions/setup-node@v4
