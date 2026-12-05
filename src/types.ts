@@ -102,6 +102,39 @@ export interface EditorState {
   overlayStartMs: number;
   overlayEndMs: number;
   history: unknown[];
+  redo?: unknown[];
+}
+
+export interface IndependentSource {
+  path: string;
+  offsetMs: number;
+  hidden?: boolean;
+  crop?: string;
+  gain?: number;
+  muted?: boolean;
+  fadeInMs?: number;
+  fadeOutMs?: number;
+}
+
+export interface AssemblyLayout {
+  cameraSource?: IndependentSource;
+  audioSource?: IndependentSource;
+  layout: "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred";
+  facecam: string;
+  gameplay: string;
+  cameraSize: number;
+  cameraX: number;
+  cameraY: number;
+  captionFont: string;
+  captionColor: string;
+  captionPosition: "top" | "bottom";
+  captionOutline: number;
+  captionShadow: number;
+  audioGain: number;
+  audioMuted: boolean;
+  fadeInMs: number;
+  fadeOutMs: number;
+  audioTrack: number;
 }
 
 export interface TimelineEdit {
@@ -210,6 +243,7 @@ export interface Job {
 }
 
 export interface Project {
+  originEncounterId?: string | null;
   schemaVersion: number;
   projectId: string;
   name: string;
@@ -271,6 +305,9 @@ export interface FeatureFlags {
   desktopCreatorMemory: boolean;
   desktopMobileApproval: boolean;
   desktopOperatorMode: boolean;
+  desktopChatReplay: boolean;
+  desktopVodIntelligence: boolean;
+  streamerstipReactRoot?: string | null;
 }
 
 export interface AppMeta {
@@ -280,6 +317,8 @@ export interface AppMeta {
   flags: FeatureFlags;
   dataDir: string;
   previewOrigin: string;
+  streamerstipReactRoot?: string | null;
+  vodScannerCli?: string | null;
 }
 
 export interface TippyEvent {
@@ -303,4 +342,76 @@ export interface TippyReply {
   handled: boolean;
   message: string;
   hits: TippyHit[];
+}
+
+export type LibraryItemKind = "original" | "export" | "generated" | string;
+export type LibraryAspect = "horizontal" | "vertical" | "square" | "unknown";
+
+export interface LibraryFolder {
+  id: string;
+  parentId: string | null;
+  name: string;
+  createdAt: string;
+}
+
+export interface EncounterBounds { startSec: number; endSec: number }
+
+export interface LibraryItem {
+  id: string;
+  kind: LibraryItemKind;
+  title: string;
+  sourcePath: string;
+  projectId: string | null;
+  mediaId: string | null;
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  favorite: boolean;
+  trashedAt: string | null;
+  createdAt: string;
+  missing: boolean;
+  aspect?: LibraryAspect;
+  thumbnailPath?: string | null;
+  encounterId?: string | null;
+  encounterBounds?: EncounterBounds | null;
+  encounterFeedback?: string | null;
+  encounterDecision?: {
+    decision: "approved" | "rejected";
+    version: string | null;
+    bounds: EncounterBounds;
+    decidedAt: string;
+  } | null;
+  encounter?: {
+    id: string;
+    startSec: number;
+    endSec: number;
+    outcome: "recommended" | "needs-review" | "false-positive";
+    reason: string;
+    title?: string | null;
+    description?: string | null;
+    whyWorthClipping?: string | null;
+    confidence?: number | null;
+    path?: string | null;
+    editorialPolicyVersion?: number | null;
+    historicalReason?: string | null;
+    evidenceTimeline?: Array<{ atSec: number; kind: string; text: string }>;
+    editorial?: {
+      tier?: string;
+      factual?: string;
+      dimensions?: { payoff?: string };
+      explanation?: string;
+      versions?: Array<{ id: string; label: string; startSec: number; endSec: number }>;
+    } | null;
+  } | null;
+}
+
+export interface LibraryMembership {
+  folderId: string;
+  itemId: string;
+}
+
+export interface LibraryCatalog {
+  folders: LibraryFolder[];
+  items: LibraryItem[];
+  memberships: LibraryMembership[];
 }

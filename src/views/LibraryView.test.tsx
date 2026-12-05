@@ -1,0 +1,110 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  convertFileSrc: (path: string) => `asset://${path}`,
+}));
+
+vi.mock("../api", () => ({
+  exportScannerEncounter: vi.fn(async () => undefined),
+  listLibrary: vi.fn(async () => ({ folders: [], items: [], memberships: [] })),
+  searchLibrary: vi.fn(async () => ({ folders: [], items: [], memberships: [] })),
+  createFolder: vi.fn(),
+  renameFolder: vi.fn(),
+  moveFolder: vi.fn(),
+  deleteFolder: vi.fn(),
+  addItemToFolder: vi.fn(),
+  favoriteItem: vi.fn(),
+  trashItem: vi.fn(),
+  restoreItem: vi.fn(),
+  permanentlyDeleteItem: vi.fn(),
+  pickVideo: vi.fn(),
+  relinkItem: vi.fn(),
+  indexProjectMedia: vi.fn(),
+  renameLibraryItem: vi.fn(),
+}));
+
+import { exportScannerEncounter, listLibrary } from "../api";
+import { LibraryView } from "./LibraryView";
+import { folderDropTargetId } from "../lib/library";
+
+describe("LibraryView", () => {
+  afterEach(() => {
+    cleanup();
+    vi.mocked(listLibrary).mockResolvedValue({ folders: [], items: [], memberships: [] });
+  });
+
+  it("renders the library destination instead of a placeholder", async () => {
+    render(<LibraryView />);
+    expect(screen.getByTestId("library-view")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Media library" })).toBeTruthy();
+    expect(await screen.findByTestId("library-empty")).toBeTruthy();
+    expect(screen.getByTestId("library-search")).toBeTruthy();
+    expect(screen.getByTestId("library-trash")).toBeTruthy();
+    expect(screen.getByTestId(folderDropTargetId(null))).toBeTruthy();
+  });
+
+  it("exposes folder drop-target ids for drag-and-drop", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [
+        { id: "fold_1", parentId: null, name: "Clips", createdAt: "2026-11-29T00:00:00.000Z" },
+      ],
+      items: [
+        {
+          id: "lib_1",
+          kind: "original",
+          title: "vod.mp4",
+          sourcePath: "/tmp/vod.mp4",
+          projectId: null,
+          mediaId: null,
+          width: null,
+          height: null,
+          durationMs: null,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-11-29T00:00:00.000Z",
+          missing: false,
+        },
+      ],
+      memberships: [],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByTestId(folderDropTargetId("fold_1"))).toBeTruthy();
+    expect(screen.getByTestId(folderDropTargetId(null))).toBeTruthy();
+    expect(screen.getByTestId("library-item-lib_1")).toBeTruthy();
+  });
+
+  it("shows a single source-backed encounter and exports its selected version", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [], memberships: [],
+      items: [{
+        id: "encounter:fixture", kind: "encounter", title: "Source encounter",
+        sourcePath: "/tmp/source.mp4", projectId: null, mediaId: null, width: null,
+        height: null, durationMs: 4000, favorite: false, trashedAt: null,
+        createdAt: "2026-11-30T00:00:00.000Z", missing: false,
+        thumbnailPath: "/tmp/frame.jpg",
+        encounter: {
+          id: "fixture", startSec: 10, endSec: 14, outcome: "needs-review", reason: "Unconfirmed",
+          editorial: {
+            tier: "potential-highlight", factual: "unverified",
+            versions: [{ id: "quick", label: "Quick Cut", startSec: 11, endSec: 13 }],
+          },
+        },
+      }],
+    });
+    render(<LibraryView highlights />);
+    expect(screen.getByRole("heading", { name: "AI Highlights" })).toBeTruthy();
+    expect(await screen.findByText(/Potential Highlight/)).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "Folders" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Classification"), { target: { value: "Rejected" } });
+    expect(screen.getByText("No highlights to show")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Classification"), { target: { value: "Potential Highlight" } });
+    expect(screen.getByText("Unconfirmed")).toBeTruthy();
+    expect(document.querySelector("video")?.getAttribute("poster")).toBe("asset:///tmp/frame.jpg");
+    fireEvent.click(screen.getByRole("button", { name: "Quick Cut" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
+      itemId: "encounter:fixture", orientation: "vertical", layout: "full", region: "", captions: true, version: "quick",
+    }));
+  });
+});

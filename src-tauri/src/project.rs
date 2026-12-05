@@ -136,6 +136,8 @@ pub struct EditorState {
     pub overlay_end_ms: u64,
     #[serde(default)]
     pub history: Vec<EditorSnapshot>,
+    #[serde(default)]
+    pub redo: Vec<EditorSnapshot>,
 }
 
 impl Default for EditorState {
@@ -150,6 +152,7 @@ impl Default for EditorState {
             overlay_start_ms: 0,
             overlay_end_ms: 0,
             history: Vec::new(),
+            redo: Vec::new(),
         }
     }
 }
@@ -306,6 +309,8 @@ pub struct Project {
     pub actions: Vec<ActionRecord>,
     pub exports: Vec<ExportRecord>,
     pub brand_profile: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_encounter_id: Option<String>,
     pub tippy_context: TippyContext,
 }
 
@@ -327,6 +332,7 @@ impl Project {
             actions: Vec::new(),
             exports: Vec::new(),
             brand_profile: serde_json::json!({}),
+            origin_encounter_id: None,
             tippy_context: TippyContext::default(),
         }
     }

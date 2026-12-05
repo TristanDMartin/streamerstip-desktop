@@ -12,6 +12,7 @@ use crate::editor::TimelineEdit;
 use crate::error::{DesktopError, DesktopResult};
 use crate::flags::{self, FeatureFlags};
 use crate::jobs::JobState;
+use crate::library::{LibrarySnapshot, LibraryStore};
 use crate::log::log_line;
 use crate::media::{waveform_peaks, EngineStatus, MediaEngine, ProbeInfo};
 use crate::project::{
@@ -26,6 +27,7 @@ use crate::speech::SpeechEngine;
 
 pub struct AppState {
     pub store: Mutex<ProjectStore>,
+    pub library: Mutex<LibraryStore>,
     pub engine: Box<dyn MediaEngine>,
     pub meter: Mutex<CostMeter>,
     pub flags: FeatureFlags,
@@ -45,6 +47,7 @@ impl AppState {
     ) -> DesktopResult<Self> {
         std::fs::create_dir_all(&root)?;
         let store = ProjectStore::new(root.clone())?;
+        let library = LibraryStore::open(&root)?;
         let account = account::load_or_create(&root.join("account.json"))?;
         let flags = flags::load_or_create(&root.join("flags.json"))?;
         let meter = CostMeter::open(root.join("cost-meter.json"))?;
@@ -72,6 +75,7 @@ impl AppState {
         log_line(&log_path, "info", &speech.status());
         Ok(Self {
             store: Mutex::new(store),
+            library: Mutex::new(library),
             engine,
             meter: Mutex::new(meter),
             flags,
@@ -214,6 +218,26 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     }
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
+    let media_id = append_video(&mut project, source);
+    record_version(&mut project, "Imported video");
+    let mut plan = crate::runtime::plan_import();
+    if state.flags.desktop_vod_intelligence {
+        plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
+    }
+    Orchestrator.enqueue(&mut project, &media_id, &plan);
+    store.save_project(&project, true)?;
+    let project_id = project.project_id.clone();
+    drop(store);
+    let _ = index_project_media(state, &project_id);
+    log_line(
+        &state.log_path,
+        "info",
+        &format!("imported {} into {}", source.display(), project.project_id),
+    );
+    Ok(project)
+}
+
+fn append_video(project: &mut Project, source: &Path) -> String {
     let media_id = new_id("media");
     let file_name = source
         .file_name()
@@ -252,15 +276,7 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         source_end_ms: 0,
         editor: crate::editor::seed_assembly(&media_id, 0),
     });
-    record_version(&mut project, "Imported video");
-    Orchestrator.enqueue(&mut project, &media_id, &crate::runtime::plan_import());
-    store.save_project(&project, true)?;
-    log_line(
-        &state.log_path,
-        "info",
-        &format!("imported {} into {}", source.display(), project.project_id),
-    );
-    Ok(project)
+    media_id
 }
 
 pub fn edit_timeline(
@@ -291,7 +307,17 @@ pub fn edit_timeline(
         );
         return Ok(project);
     }
-    crate::editor::apply(&mut project.sequences[index], &edit)?;
+    if edit.op == "trim" {
+        let duration_ms = project.sequences[index].editor.clips.iter()
+            .find(|clip| clip.clip_id == edit.clip_id)
+            .and_then(|clip| project.media.iter().find(|media| media.media_id == clip.media_id))
+            .and_then(|media| media.probe.as_ref())
+            .map(|probe| probe.duration_ms)
+            .ok_or_else(|| DesktopError::Message("A scanned clip is required to trim.".into()))?;
+        crate::editor::trim(&mut project.sequences[index], &edit, duration_ms)?;
+    } else {
+        crate::editor::apply(&mut project.sequences[index], &edit)?;
+    }
     project.touch();
     store.save_project(&project, false)?;
     Ok(project)
@@ -312,6 +338,9 @@ pub fn export_video(state: &AppState, project_id: &str, media_id: &str) -> Deskt
     }
     Orchestrator.enqueue(&mut project, media_id, &crate::runtime::plan_export());
     store.save_project(&project, true)?;
+    let project_id = project.project_id.clone();
+    drop(store);
+    let _ = index_project_media(state, &project_id);
     Ok(project)
 }
 
@@ -547,6 +576,7 @@ pub fn run_pending(
             publish(state, project_id, &claimed.job_id, on_update);
         }
     }
+    let _ = index_project_media(state, project_id);
     Ok(())
 }
 
@@ -665,6 +695,10 @@ fn execute(
             Ok(Execution::Proxy(output))
         }
         "extract_audio" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Audio { path: None, peaks: Vec::new() });
+            }
             let output = folder.join("audio.wav");
             state
                 .engine
@@ -673,7 +707,7 @@ fn execute(
             let peaks = waveform_peaks(&output, 96).map_err(|err| err.to_string())?;
             report(1.0);
             Ok(Execution::Audio {
-                path: output,
+                path: Some(output),
                 peaks,
             })
         }
@@ -708,6 +742,10 @@ fn execute(
             Ok(Execution::Scenes(stored))
         }
         "detect_silence" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Silences(Vec::new()));
+            }
             let audio = stored_path(state, project_id, &claimed.media_id, true)?;
             let silences = state
                 .engine
@@ -717,6 +755,10 @@ fn execute(
             Ok(Execution::Silences(silences))
         }
         "transcribe_media" => {
+            if !claimed.has_audio {
+                report(1.0);
+                return Ok(Execution::Transcript(Vec::new()));
+            }
             let speech_wav = folder.join("speech.wav");
             state
                 .engine
@@ -853,7 +895,7 @@ fn execute(
 enum Execution {
     Probe(ProbeInfo),
     Proxy(PathBuf),
-    Audio { path: PathBuf, peaks: Vec<f32> },
+    Audio { path: Option<PathBuf>, peaks: Vec<f32> },
     Thumbnail(PathBuf),
     Scenes(Vec<crate::media::SceneSpan>),
     Silences(Vec<crate::media::SilenceSpan>),
@@ -1111,7 +1153,7 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 .iter_mut()
                 .find(|item| item.media_id == media_id)
             {
-                media.audio_path = Some(path.display().to_string());
+                media.audio_path = path.map(|path| path.display().to_string());
                 media.waveform = peaks;
             }
         }
@@ -1272,6 +1314,570 @@ fn trim_message(message: &str) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+pub fn ingest_scanner_job(state: &AppState, job: &crate::scanner_library::ScannerJob) -> DesktopResult<()> {
+    let rows = crate::scanner_library::load_encounters(job)?;
+    let ids: Vec<_> = rows.iter().map(|row| row.id.clone()).collect();
+    let assets = crate::scanner_library::director_assets(&job.root, &ids).into_iter()
+        .filter_map(|(id, path)| state.engine.probe(&path).ok()
+            .map(|probe| (id, path.to_string_lossy().into_owned(), probe))).collect();
+    lock(&state.library).ingest_scanner(&job.source.to_string_lossy(), rows, assets)
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssemblyLayout {
+    layout: String,
+    facecam: String,
+    gameplay: String,
+    camera_size: Option<f64>,
+    camera_x: Option<f64>,
+    camera_y: Option<f64>,
+    caption_font: Option<String>,
+    caption_color: Option<String>,
+    caption_position: Option<String>,
+    caption_outline: Option<f64>,
+    caption_shadow: Option<f64>,
+    audio_gain: Option<f64>,
+    audio_muted: Option<bool>,
+    fade_in_ms: Option<f64>,
+    fade_out_ms: Option<f64>,
+    audio_track: Option<u32>,
+    camera_source: Option<serde_json::Value>,
+    audio_source: Option<serde_json::Value>,
+}
+
+struct DirectorRun<'a> {
+    state: &'a AppState,
+    key: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl<'a> DirectorRun<'a> {
+    fn start(state: &'a AppState, project_id: &str) -> DesktopResult<Self> {
+        let key = format!("director:{project_id}");
+        let mut active = lock(&state.cancels);
+        if active.contains_key(&key) {
+            return Err(DesktopError::Message("A Director render is already running for this project.".into()));
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        active.insert(key.clone(), Arc::clone(&cancelled));
+        Ok(Self { state, key, cancelled })
+    }
+
+    fn check(&self) -> DesktopResult<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err(DesktopError::Message("Director render cancelled.".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for DirectorRun<'_> {
+    fn drop(&mut self) {
+        lock(&self.state.cancels).remove(&self.key);
+    }
+}
+
+pub fn cancel_director_render(state: &AppState, project_id: &str) {
+    if let Some(flag) = lock(&state.cancels).get(&format!("director:{project_id}")) {
+        flag.store(true, Ordering::Release);
+    }
+}
+
+fn remove_director_partial(directory: &Path) {
+    for name in ["captions.srt", "vertical.ass", "horizontal.ass", "vertical.mp4",
+                 "horizontal.mp4", "director-render.json", "thumbnail.jpg"] {
+        let _ = std::fs::remove_file(directory.join(name));
+    }
+    let _ = std::fs::remove_dir(directory);
+}
+
+fn run_director_worker(
+    worker: &Path, request: &Path, output: &Path, log: &Path, run: &DirectorRun<'_>,
+) -> DesktopResult<()> {
+    let result = (|| {
+        run.check()?;
+        let stderr = std::fs::File::create(log)?;
+        let mut command = std::process::Command::new("node");
+        command.arg("--experimental-strip-types").arg(worker).arg(request)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(stderr);
+        #[cfg(unix)] {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn()?;
+        loop {
+            if let Err(error) = run.check() {
+                crate::sidecar::terminate_tree(&mut child);
+                return Err(error);
+            }
+            if let Some(status) = child.try_wait()? {
+                if status.success() {
+                    run.check()?;
+                    return Ok(());
+                }
+                let detail: String = std::fs::read_to_string(log).unwrap_or_default()
+                    .chars().take(1200).collect();
+                return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+    })();
+    let _ = std::fs::remove_file(log);
+    let _ = std::fs::remove_file(request);
+    if result.is_err() { remove_director_partial(output); }
+    result
+}
+
+pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, settings: AssemblyLayout, preview_only: bool) -> DesktopResult<Project> {
+    let error = |message: &str| DesktopError::Message(message.into());
+    if !matches!(orientation, "horizontal" | "vertical") {
+        return Err(error("Choose horizontal or vertical export."));
+    }
+    let run = DirectorRun::start(state, project_id)?;
+    let layout = if orientation == "horizontal" || settings.layout.is_empty() { "full" } else { &settings.layout };
+    if !matches!(layout, "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred") {
+        return Err(error("Choose a supported Director layout."));
+    }
+    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+        .ok_or_else(|| error("Configure the local Director checkout."))?;
+    let worker = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopAssembly.ts");
+    let (project, dir) = {
+        let store = lock(&state.store);
+        (store.load_project(project_id)?, store.project_dir(project_id)?.join("derived").join("director"))
+    };
+    let sequence = project.sequences.iter().find(|s| s.variation.is_empty() && s.moment_id.is_empty())
+        .ok_or_else(|| error("Import a recording before exporting a sequence."))?;
+    let mut clips: Vec<_> = sequence.editor.clips.iter().filter(|c| c.track == "v1").collect();
+    clips.sort_by_key(|clip| clip.timeline_in_ms);
+    let first = clips.first().ok_or_else(|| error("The sequence has no Video 1 clips."))?;
+    let media = project.media.iter().find(|m| m.media_id == first.media_id)
+        .ok_or_else(|| error("The source recording is unavailable."))?;
+    let probe = media.probe.as_ref().ok_or_else(|| error("Wait for the source recording to finish probing."))?;
+    let mut segments = Vec::new();
+    let mut captions = Vec::new();
+    let mut overlays = Vec::new();
+    let seconds = |ms: u64| ms as f64 / 1000.0;
+    let mut cursor = 0;
+    let mut last_source_end = 0;
+    let mut last_timeline_end = 0;
+    for clip in clips {
+        if clip.media_id != media.media_id || clip.source_out_ms > probe.duration_ms ||
+            clip.source_in_ms < last_source_end || clip.source_out_ms <= clip.source_in_ms ||
+            clip.timeline_in_ms < last_timeline_end {
+            return Err(error("Director requires ordered, non-overlapping clips from the same recording."));
+        }
+        let span = clip.source_out_ms - clip.source_in_ms;
+        let timeline_end = clip.timeline_in_ms.saturating_add(span);
+        segments.push(json!({
+            "startSec": seconds(clip.source_in_ms), "endSec": seconds(clip.source_out_ms),
+            "layout": layout, "dropped": false, "reason": "Studio timeline",
+        }));
+        for cue in &sequence.captions {
+            let start = cue.start_ms.max(clip.timeline_in_ms);
+            let end = cue.end_ms.min(timeline_end);
+            if start < end && !cue.text.trim().is_empty() {
+                captions.push(json!({
+                    "startSec": seconds(cursor + start - clip.timeline_in_ms),
+                    "endSec": seconds(cursor + end - clip.timeline_in_ms), "text": cue.text,
+                }));
+            }
+        }
+        let overlay_start = sequence.editor.overlay_start_ms.max(clip.timeline_in_ms);
+        let overlay_end = sequence.editor.overlay_end_ms.min(timeline_end);
+        if overlay_start < overlay_end && !sequence.editor.overlay_text.trim().is_empty() {
+            overlays.push(json!({
+                "startSec": seconds(cursor + overlay_start - clip.timeline_in_ms),
+                "endSec": seconds(cursor + overlay_end - clip.timeline_in_ms),
+                "text": sequence.editor.overlay_text,
+            }));
+        }
+        cursor += span;
+        last_source_end = clip.source_out_ms;
+        last_timeline_end = timeline_end;
+    }
+    std::fs::create_dir_all(&dir)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let output_dir = dir.join(&id);
+    let request_path = dir.join(format!("{id}.json"));
+    crate::atomic::write_json(&request_path, &json!({
+        "source": media.original_path, "ownerId": project.owner_id, "consentId": id, "watchDesktop": true,
+        "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
+        "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
+        "facecam": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.facecam },
+        "gameplay": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.gameplay },
+        "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
+        "captionFont": settings.caption_font,
+        "captionColor": settings.caption_color,
+        "captionPosition": settings.caption_position,
+        "captionOutline": settings.caption_outline,
+        "captionShadow": settings.caption_shadow,
+        "audioGain": settings.audio_gain,
+        "audioMuted": settings.audio_muted,
+        "fadeInMs": settings.fade_in_ms,
+        "fadeOutMs": settings.fade_out_ms,
+        "audioTrack": settings.audio_track,
+        "cameraSource": settings.camera_source,
+        "audioSource": settings.audio_source,
+        "timeline": { "continuous": { "startSec": segments[0]["startSec"], "endSec": seconds(last_source_end) },
+            "segments": segments, "rendered": false },
+    }))?;
+    run_director_worker(&worker, &request_path, &output_dir, &dir.join(format!("{id}.log")), &run)?;
+    let output = output_dir.join(format!("{orientation}.mp4"));
+    if preview_only {
+        let store = lock(&state.store);
+        let mut updated = store.load_project(project_id)?;
+        let edited = updated.sequences.iter_mut().find(|item| item.sequence_id == sequence.sequence_id)
+            .ok_or_else(|| error("The edited sequence is unavailable."))?;
+        edited.preview_path = Some(output.to_string_lossy().into_owned());
+        store.save_project(&updated, false)?;
+        return Ok(updated);
+    }
+    let dimensions = state.engine.probe(&output).map_err(|err| DesktopError::Message(err.to_string()))?;
+    let thumbnail = output_dir.join("thumbnail.jpg");
+    let _ = state.engine.create_thumbnail(&output, &thumbnail, 0);
+    if let Err(error) = run.check() {
+        remove_director_partial(&output_dir);
+        return Err(error);
+    }
+    let output_path = output.to_string_lossy();
+    let store = lock(&state.store);
+    let mut updated = store.load_project(project_id)?;
+    updated.exports.push(ExportRecord {
+        export_id: new_id("exp"), media_id: media.media_id.clone(), path: output_path.to_string(),
+        created_at: now_iso(), sequence_id: sequence.sequence_id.clone(),
+    });
+    record_version(&mut updated, "Rendered edited sequence");
+    updated.touch();
+    store.save_project(&updated, true)?;
+    lock(&state.library).index_director_project_export(project_id, &media.media_id, &output_path, &dimensions, &thumbnail, project.origin_encounter_id.as_deref())?;
+    Ok(updated)
+}
+
+fn encounter_range(item: &crate::library::LibraryItem, version: Option<&str>) -> DesktopResult<crate::library::EncounterBounds> {
+    let err = |message: &str| DesktopError::Message(message.into());
+    let row = item.encounter.as_ref().ok_or_else(|| err("Select a scanner encounter."))?;
+    let (start_sec, end_sec) = if let Some(version_id) = version {
+        let edit = row.editorial.as_ref().and_then(|value| value.get("versions"))
+            .and_then(|value| value.as_array())
+            .and_then(|versions| versions.iter().find(|value| value.get("id").and_then(|v| v.as_str()) == Some(version_id)))
+            .ok_or_else(|| err("This version is unavailable."))?;
+        (edit.get("startSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds."))?,
+         edit.get("endSec").and_then(|v| v.as_f64()).ok_or_else(|| err("Invalid version bounds."))?)
+    } else if let Some(bounds) = &item.encounter_bounds {
+        (bounds.start_sec, bounds.end_sec)
+    } else { (row.start_sec, row.end_sec) };
+    if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec - start_sec < 1.0 ||
+        end_sec - start_sec > 120.0 || (version.is_some() && (start_sec < row.start_sec || end_sec > row.end_sec)) {
+        return Err(err("Choose a valid 1–120 second encounter range."));
+    }
+    Ok(crate::library::EncounterBounds { start_sec, end_sec })
+}
+
+pub fn decide_highlight(
+    state: &AppState, item_id: &str, decision: Option<String>, version: Option<String>,
+) -> DesktopResult<crate::library::LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    let record = if let Some(decision) = decision {
+        if !matches!(decision.as_str(), "approved" | "rejected") {
+            return Err(DesktopError::Message("Choose Approve or Reject.".into()));
+        }
+        let item = library.snapshot().items.into_iter()
+            .find(|item| item.id == item_id && !item.trashed_at.is_some())
+            .ok_or_else(|| DesktopError::Message("The active encounter is unavailable.".into()))?;
+        let bounds = encounter_range(&item, version.as_deref())?;
+        Some(crate::library::EncounterDecision { decision, version, bounds, decided_at: now_iso() })
+    } else { None };
+    library.save_encounter_decision(item_id, record)
+}
+
+pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&str>) -> DesktopResult<Project> {
+    let item = lock(&state.library).snapshot().items.into_iter()
+        .find(|item| item.id == item_id && item.trashed_at.is_none())
+        .ok_or_else(|| DesktopError::Message("The active encounter is unavailable.".into()))?;
+    let range = encounter_range(&item, version)?;
+    let row = item.encounter.as_ref().ok_or_else(|| DesktopError::Message("Select a scanner encounter.".into()))?;
+    let source = Path::new(&item.source_path);
+    let probe = state.engine.probe(source).map_err(|err| DesktopError::Message(err.to_string()))?;
+    let start = (range.start_sec * 1000.0).round() as u64;
+    let end = (range.end_sec * 1000.0).round() as u64;
+    if end > probe.duration_ms {
+        return Err(DesktopError::Message("The highlight extends past the recording.".into()));
+    }
+    let title: String = item.title.chars().take(80).collect();
+    let mut project = Project::create(&title, &state.account.owner_id);
+    project.origin_encounter_id = Some(row.id.clone());
+    let media_id = append_video(&mut project, source);
+    project.media[0].probe = Some(probe);
+    project.media[0].thumbnail_path = item.thumbnail_path;
+    let sequence = &mut project.sequences[0];
+    sequence.clips[0].start_ms = start;
+    sequence.clips[0].end_ms = end;
+    sequence.editor = crate::editor::seed_assembly(&media_id, end - start);
+    sequence.editor.clips.retain(|clip| matches!(clip.track.as_str(), "v1" | "a1"));
+    for clip in &mut sequence.editor.clips {
+        clip.source_in_ms = start;
+        clip.source_out_ms = end;
+    }
+    sequence.captions.clear();
+    record_version(&mut project, "Opened scanner highlight");
+    lock(&state.store).save_project(&project, true)?;
+    index_project_media(state, &project.project_id)?;
+    Ok(project)
+}
+
+pub fn save_highlight_bounds(
+    state: &AppState, item_id: &str, bounds: Option<crate::library::EncounterBounds>,
+) -> DesktopResult<LibrarySnapshot> {
+    if let Some(range) = &bounds {
+        let item = lock(&state.library).snapshot().items.into_iter()
+            .find(|item| item.id == item_id && item.encounter.is_some() && item.trashed_at.is_none())
+            .ok_or_else(|| DesktopError::Message("Select an active scanner encounter.".into()))?;
+        let duration = state.engine.probe(Path::new(&item.source_path))
+            .map_err(|err| DesktopError::Message(err.to_string()))?.duration_ms as f64 / 1000.0;
+        if !range.start_sec.is_finite() || !range.end_sec.is_finite() || range.start_sec < 0.0 ||
+            range.end_sec > duration || !(1.0..=120.0).contains(&(range.end_sec - range.start_sec)) {
+            return Err(DesktopError::Message("Choose a 1–120 second range inside the recording.".into()));
+        }
+    }
+    lock(&state.library).save_encounter_bounds(item_id, bounds)
+}
+
+pub fn record_highlight_feedback(state: &AppState, item_id: &str, action: &str) -> DesktopResult<LibrarySnapshot> {
+    lock(&state.library).record_encounter_feedback(item_id, action)
+}
+
+pub fn export_scanner_encounter(
+    state: &AppState, item_id: &str, orientation: &str, layout: &str, region: &str,
+    captions: bool, version: Option<&str>,
+) -> DesktopResult<()> {
+    let err = |message: &str| DesktopError::Message(message.into());
+    if !state.flags.desktop_vod_intelligence {
+        return Err(err("Local scanner integration is disabled"));
+    }
+    if !matches!(orientation, "horizontal" | "vertical") || !matches!(layout, "full" | "balanced" | "reaction") {
+        return Err(err("Invalid Director format or layout"));
+    }
+    let item = lock(&state.library).snapshot().items.into_iter()
+        .find(|item| item.id == item_id && item.trashed_at.is_none())
+        .ok_or_else(|| err("The active encounter is unavailable"))?;
+    let row = item.encounter.as_ref().ok_or_else(|| err("Select a scanner encounter"))?;
+    if row.outcome == "false-positive" { return Err(err("Rejected encounters cannot be exported")); }
+    let job_dir = row.job_dir.as_ref().ok_or_else(|| err("The encounter has no source job"))?;
+    let root = job_dir.parent().and_then(Path::parent).ok_or_else(|| err("Invalid job directory"))?;
+    if row.id.is_empty() || !row.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+        return Err(err("Invalid encounter identifier"));
+    }
+    let crate::library::EncounterBounds { start_sec: start, end_sec: end } = encounter_range(&item, version)?;
+    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+        .ok_or_else(|| err("Configure the local scanner checkout"))?;
+    let runner = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopDirector.ts");
+    if !runner.is_file() { return Err(err("The configured checkout has no Director worker")); }
+    let parent = root.join("rendered-clips").join("director").join(&row.id);
+    std::fs::create_dir_all(&parent)?;
+    let out = parent.join(uuid::Uuid::new_v4().simple().to_string());
+    let consent = job_dir.join("local-edit.json");
+    let transcript = job_dir.join("transcript.json");
+    let transcript_arg = if transcript.is_file() { transcript.as_os_str() } else { std::ffi::OsStr::new("-") };
+    // The scanner worker validates the local edit grant and transcript against the selected recording.
+    let result = std::process::Command::new("node")
+        .arg("--experimental-strip-types").arg(runner).arg(&item.source_path).arg(&out).arg(consent)
+        .arg("-").arg("ffmpeg").arg("ffprobe").arg(&row.id).arg(&row.outcome)
+        .arg(start.to_string()).arg(end.to_string()).arg(orientation)
+        .arg(if captions { "true" } else { "false" }).arg(layout)
+        .arg(if region.trim().is_empty() { "-" } else { region.trim() })
+        .arg(row.audio_track.unwrap_or(0).to_string()).arg(transcript_arg)
+        .env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1")
+        .stdin(std::process::Stdio::null()).output()?;
+    if !result.status.success() {
+        let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
+        return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+    }
+    // Canonical Director may allocate a unique sibling leaf on collision; prefer stdout path.
+    let stdout_path = String::from_utf8_lossy(&result.stdout).trim().to_string();
+    let path = {
+        let from_stdout = PathBuf::from(&stdout_path);
+        if from_stdout.is_file() {
+            from_stdout
+        } else {
+            let candidate = out.join(format!("{orientation}.mp4"));
+            if candidate.is_file() { candidate } else {
+                return Err(err("Director export did not produce a playable video"));
+            }
+        }
+    };
+    let render_dir = path.parent().unwrap_or(out.as_path());
+    let _ = state.engine.create_thumbnail(&path, &render_dir.join("thumbnail.jpg"), 0);
+    let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
+    lock(&state.library).ingest_scanner(&item.source_path, Vec::new(),
+        vec![(row.id.clone(), path.to_string_lossy().into_owned(), probe)])
+}
+
+pub fn prepare_playback(state: &AppState, source_path: &str) -> DesktopResult<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    use std::sync::OnceLock;
+    static BUILD: OnceLock<Mutex<()>> = OnceLock::new();
+    let root = lock(&state.store).root().to_path_buf();
+    let path = Path::new(source_path);
+    let full = path.canonicalize().map_err(|_| DesktopError::Message("Locate the original recording to play it.".into()))?;
+    let snapshot = list_library(state)?;
+    let item = snapshot.items.iter().find(|item| item.source_path == source_path && item.trashed_at.is_none());
+    let managed = root.join("projects").canonicalize().is_ok_and(|projects| full.starts_with(projects));
+    if item.is_none() && !managed {
+        return Err(DesktopError::Message("This recording is no longer in the library.".into()));
+    }
+    if !full.is_file() { return Err(DesktopError::Message("Locate the original recording to play it.".into())); }
+    let metadata = std::fs::metadata(&full)?;
+    let mut digest = std::collections::hash_map::DefaultHasher::new();
+    full.hash(&mut digest);
+    metadata.len().hash(&mut digest);
+    metadata.modified()?.hash(&mut digest);
+    let copy = root.join("playback").join(format!("h264-v1-{:016x}.mp4", digest.finish()));
+    let _build = lock(BUILD.get_or_init(|| Mutex::new(())));
+    let probe = state.engine.probe(&full).map_err(|err| DesktopError::Message(err.to_string()))?;
+    if probe.width == 0 || probe.height == 0 || probe.duration_ms == 0 {
+        return Err(DesktopError::Message("This file has no usable video stream.".into()));
+    }
+    if let Some(proxy) = item.and_then(|item| match (&item.project_id, &item.media_id) {
+        (Some(project_id), Some(media_id)) => lock(&state.store).load_project(project_id).ok()
+            .and_then(|project| project.media.into_iter().find(|media| media.media_id == *media_id && media.original_path == source_path))
+            .and_then(|media| media.proxy_path).map(PathBuf::from),
+        _ => None,
+    }) {
+        let fresh = std::fs::metadata(&proxy).and_then(|info| info.modified())
+            .is_ok_and(|modified| metadata.modified().is_ok_and(|source_modified| modified >= source_modified));
+        if fresh && state.engine.probe(&proxy).is_ok_and(|info| info.video_codec == "h264" && info.width > 0 &&
+            info.height > 0 && (!probe.has_audio() || info.has_audio()) && info.duration_ms.abs_diff(probe.duration_ms) <= 250) {
+            return Ok(proxy);
+        }
+    }
+    state.engine.create_proxy(&full, &copy, probe.duration_ms, probe.has_audio(), &mut |_| {})
+        .map_err(|err| DesktopError::Message(err.to_string()))?;
+    Ok(copy)
+}
+
+pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {
+    let store = lock(&state.store);
+    let mut library = lock(&state.library);
+    crate::library::index_all(&store, &mut library)
+}
+
+pub fn create_library_folder(
+    state: &AppState,
+    parent_id: Option<&str>,
+    name: &str,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).create_folder(parent_id, name)
+}
+
+pub fn rename_library_folder(
+    state: &AppState,
+    folder_id: &str,
+    name: &str,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).rename_folder(folder_id, name)
+}
+
+pub fn move_library_folder(
+    state: &AppState,
+    folder_id: &str,
+    parent_id: Option<&str>,
+) -> DesktopResult<crate::library::LibraryFolder> {
+    lock(&state.library).move_folder(folder_id, parent_id)
+}
+
+pub fn delete_library_folder(state: &AppState, folder_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.delete_folder(folder_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn add_library_item_to_folder(
+    state: &AppState,
+    folder_id: &str,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.add_item_to_folder(folder_id, item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn remove_library_item_from_folder(
+    state: &AppState,
+    folder_id: &str,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.remove_item_from_folder(folder_id, item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn rename_library_item(
+    state: &AppState,
+    item_id: &str,
+    title: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.rename_item(item_id, title)?;
+    Ok(library.snapshot())
+}
+
+pub fn favorite_library_item(
+    state: &AppState,
+    item_id: &str,
+    favorite: bool,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.favorite_item(item_id, favorite)?;
+    Ok(library.snapshot())
+}
+
+pub fn trash_library_item(state: &AppState, item_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.trash_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn restore_library_item(state: &AppState, item_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.restore_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn permanently_delete_library_item(
+    state: &AppState,
+    item_id: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.permanently_delete_item(item_id)?;
+    Ok(library.snapshot())
+}
+
+pub fn relink_library_item(
+    state: &AppState,
+    item_id: &str,
+    source_path: &str,
+) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    library.relink_item(item_id, source_path)?;
+    Ok(library.snapshot())
+}
+
+pub fn search_library(state: &AppState, query: &str) -> DesktopResult<LibrarySnapshot> {
+    let mut library = lock(&state.library);
+    let items = library.search(query);
+    let mut snapshot = library.snapshot();
+    snapshot.items = items;
+    Ok(snapshot)
+}
+
+pub fn index_project_media(state: &AppState, project_id: &str) -> DesktopResult<LibrarySnapshot> {
+    let store = lock(&state.store);
+    let mut library = lock(&state.library);
+    crate::library::index_project(&store, &mut library, project_id)
 }
 
 pub fn enqueue_plan(project: &mut Project, media_id: &str, nodes: &[TaskNode]) -> Vec<String> {

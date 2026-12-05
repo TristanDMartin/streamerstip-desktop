@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::DesktopError;
 
 /// System FFmpeg only. Encodes with the built-in MPEG-4 Part 2 encoder and native AAC.
-/// This crate does not vendor FFmpeg and does not pass `--enable-gpl` or `libx264`.
+/// This crate uses system FFmpeg. Playback proxies require its H.264 encoder.
 const VIDEO_CODEC: &str = "mpeg4";
 const AUDIO_CODEC: &str = "aac";
 
@@ -208,14 +208,38 @@ impl MediaEngine for FfmpegMediaEngine {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError> {
-        let mut args = base_args(input);
-        args.push("-vf".into());
-        args.push("scale=w='min(iw,960)':h=-2".into());
-        args.extend(encode_args(has_audio, 6));
-        args.extend(["-movflags".into(), "+faststart".into()]);
-        args.push(output.display().to_string());
+        if !cfg!(windows) {
+            let mut args = base_args(input);
+            args.extend(["-vf".into(), "scale=w='min(iw,960)':h=-2".into()]);
+            args.extend(encode_args(has_audio, 6));
+            args.extend(["-movflags".into(), "+faststart".into(), output.display().to_string()]);
+            ensure_parent(output)?;
+            return run_ffmpeg(&args, duration_ms, progress);
+        }
+        let existing_is_valid = |path: &Path| {
+            self.probe(path).is_ok_and(|probe| probe.video_codec == "h264" && probe.width > 0 &&
+                probe.height > 0 && (!has_audio || probe.has_audio()) &&
+                probe.duration_ms.abs_diff(duration_ms) <= 250)
+        };
+        if output.is_file() && existing_is_valid(output) { return Ok(()); }
         ensure_parent(output)?;
-        run_ffmpeg(&args, duration_ms, progress)
+        let temporary = output.with_extension(format!("{}.partial.mp4", uuid::Uuid::new_v4().simple()));
+        let mut args = base_args(input);
+        args.extend([
+            "-map".into(), "0:v:0".into(), "-map".into(), "0:a?".into(),
+            "-vf".into(), "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2".into(),
+            "-c:v".into(), "h264_mf".into(), "-b:v".into(), "3000k".into(),
+            "-pix_fmt".into(), "yuv420p".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "128k".into(),
+            "-movflags".into(), "+faststart".into(), temporary.display().to_string(),
+        ]);
+        let result = run_ffmpeg(&args, duration_ms, progress).and_then(|()| {
+            if !existing_is_valid(&temporary) {
+                return Err(MediaError::Message("The playback copy failed video or timing validation.".into()));
+            }
+            fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
+        });
+        if result.is_err() { let _ = fs::remove_file(&temporary); }
+        result
     }
 
     fn extract_audio(&self, input: &Path, output: &Path) -> Result<(), MediaError> {

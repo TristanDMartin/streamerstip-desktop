@@ -13,6 +13,12 @@ pub struct FeatureFlags {
     pub desktop_creator_memory: bool,
     pub desktop_mobile_approval: bool,
     pub desktop_operator_mode: bool,
+    #[serde(default)]
+    pub desktop_chat_replay: bool,
+    #[serde(default)]
+    pub desktop_vod_intelligence: bool,
+    #[serde(default)]
+    pub streamerstip_react_root: Option<String>,
 }
 
 impl Default for FeatureFlags {
@@ -24,8 +30,21 @@ impl Default for FeatureFlags {
             desktop_creator_memory: false,
             desktop_mobile_approval: false,
             desktop_operator_mode: false,
+            desktop_chat_replay: false,
+            desktop_vod_intelligence: false,
+            streamerstip_react_root: None,
         }
     }
+}
+
+pub fn resolved_streamerstip_react_root(flags: &FeatureFlags) -> Option<String> {
+    crate::sidecar::streamerstip_react_root_from_env().or_else(|| {
+            flags
+                .streamerstip_react_root
+                .as_ref()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
 }
 
 pub fn load_or_create(path: &Path) -> DesktopResult<FeatureFlags> {

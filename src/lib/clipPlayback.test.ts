@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { resolveClipPlayback } from "./clipPlayback";
+import type { LibraryItem } from "../types";
+
+function base(partial: Partial<LibraryItem> & Pick<LibraryItem, "id" | "kind" | "title">): LibraryItem {
+  return {
+    sourcePath: "E:/media/source.mp4",
+    projectId: null,
+    mediaId: null,
+    width: 1920,
+    height: 1080,
+    durationMs: partial.durationMs ?? 45000,
+    thumbnailPath: null,
+    favorite: false,
+    trashedAt: null,
+    createdAt: "2026-12-03T00:00:00.000Z",
+    missing: false,
+    aspect: "horizontal",
+    encounter: null,
+    encounterId: null,
+    encounterBounds: null,
+    encounterFeedback: null,
+    encounterDecision: null,
+    ...partial,
+  } as LibraryItem;
+}
+
+describe("resolveClipPlayback", () => {
+  it("maps encounter versions to clip-relative ranges", () => {
+    const item = base({
+      id: "encounter:a",
+      kind: "encounter",
+      title: "Why is it black though?",
+      durationMs: 10000,
+      encounter: {
+        id: "a",
+        startSec: 1.5,
+        endSec: 11.5,
+        outcome: "recommended",
+        reason: "fixture",
+        editorial: {
+          versions: [
+            { id: "quick", label: "Quick Cut", startSec: 10.5, endSec: 11.5 },
+            { id: "social", label: "Social Cut", startSec: 8.5, endSec: 11.5 },
+            { id: "full", label: "Full Moment", startSec: 1.5, endSec: 11.5 },
+          ],
+        },
+      },
+    });
+    expect(resolveClipPlayback(item).durationSec).toBeCloseTo(10, 5);
+    expect(resolveClipPlayback(item, { versionId: "quick" }).durationSec).toBeCloseTo(1, 5);
+    expect(resolveClipPlayback(item, { versionId: "social" }).range).toEqual({ startSec: 8.5, endSec: 11.5 });
+  });
+
+  it("treats rendered exports as 0..fileDuration clips", () => {
+    const item = base({
+      id: "export:h",
+      kind: "export",
+      title: "horizontal.mp4",
+      durationMs: 10000,
+      sourcePath: "E:/out/horizontal.mp4",
+    });
+    const resolved = resolveClipPlayback(item);
+    expect(resolved.isSourceView).toBe(false);
+    expect(resolved.range).toEqual({ startSec: 0, endSec: 10 });
+  });
+
+  it("marks original recordings as source view", () => {
+    const item = base({
+      id: "rec:1",
+      kind: "recording",
+      title: "vod.mp4",
+      durationMs: 45000,
+    });
+    const resolved = resolveClipPlayback(item);
+    expect(resolved.isSourceView).toBe(true);
+    expect(resolved.durationSec).toBe(45);
+  });
+});

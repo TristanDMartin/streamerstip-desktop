@@ -71,7 +71,7 @@ pub fn dependencies_satisfied(jobs: &[Job], job: &Job) -> bool {
     job.dependencies.iter().all(|dependency_id| {
         jobs.iter()
             .find(|candidate| candidate.job_id == *dependency_id)
-            .map(|dependency| dependency.state == JobState::Completed)
+            .map(|dependency| dependency.state == JobState::Completed || optional_transcript_failed(job, dependency))
             .unwrap_or(false)
     })
 }
@@ -80,9 +80,13 @@ pub fn dependencies_failed(jobs: &[Job], job: &Job) -> bool {
     job.dependencies.iter().any(|dependency_id| {
         jobs.iter()
             .find(|candidate| candidate.job_id == *dependency_id)
-            .map(|dependency| matches!(dependency.state, JobState::Failed | JobState::Cancelled))
+            .map(|dependency| matches!(dependency.state, JobState::Failed | JobState::Cancelled) && !optional_transcript_failed(job, dependency))
             .unwrap_or(true)
     })
+}
+
+fn optional_transcript_failed(job: &Job, dependency: &Job) -> bool {
+    job.job_type == "scout_moments" && dependency.job_type == "transcribe_media" && dependency.state == JobState::Failed
 }
 
 #[cfg(test)]
@@ -144,6 +148,19 @@ mod tests {
             assert_eq!(parsed, state);
             assert_eq!(json, format!("\"{}\"", state.as_str()));
         }
+    }
+
+    #[test]
+    fn scout_waits_for_transcript_but_can_use_visual_evidence_after_failure() {
+        let mut transcript = job("speech", JobState::Running, &[]);
+        transcript.job_type = "transcribe_media".into();
+        let mut scout = job("scout", JobState::WaitingForDependency, &["speech", "scenes"]);
+        scout.job_type = "scout_moments".into();
+        let scenes = job("scenes", JobState::Completed, &[]);
+        assert!(!dependencies_satisfied(&[transcript.clone(), scenes.clone()], &scout));
+        transcript.state = JobState::Failed;
+        assert!(dependencies_satisfied(&[transcript.clone(), scenes.clone()], &scout));
+        assert!(!dependencies_failed(&[transcript, scenes], &scout));
     }
 
     #[test]

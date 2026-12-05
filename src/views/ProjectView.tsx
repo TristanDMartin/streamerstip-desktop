@@ -1,3 +1,4 @@
+import { CompatibleVideo } from "../components/CompatibleVideo";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
@@ -14,6 +15,7 @@ import {
   privacyLabel,
 } from "../lib/format";
 import type {
+  AssemblyLayout,
   ExportRecord,
   Job,
   MediaAsset,
@@ -33,6 +35,7 @@ interface ProjectViewProps {
   seekMs: number | null;
   onSeek: (ms: number) => void;
   onImport: () => Promise<void>;
+  onAnalyze?: () => void;
   onExport: (mediaId: string) => Promise<void>;
   onCreateShort: (momentId: string) => Promise<void>;
   onPauseJob: (jobId: string) => Promise<void>;
@@ -43,6 +46,7 @@ interface ProjectViewProps {
   onAcceptShort: (sequenceId: string) => Promise<void>;
   onExportShort: (sequenceId: string) => Promise<void>;
   onEdit: (edit: TimelineEdit) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
 }
 
 export function ProjectView({
@@ -54,6 +58,7 @@ export function ProjectView({
   seekMs,
   onSeek,
   onImport,
+  onAnalyze,
   onExport,
   onCreateShort,
   onPauseJob,
@@ -64,6 +69,7 @@ export function ProjectView({
   onAcceptShort,
   onExportShort,
   onEdit,
+  onExportAssembly,
 }: ProjectViewProps) {
   const media = project.media[0] ?? null;
   const [playhead, setPlayhead] = useState(0);
@@ -78,6 +84,7 @@ export function ProjectView({
         </div>
         <div className="header-meta">
           <span className="pill">{privacyLabel(project.tippyContext.privacyMode)}</span>
+          {media && onAnalyze && <button type="button" className="secondary" onClick={onAnalyze}>Analyze for AI Highlights</button>}
           <span data-testid="autosave">Autosaved {formatWhen(project.updatedAt)}</span>
           <button
             type="button"
@@ -95,7 +102,7 @@ export function ProjectView({
         </div>
       </header>
       {!engineReady ? <p className="banner">{engineMessage}</p> : null}
-      <EditorBoard project={project} previewOrigin={previewOrigin} onEdit={onEdit} />
+      <EditorBoard key={project.projectId} project={project} previewOrigin={previewOrigin} onEdit={onEdit} onExportAssembly={onExportAssembly} studio />
       <TeamBoard
         jobs={project.jobs}
         onPause={(jobId) => void onPauseJob(jobId)}
@@ -236,17 +243,16 @@ function MediaStage({
     }
     videoRef.current.currentTime = seekMs / 1000;
   }, [seekMs, seekToken]);
-  const preview = media.proxyPath
-    ? `${previewOrigin}/v/${encodeURIComponent(media.proxyPath)}`
-    : "";
+  const preview = convertFileSrc(media.originalPath);
   const thumb = media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : "";
   const probe = media.probe;
 
   return (
     <div className="media-stage">
       <div className="preview-frame">
-        {preview && previewOrigin ? (
-          <video
+        {preview ? (
+          <CompatibleVideo
+            sourcePath={media.originalPath}
             ref={videoRef}
             key={preview}
             data-testid="preview"
@@ -263,7 +269,7 @@ function MediaStage({
             }}
           />
         ) : (
-          <p className="empty">Proxy preview appears when the proxy job finishes.</p>
+          <p className="empty">The recording is unavailable.</p>
         )}
       </div>
       <div className="media-side">
@@ -320,6 +326,7 @@ function MediaStage({
         exports={exports}
         previewOrigin={previewOrigin}
         sourcePreview={preview}
+        originalPath={media.originalPath}
         onUndo={onUndoShort}
         onAccept={onAcceptShort}
         onExport={onExportShort}
@@ -445,6 +452,7 @@ function Shorts({
   exports,
   previewOrigin,
   sourcePreview,
+  originalPath,
   onUndo,
   onAccept,
   onExport,
@@ -454,6 +462,7 @@ function Shorts({
   exports: ExportRecord[];
   previewOrigin: string;
   sourcePreview: string;
+  originalPath: string;
   onUndo: (sequenceId: string) => Promise<void>;
   onAccept: (sequenceId: string) => Promise<void>;
   onExport: (sequenceId: string) => Promise<void>;
@@ -544,7 +553,8 @@ function Shorts({
         <div className="short-layout">
           <div className={portrait ? "short-stage portrait" : "short-stage"}>
             {portrait || sourcePreview ? (
-              <video
+              <CompatibleVideo
+                sourcePath={portrait ? previewPath : originalPath}
                 ref={videoRef}
                 key={`${portrait || sourcePreview}|${previewStamp}|${selected.aspectRatio}|${selected.captions.length}`}
                 data-testid="short-preview"

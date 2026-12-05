@@ -3,6 +3,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type {
   AppMeta,
+  AssemblyLayout,
+  EncounterBounds,
+  LibraryCatalog,
+  LibraryFolder,
   Project,
   TimelineEdit,
   TippyEvent,
@@ -26,12 +30,28 @@ export function openProject(projectId: string): Promise<Project> {
   return invoke<Project>("open_project", { projectId });
 }
 
-export function pickVideo(): Promise<string | null> {
-  return invoke<string | null>("pick_video");
+export function pickVideo(audio = false): Promise<string | null> {
+  return invoke<string | null>("pick_video", { audio });
+}
+
+export function preparePlayback(sourcePath: string): Promise<string> {
+  return invoke<string>("prepare_playback", { sourcePath });
 }
 
 export function importVideo(projectId: string, path: string): Promise<Project> {
   return invoke<Project>("import_video", { projectId, path });
+}
+
+export function cancelDirectorRender(projectId: string): Promise<void> {
+  return invoke<void>("cancel_director_render", { projectId });
+}
+
+export function sampleSourceLayout(projectId: string): Promise<number[][]> {
+  return invoke<number[][]>("sample_source_layout", { projectId });
+}
+
+export function exportAssembly(projectId: string, orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly = false): Promise<Project> {
+  return invoke<Project>("director_export_assembly", { projectId, orientation, settings, previewOnly });
 }
 
 export function exportVideo(
@@ -95,5 +115,137 @@ export function onTippyEvent(
 ): Promise<UnlistenFn> {
   return listen<TippyEvent>("tippy-event", (event) => {
     handler(event.payload);
+  });
+}
+
+export interface ObsChatSignal {
+  idempotencyKey?: string;
+  phrase?: string;
+}
+
+export function projectFromHighlight(itemId: string, version: string | null): Promise<Project> {
+  return invoke<Project>("project_from_highlight", { itemId, version });
+}
+
+export function saveHighlightBounds(itemId: string, bounds: EncounterBounds | null): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("save_highlight_bounds", { itemId, bounds });
+}
+
+export function decideHighlight(itemId: string, decision: "approved" | "rejected" | null, version: string | null): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("decide_highlight", { itemId, decision, version });
+}
+
+export function recordHighlightFeedback(itemId: string, action: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("record_highlight_feedback", { itemId, action });
+}
+
+export function exportScannerEncounter(options: {
+  itemId: string;
+  orientation: "horizontal" | "vertical";
+  layout: "full" | "balanced" | "reaction";
+  region: string;
+  captions: boolean;
+  version: string | null;
+}): Promise<void> {
+  return invoke<void>("director_export_encounter", options);
+}
+
+export function listLibrary(): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("list_library");
+}
+
+export function createFolder(
+  name: string,
+  parentId?: string | null,
+): Promise<LibraryFolder> {
+  return invoke<LibraryFolder>("create_folder", {
+    name,
+    parentId: parentId ?? null,
+  });
+}
+
+export function renameFolder(folderId: string, name: string): Promise<LibraryFolder> {
+  return invoke<LibraryFolder>("rename_folder", { folderId, name });
+}
+
+export function moveFolder(
+  folderId: string,
+  parentId?: string | null,
+): Promise<LibraryFolder> {
+  return invoke<LibraryFolder>("move_folder", {
+    folderId,
+    parentId: parentId ?? null,
+  });
+}
+
+export function deleteFolder(folderId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("delete_folder", { folderId });
+}
+
+export function addItemToFolder(
+  folderId: string,
+  itemId: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("add_item_to_folder", { folderId, itemId });
+}
+
+export function removeItemFromFolder(
+  folderId: string,
+  itemId: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("remove_item_from_folder", { folderId, itemId });
+}
+
+export function renameLibraryItem(
+  itemId: string,
+  title: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("rename_library_item", { itemId, title });
+}
+
+export function favoriteItem(
+  itemId: string,
+  favorite: boolean,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("favorite_item", { itemId, favorite });
+}
+
+export function trashItem(itemId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("trash_item", { itemId });
+}
+
+export function restoreItem(itemId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("restore_item", { itemId });
+}
+
+export function permanentlyDeleteItem(itemId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("permanently_delete_item", { itemId });
+}
+
+export function relinkItem(
+  itemId: string,
+  sourcePath: string,
+): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("relink_item", { itemId, sourcePath });
+}
+
+export function searchLibrary(query: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("search_library", { query });
+}
+
+export function indexProjectMedia(projectId: string): Promise<LibraryCatalog> {
+  return invoke<LibraryCatalog>("index_project_media", { projectId });
+}
+
+export function onObsChatCapture(
+  handler: (signal: ObsChatSignal) => void,
+): Promise<UnlistenFn> {
+  return listen<string>("obs-chat-capture", (event) => {
+    try {
+      const parsed = JSON.parse(event.payload) as ObsChatSignal;
+      handler(parsed);
+    } catch {
+      handler({});
+    }
   });
 }

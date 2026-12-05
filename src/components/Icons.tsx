@@ -82,11 +82,29 @@ export function IconBrand(props: IconProps) {
   );
 }
 
+export function IconCapture(props: IconProps) {
+  return (
+    <Stroke {...props}>
+      <circle cx="12" cy="12" r="7.5" />
+      <circle cx="12" cy="12" r="2.5" />
+    </Stroke>
+  );
+}
+
 export function IconUser(props: IconProps) {
   return (
     <Stroke {...props}>
       <circle cx="12" cy="8.5" r="3" />
       <path d="M5.5 19.2c1.2-2.8 3.4-4.2 6.5-4.2s5.3 1.4 6.5 4.2" />
+    </Stroke>
+  );
+}
+
+export function IconSettings(props: IconProps) {
+  return (
+    <Stroke {...props}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" />
     </Stroke>
   );
 }
