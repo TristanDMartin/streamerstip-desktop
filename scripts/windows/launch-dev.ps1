@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$DataDir = 'E:\Tippy-Test-Media\dev-profile',
+    [string]$DataDir,
     [string]$ScannerRoot,
     [int]$CdpPort = 9223,
     [switch]$AllowRestart
@@ -9,10 +9,16 @@ $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $exe = Join-Path $desktop 'src-tauri\target\debug\tippy-desktop.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build tippy-desktop.exe first (cargo build --features custom-protocol).' }
+if (-not $DataDir) {
+    $local = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $desktop '.tippy-dev-profile' }
+    $DataDir = Join-Path $local 'Tippy Studio Dev'
+}
 if (-not $ScannerRoot) {
     $ScannerRoot = Join-Path (Split-Path $desktop -Parent) 'tippy-vod-codex-integration'
 }
-$ScannerRoot = (Resolve-Path -LiteralPath $ScannerRoot).Path
+if (Test-Path -LiteralPath $ScannerRoot) {
+    $ScannerRoot = (Resolve-Path -LiteralPath $ScannerRoot).Path
+}
 $DataDir = [IO.Path]::GetFullPath($DataDir)
 if ($DataDir -match 'Tippy Studio Founder') { throw 'Development launches must not use the Founder profile.' }
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null

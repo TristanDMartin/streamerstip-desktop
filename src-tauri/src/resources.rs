@@ -147,7 +147,11 @@ fn read_memory_percent() -> Option<f64> {
     {
         return powershell_number("$o=Get-CimInstance Win32_OperatingSystem; [math]::Round((($o.TotalVisibleMemorySize-$o.FreePhysicalMemory)/$o.TotalVisibleMemorySize)*100,1)");
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        return macos_memory_percent();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         None
     }
@@ -169,10 +173,111 @@ fn read_cpu_percent() -> Option<f64> {
     {
         return powershell_number("(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average");
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        return macos_cpu_percent();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         None
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_memory_percent() -> Option<f64> {
+    let total = sysctl_u64("hw.memsize")?;
+    if total == 0 {
+        return None;
+    }
+    let page_size = sysctl_u64("hw.pagesize").unwrap_or(4096);
+    let output = Command::new("vm_stat").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let free_pages = vm_stat_pages(&text, "Pages free").unwrap_or(0);
+    let speculative = vm_stat_pages(&text, "Pages speculative").unwrap_or(0);
+    let free = (free_pages.saturating_add(speculative)).saturating_mul(page_size);
+    let used = total.saturating_sub(free);
+    Some(((used as f64) / (total as f64)) * 100.0)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_cpu_percent() -> Option<f64> {
+    let text = sysctl_string("kern.cp_time")?;
+    let mut previous = PREVIOUS_CPU.lock().unwrap_or_else(|err| err.into_inner());
+    let percent = match previous.as_deref() {
+        Some(before) => cpu_percent_from_cp_time(before, &text),
+        None => None,
+    };
+    *previous = Some(text);
+    percent
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_u64(name: &str) -> Option<u64> {
+    let output = Command::new("sysctl")
+        .args(["-n", name])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse::<u64>().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_string(name: &str) -> Option<String> {
+    let output = Command::new("sysctl")
+        .args(["-n", name])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn vm_stat_pages(text: &str, label: &str) -> Option<u64> {
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() != label {
+            continue;
+        }
+        let digits: String = value.chars().filter(|ch| ch.is_ascii_digit()).collect();
+        return digits.parse::<u64>().ok();
+    }
+    None
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn cpu_percent_from_cp_time(before: &str, after: &str) -> Option<f64> {
+    let previous = parse_cp_time(before)?;
+    let current = parse_cp_time(after)?;
+    let idle_delta = current.idle.saturating_sub(previous.idle);
+    let total_delta = current.total.saturating_sub(previous.total);
+    if total_delta == 0 {
+        return None;
+    }
+    let busy = total_delta.saturating_sub(idle_delta) as f64;
+    Some((busy / total_delta as f64) * 100.0)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn parse_cp_time(text: &str) -> Option<CpuTimes> {
+    let numbers: Vec<u64> = text
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect();
+    if numbers.len() < 5 {
+        return None;
+    }
+    let idle = numbers[3];
+    let total = numbers.iter().copied().fold(0u64, u64::saturating_add);
+    Some(CpuTimes { idle, total })
 }
 
 fn read_nvidia() -> HostResources {
@@ -205,7 +310,10 @@ fn powershell_number(script: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_decision, cpu_percent_from_stat, memory_percent_from_meminfo, parse_nvidia_smi};
+    use super::{
+        append_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
+        memory_percent_from_meminfo, parse_nvidia_smi,
+    };
 
     #[test]
     fn memory_and_cpu_parsers_use_host_counters() {
@@ -216,6 +324,10 @@ mod tests {
         let after = "cpu  20 0 20 100 0 0 0 0\n";
         let cpu = cpu_percent_from_stat(before, after).unwrap();
         assert!((cpu - 50.0).abs() < 0.01);
+        let mac_before = "10 0 10 80 0";
+        let mac_after = "20 0 20 100 0";
+        let mac_cpu = cpu_percent_from_cp_time(mac_before, mac_after).unwrap();
+        assert!((mac_cpu - 50.0).abs() < 0.01);
     }
 
     #[test]

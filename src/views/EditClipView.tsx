@@ -1,4 +1,5 @@
 import { EditorBoard } from "../components/EditorBoard";
+import { TippyMascot } from "../components/TippyMascot";
 import type { AssemblyLayout, Project, ProjectCard, TimelineEdit } from "../types";
 
 interface EditClipViewProps {
@@ -16,11 +17,48 @@ interface EditClipViewProps {
 }
 
 const AI_FEATURES = [
-  { id: "auto-edit", title: "Auto Edit", detail: "Cut and pace with Tippy", tone: "hero", supported: false },
-  { id: "auto-layout", title: "Auto Layout", detail: "Best format for each platform", tone: "purple", supported: true },
-  { id: "remove-silence", title: "Remove Silence", detail: "Cut dead air", tone: "blue", supported: true },
-  { id: "title-hook", title: "Title Hook", detail: "Generate attention-grabbing titles", tone: "teal", supported: true },
-  { id: "censor", title: "Censor Bad Words", detail: "Automatically blur or bleep profanity", tone: "sky", supported: false },
+  {
+    id: "auto-edit",
+    title: "Auto Edit",
+    detail: "Let Tippy cut, caption, and style your clip.",
+    tone: "hero",
+    supported: false,
+  },
+  {
+    id: "auto-layout",
+    title: "Auto Layout",
+    detail: "Best format for each platform.",
+    tone: "purple",
+    supported: true,
+  },
+  {
+    id: "remove-silence",
+    title: "Remove Silence",
+    detail: "Cut dead air & keep the action.",
+    tone: "blue",
+    supported: true,
+  },
+  {
+    id: "title-hook",
+    title: "Title Hook",
+    detail: "Generate attention-grabbing titles.",
+    tone: "teal",
+    supported: true,
+  },
+  {
+    id: "censor",
+    title: "Censor Bad Words",
+    detail: "Automatically blur or bleep profanity.",
+    tone: "sky",
+    supported: false,
+  },
+  {
+    id: "more-ai",
+    title: "More AI Tools",
+    detail: "Audio cleanup, highlights, transcripts, and more.",
+    tone: "more",
+    supported: false,
+  },
 ] as const;
 
 export function EditClipView({
@@ -124,6 +162,7 @@ function EmptyStudioBoard() {
             </div>
             <aside className="ai-inspector" aria-label="AI Features">
               <p className="section-label">AI Features</p>
+              <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
               <div className="ai-feature-cards">
                 {AI_FEATURES.map((feature) => (
                   <button
@@ -131,14 +170,17 @@ function EmptyStudioBoard() {
                     type="button"
                     className={`ai-feature-card ${feature.tone}`}
                     disabled
-                    title={feature.supported ? "Open a project with media to use this action" : "Not wired in this build"}
+                    title={
+                      feature.supported
+                        ? "Open a project with media to use this action"
+                        : "Not wired in this build"
+                    }
                   >
                     <strong>{feature.title}</strong>
                     <span>{feature.detail}</span>
                   </button>
                 ))}
               </div>
-              <p className="notice">More AI tools</p>
             </aside>
           </div>
           <div className="fidelity-timeline-span">
@@ -160,25 +202,29 @@ function EmptyStudioBoard() {
             <div className="timeline-scroll" data-testid="timeline">
               <div className="timeline">
                 {[
-                  { label: "Text / Stickers", tone: "overlay" },
-                  { label: "Video", tone: "video" },
-                  { label: "Captions", tone: "captions" },
-                  { label: "Main", tone: "main" },
+                  { label: "Text / Stickers", tone: "overlay", sample: "Title hook" },
+                  { label: "Video", tone: "video", sample: "Stream clip" },
+                  { label: "Captions", tone: "captions", sample: "Edit captions" },
+                  { label: "Main", tone: "main", sample: "Thumbnails after import" },
                 ].map((track) => (
-                  <div className={`track sample-track ${track.tone}`} key={track.label}>
+                  <div className={`track sample-track tone-${track.tone}`} key={track.label}>
                     <span className="track-meta">
                       <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
                       <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
                       {track.label}
                     </span>
                     <div className="track-lane">
-                      <em className="sample-clip">
-                        {track.tone === "main" ? "Thumbnails after import" : "Empty"}
-                      </em>
+                      <em className={`sample-clip tone-${track.tone}`}>{track.sample}</em>
+                      {track.tone === "overlay" ? (
+                        <em className="sample-clip tone-sticker">Sticker</em>
+                      ) : null}
                     </div>
                   </div>
                 ))}
               </div>
+            </div>
+            <div className="edit-clip-mascot" aria-hidden="true">
+              <TippyMascot mood="idle" size="md" />
             </div>
           </div>
         </div>

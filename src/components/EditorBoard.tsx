@@ -1,5 +1,6 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { CompatibleVideo } from "./CompatibleVideo";
+import { TippyMascot } from "./TippyMascot";
 import { Waveform } from "./Waveform";
 import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
@@ -9,6 +10,8 @@ import { useEffect, useRef, useState } from "react";
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import { formatDuration } from "../lib/format";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
+
+type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
 
 const TRACKS = [
   { id: "v1", label: "Gameplay" },
@@ -536,32 +539,36 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
               </div>
               <aside className="ai-inspector" aria-label="AI Features">
                 <p className="section-label">AI Features</p>
+                <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
                 <div className="ai-feature-cards">
                   <button type="button" className="ai-feature-card hero" disabled title="Not wired in this build">
                     <strong>Auto Edit</strong>
-                    <span>Cut and pace with Tippy</span>
+                    <span>Let Tippy cut, caption, and style your clip.</span>
                   </button>
                   <button type="button" className="ai-feature-card purple" onClick={() =>
                     void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
                     <strong>Auto Layout</strong>
-                    <span>Best format for each platform</span>
+                    <span>Best format for each platform.</span>
                   </button>
                   <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
                     onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
                     <strong>Remove Silence</strong>
-                    <span>Cut dead air</span>
+                    <span>Cut dead air & keep the action.</span>
                   </button>
                   <button type="button" className="ai-feature-card teal"
                     onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
                     <strong>Title Hook</strong>
-                    <span>Generate attention-grabbing titles</span>
+                    <span>Generate attention-grabbing titles.</span>
                   </button>
                   <button type="button" className="ai-feature-card sky" disabled title="Not wired in this build">
                     <strong>Censor Bad Words</strong>
-                    <span>Automatically blur or bleep profanity</span>
+                    <span>Automatically blur or bleep profanity.</span>
+                  </button>
+                  <button type="button" className="ai-feature-card more" disabled title="Not wired in this build">
+                    <strong>More AI Tools</strong>
+                    <span>Audio cleanup, highlights, transcripts, and more.</span>
                   </button>
                 </div>
-                <p className="notice">More AI tools</p>
                 <p className="section-label">Detected moments</p>
                 <ul className="edit-moment-list">
                   {moments.length === 0 ? (
@@ -604,17 +611,6 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                   <input aria-label="Timeline zoom" type="range" min={100} max={400} step={25} value={timelineZoom}
                     onChange={(event) => setTimelineZoom(event.currentTarget.valueAsNumber)} />
                 </label>
-                <label className="timeline-zoom-label">
-                  Height
-                  <input aria-label="Timeline height" type="range" min={140} max={480} value={timelineHeight}
-                    onChange={(event) => setTimelineHeight(event.currentTarget.valueAsNumber)} />
-                </label>
-                <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
-                  onClick={() => void exportSequence("horizontal")}>Export H</button>
-                <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
-                  onClick={() => void exportSequence("vertical")}>Export V</button>
-                <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
-                  onClick={() => void exportSequence("vertical", true)}>Compose Vertical</button>
               </div>
               <div className="timeline-ruler" aria-hidden="true">
                 {[0, 0.2, 0.4, 0.6, 0.8, 1].map((ratio) => (
@@ -627,6 +623,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                   {sequence.editor.overlayText ? (
                     <TrackLane
                       label="Text / Stickers"
+                      tone="overlay"
                       clips={[]}
                       duration={duration}
                       selectedId=""
@@ -635,7 +632,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                       onSelect={(_clipId, ms) => seek(ms)}
                     />
                   ) : (
-                    <div className="track sample-track overlay">
+                    <div className="track sample-track tone-overlay">
                       <span className="track-meta">
                         <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
                         <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
@@ -648,6 +645,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                     <TrackLane
                       key={track.id}
                       label={track.label}
+                      tone={track.id === "v1" ? "video" : "audio"}
                       clips={clips.filter((clip) => clip.track === track.id)}
                       duration={duration}
                       selectedId={selected?.clipId ?? ""}
@@ -661,7 +659,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                   {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
                     const layer = composition[key];
                     return layer ? (
-                      <div className="track" key={key}>
+                      <div className={`track tone-${key === "cameraSource" ? "video" : "audio"}`} key={key}>
                         <span className="track-meta">
                           <button type="button" className="ghost track-icon" aria-label="Visibility"
                             onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
@@ -678,6 +676,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                   })}
                   <TrackLane
                     label="Captions"
+                    tone="captions"
                     clips={[]}
                     duration={duration}
                     selectedId=""
@@ -688,9 +687,25 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                   {media && media.waveform.length > 0 ? <Waveform peaks={media.waveform} progress={playhead / duration} /> : null}
                 </div>
               </div>
+              <div className="edit-clip-mascot" aria-hidden="true">
+                <TippyMascot mood={exporting ? "thinking" : "idle"} size="md" />
+              </div>
               {note ? <p className="editor-note">{note}</p> : null}
               <details className="editor-inspector fidelity-advanced">
                 <summary>Advanced edit controls</summary>
+                <div className="editor-tools studio-timeline-tools">
+                  <label className="timeline-zoom-label">
+                    Height
+                    <input aria-label="Timeline height" type="range" min={140} max={480} value={timelineHeight}
+                      onChange={(event) => setTimelineHeight(event.currentTarget.valueAsNumber)} />
+                  </label>
+                  <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
+                    onClick={() => void exportSequence("horizontal")}>Export horizontal</button>
+                  <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                    onClick={() => void exportSequence("vertical")}>Export vertical</button>
+                  <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                    onClick={() => void exportSequence("vertical", true)}>Compose vertical</button>
+                </div>
                 {toolbar}
                 <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
                 <p className="editor-version" data-testid="editor-version">
@@ -1146,6 +1161,7 @@ function timecode(ms: number): string {
 
 function TrackLane({
   label,
+  tone = "main",
   clips,
   duration,
   selectedId,
@@ -1154,6 +1170,7 @@ function TrackLane({
   onSelect,
 }: {
   label: string;
+  tone?: TrackTone;
   clips: EditorClip[];
   duration: number;
   selectedId: string;
@@ -1162,8 +1179,12 @@ function TrackLane({
   onSelect: (clipId: string, ms: number) => void;
 }) {
   return (
-    <div className="track">
-      <span>{label}</span>
+    <div className={`track tone-${tone}`}>
+      <span className="track-meta">
+        <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
+        <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+        {label}
+      </span>
       <div
         className="track-lane"
         onClick={(event) => {
@@ -1180,7 +1201,7 @@ function TrackLane({
             <button
               key={clip.clipId}
               type="button"
-              className={clip.clipId === selectedId ? "clip-bar selected" : "clip-bar"}
+              className={clip.clipId === selectedId ? `clip-bar tone-${tone} selected` : `clip-bar tone-${tone}`}
               style={{ left: `${left}%`, width: `${Math.max(width, 4)}%` }}
               onClick={(event) => {
                 event.stopPropagation();
@@ -1197,7 +1218,7 @@ function TrackLane({
         {caption ? (
           <button
             type="button"
-            className="clip-bar caption-bar"
+            className={`clip-bar caption-bar tone-${tone === "overlay" ? "overlay" : "captions"}`}
             style={{
               left: `${(caption.startMs / duration) * 100}%`,
               width: `${Math.max(((caption.endMs - caption.startMs) / duration) * 100, 8)}%`,

@@ -7,11 +7,18 @@
  */
 import { execSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const DEV_IMAGE = 'tippy-desktop.exe'
 const FOUNDER_IMAGE = 'tippy-studio-founder.exe'
-const DEFAULT_EXE = 'E:\\streamerstip-desktop-codex\\src-tauri\\target\\debug\\tippy-desktop.exe'
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolve(HERE, '..', '..')
+const DEFAULT_EXE = join(REPO_ROOT, 'src-tauri', 'target', 'debug', 'tippy-desktop.exe')
+const DEFAULT_DATA = join(
+  process.env.LOCALAPPDATA || join(REPO_ROOT, '.tippy-dev-profile'),
+  'Tippy Studio Dev',
+)
 const LOCK = join(process.env.LOCALAPPDATA || '', 'Tippy Studio Founder', 'founder.lock.json')
 
 function listNamed(name) {
@@ -37,7 +44,7 @@ export function assertAutomationAllowed(env = process.env) {
   const dataDir = String(env.TIPPY_DATA_DIR || '')
   if (!dataDir || /Tippy Studio Founder/i.test(dataDir)) {
     throw new Error(
-      'Refusing Tippy restart against the Founder profile. Use an isolated TIPPY_DATA_DIR under Tippy-Test-Media.',
+      'Refusing Tippy restart against the Founder profile. Use an isolated TIPPY_DATA_DIR.',
     )
   }
 }
@@ -76,7 +83,7 @@ export async function relaunchDevTippy(options = {}) {
   await new Promise((r) => setTimeout(r, options.settleMs ?? 2000))
   const exe = options.exe || DEFAULT_EXE
   const child = spawn(exe, [], {
-    cwd: options.cwd || 'E:\\streamerstip-desktop-codex',
+    cwd: options.cwd || REPO_ROOT,
     detached: true,
     stdio: 'ignore',
     env,
@@ -89,7 +96,7 @@ const invoked = process.argv[1] && process.argv[1].replaceAll('\\', '/').endsWit
 if (invoked) {
   try {
     process.env.TIPPY_ALLOW_AUTOMATION_RESTART = process.env.TIPPY_ALLOW_AUTOMATION_RESTART || '1'
-    if (!process.env.TIPPY_DATA_DIR) process.env.TIPPY_DATA_DIR = 'E:\\Tippy-Test-Media\\dev-profile'
+    if (!process.env.TIPPY_DATA_DIR) process.env.TIPPY_DATA_DIR = DEFAULT_DATA
     stopDevTippy()
   } catch (err) {
     console.error(String(err?.message || err))

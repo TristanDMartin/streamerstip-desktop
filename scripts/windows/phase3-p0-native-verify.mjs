@@ -1,16 +1,19 @@
 import { chromium } from 'playwright-core'
 import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 
-const { stopDevTippy } = await import(pathToFileURL(
-  'E:\\streamerstip-desktop-codex\\scripts\\windows\\safe-stop-dev.mjs',
-).href)
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolve(HERE, '..', '..')
+const { stopDevTippy } = await import(pathToFileURL(join(HERE, 'safe-stop-dev.mjs')).href)
 
-const ARTIFACTS = 'E:\\Tippy-Test-Media\\jobs\\phase3-desktop-gui\\artifacts'
-const APPDATA = 'E:\\Tippy-Test-Media\\jobs\\phase3-desktop-gui\\appdata'
-const EXE = 'E:\\streamerstip-desktop-codex\\src-tauri\\target\\debug\\tippy-desktop.exe'
+const ARTIFACTS = process.env.TIPPY_PHASE3_ARTIFACTS
+  || join(process.env.LOCALAPPDATA || REPO_ROOT, 'Tippy-Test-Media', 'jobs', 'phase3-desktop-gui', 'artifacts')
+const APPDATA = process.env.TIPPY_PHASE3_APPDATA
+  || join(process.env.LOCALAPPDATA || REPO_ROOT, 'Tippy-Test-Media', 'jobs', 'phase3-desktop-gui', 'appdata')
+const EXE = process.env.TIPPY_EXE
+  || join(REPO_ROOT, 'src-tauri', 'target', 'debug', 'tippy-desktop.exe')
 const CDP = 'http://127.0.0.1:9223'
 mkdirSync(ARTIFACTS, { recursive: true })
 
@@ -39,15 +42,24 @@ async function shot(page, name) {
 }
 
 function envForLaunch() {
+  const parent = resolve(REPO_ROOT, '..')
   return {
     ...process.env,
     TIPPY_DATA_DIR: APPDATA,
     TIPPY_ALLOW_AUTOMATION_RESTART: '1',
     TIPPY_PROFILE: 'development',
-    TIPPY_STREAMERSTIP_REACT_ROOT: 'E:\\tippy-vod-codex-integration',
-    TIPPY_FASTER_WHISPER_PYTHON: 'E:\\tippy-vod-tools\\.venv\\Scripts\\python.exe',
-    TIPPY_OCR_PYTHON: 'E:\\tippy-vod-tools\\ocr-cpu\\Scripts\\python.exe',
-    TIPPY_VISION_PYTHON: 'E:\\tippy-vod-tools\\vision\\Scripts\\python.exe',
+    TIPPY_STREAMERSTIP_REACT_ROOT:
+      process.env.TIPPY_STREAMERSTIP_REACT_ROOT
+      || join(parent, 'tippy-vod-codex-integration'),
+    TIPPY_FASTER_WHISPER_PYTHON:
+      process.env.TIPPY_FASTER_WHISPER_PYTHON
+      || join(parent, 'tippy-vod-tools', '.venv', 'Scripts', 'python.exe'),
+    TIPPY_OCR_PYTHON:
+      process.env.TIPPY_OCR_PYTHON
+      || join(parent, 'tippy-vod-tools', 'ocr-cpu', 'Scripts', 'python.exe'),
+    TIPPY_VISION_PYTHON:
+      process.env.TIPPY_VISION_PYTHON
+      || join(parent, 'tippy-vod-tools', 'vision', 'Scripts', 'python.exe'),
     WEBVIEW2_USER_DATA_FOLDER: join(APPDATA, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9223 --remote-allow-origins=*',
     HF_HUB_OFFLINE: '1',
@@ -69,7 +81,7 @@ async function launchTippy() {
   stopDevTippy(envForLaunch())
   await new Promise((r) => setTimeout(r, 1500))
   const child = spawn(EXE, [], {
-    cwd: 'E:\\streamerstip-desktop-codex',
+    cwd: REPO_ROOT,
     detached: true,
     stdio: 'ignore',
     env: envForLaunch(),
