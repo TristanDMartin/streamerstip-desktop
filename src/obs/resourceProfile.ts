@@ -83,6 +83,7 @@ export function resolveEffectiveProfile(
   requested: ResourceProfile,
   sample: Pick<ResourceSample, 'streaming' | 'recording'>,
 ): ResourceProfile {
+  if (requested === 'streaming_safe') return 'streaming_safe'
   if (requested !== 'automatic') return requested
   if (sample.streaming || sample.recording) return 'streaming_safe'
   return 'balanced'
@@ -92,6 +93,7 @@ export function limitsForProfile(profile: ResourceProfile): ProfileLimits {
   switch (profile) {
     case 'streaming_safe':
     case 'lightweight':
+    case 'streaming_safe':
     case 'automatic':
       return {
         maxParallelJobs: 1,
