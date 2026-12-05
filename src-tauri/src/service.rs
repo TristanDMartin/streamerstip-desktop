@@ -225,8 +225,6 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
     }
     Orchestrator.enqueue(&mut project, &media_id, &plan);
-    let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
-    let _ = crate::runtime::pause_intensive_import_for_large_source(&mut project, source_bytes);
     store.save_project(&project, true)?;
     let project_id = project.project_id.clone();
     drop(store);
@@ -585,7 +583,8 @@ pub fn run_pending(
 fn claim_batch(state: &AppState, project_id: &str) -> DesktopResult<Vec<Claimed>> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
-    let changed = refresh_dependency_states(&mut project.jobs);
+    let stalled = crate::guard::pause_stalled_jobs(&mut project);
+    let changed = refresh_dependency_states(&mut project.jobs) || stalled > 0;
     let indexes = crate::runtime::runnable_batch(&project.jobs, crate::runtime::parallel_limit());
     if indexes.is_empty() {
         if changed {
@@ -696,6 +695,10 @@ fn execute(
         }
         "create_proxy" => {
             let output = folder.join("proxy.mp4");
+            if output.is_file() {
+                report(1.0);
+                return Ok(Execution::Proxy(output));
+            }
             state
                 .engine
                 .create_proxy(
@@ -714,6 +717,14 @@ fn execute(
                 return Ok(Execution::Audio { path: None, peaks: Vec::new() });
             }
             let output = folder.join("audio.wav");
+            if output.is_file() {
+                let peaks = waveform_peaks(&output, 96).map_err(|err| err.to_string())?;
+                report(1.0);
+                return Ok(Execution::Audio {
+                    path: Some(output),
+                    peaks,
+                });
+            }
             state
                 .engine
                 .extract_audio(&claimed.input, &output)
@@ -727,6 +738,10 @@ fn execute(
         }
         "create_thumbnail" => {
             let output = folder.join("thumb.png");
+            if output.is_file() {
+                report(1.0);
+                return Ok(Execution::Thumbnail(output));
+            }
             let at = if claimed.duration_ms > 500 { 400 } else { 0 };
             state
                 .engine

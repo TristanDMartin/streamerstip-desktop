@@ -143,6 +143,20 @@ pub fn emergency_stop_all() -> Vec<ProcessKillResult> {
     results
 }
 
+/// True when at least one sidecar child process is still alive.
+pub fn any_worker_alive() -> bool {
+    let Ok(mut map) = jobs().lock() else {
+        return false;
+    };
+    map.values_mut().any(|running| {
+        match running.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(_) => process_is_alive(running.child.id()),
+        }
+    })
+}
+
 pub fn scanner_job(id: &str) -> Option<crate::scanner_library::ScannerJob> {
     jobs().lock().ok()?.get(id)?.scanner.clone()
 }

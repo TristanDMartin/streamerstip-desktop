@@ -49,16 +49,13 @@ pub enum PlanError {
     NotConnected,
 }
 
-/// Full-file proxy/audio/scene work on multi-dozen-GB sources is intensive.
-/// Tippy Guard defers these until the creator manually resumes.
-pub const LARGE_SOURCE_BYTES: u64 = 8_000_000_000;
-
+/// Default import is lightweight discovery — not a full-length proxy transcode.
+/// Full proxies are planned only via [`plan_proxy_on_demand`] when playback needs them.
 pub fn plan_import() -> Vec<TaskNode> {
     vec![
         node("probe", "probe_media", "media_analyst", vec![]),
-        node("proxy", "create_proxy", "media_analyst", vec!["probe"]),
-        node("audio", "extract_audio", "media_analyst", vec!["probe"]),
         node("thumb", "create_thumbnail", "media_analyst", vec!["probe"]),
+        node("audio", "extract_audio", "media_analyst", vec!["probe"]),
         node("silence", "detect_silence", "media_analyst", vec!["audio"]),
         node("scenes", "detect_scenes", "media_analyst", vec!["probe"]),
         node(
@@ -76,45 +73,18 @@ pub fn plan_import() -> Vec<TaskNode> {
     ]
 }
 
-fn is_intensive_import_action(action_id: &str) -> bool {
-    matches!(
-        action_id,
-        "create_proxy"
-            | "extract_audio"
-            | "detect_silence"
-            | "detect_scenes"
-            | "transcribe_media"
-            | "scout_moments"
-    )
+/// On-demand full/compatible proxy — never part of default import for multi-hour VODs.
+pub fn plan_proxy_on_demand() -> Vec<TaskNode> {
+    vec![node(
+        "proxy",
+        "create_proxy",
+        "media_analyst",
+        vec![],
+    )]
 }
 
-/// Pause full-file import stages for huge sources so Tippy does not immediately
-/// spawn proxy/audio FFmpeg over the entire VOD after a lightweight probe.
-pub fn pause_intensive_import_for_large_source(
-    project: &mut Project,
-    source_bytes: u64,
-) -> bool {
-    if source_bytes < LARGE_SOURCE_BYTES {
-        return false;
-    }
-    let mut changed = false;
-    for job in &mut project.jobs {
-        if !is_intensive_import_action(&job.job_type) {
-            continue;
-        }
-        if job.state.is_terminal() || job.state == JobState::Paused {
-            continue;
-        }
-        job.state = JobState::Paused;
-        job.error = None;
-        job.message = format!(
-            "Tippy Guard paused full-file {} for a {:.1} GB source. Probe/thumbnail may run; resume intensive stages manually when the PC is ready.",
-            job.job_type,
-            source_bytes as f64 / 1_000_000_000.0
-        );
-        changed = true;
-    }
-    changed
+pub fn import_includes_full_proxy(plan: &[TaskNode]) -> bool {
+    plan.iter().any(|node| node.action_id == "create_proxy")
 }
 
 pub fn plan_export() -> Vec<TaskNode> {
@@ -689,30 +659,13 @@ mod tests {
     }
 
     #[test]
-    fn large_source_pauses_intensive_import_stages() {
-        let mut project = Project::create("Huge", "owner_1");
-        Orchestrator.enqueue(&mut project, "media_1", &plan_import());
-        assert!(pause_intensive_import_for_large_source(
-            &mut project,
-            LARGE_SOURCE_BYTES
-        ));
-        let proxy = project
-            .jobs
-            .iter()
-            .find(|job| job.job_type == "create_proxy")
-            .unwrap();
-        assert_eq!(proxy.state, JobState::Paused);
-        assert!(proxy.message.contains("Tippy Guard"));
-        let probe = project
-            .jobs
-            .iter()
-            .find(|job| job.job_type == "probe_media")
-            .unwrap();
-        assert_ne!(probe.state, JobState::Paused);
-        assert!(!pause_intensive_import_for_large_source(
-            &mut project,
-            LARGE_SOURCE_BYTES - 1
-        ));
+    fn default_import_excludes_full_proxy() {
+        let plan = plan_import();
+        assert!(!import_includes_full_proxy(&plan));
+        assert!(plan.iter().any(|n| n.action_id == "probe_media"));
+        assert!(plan.iter().any(|n| n.action_id == "extract_audio"));
+        assert!(plan.iter().any(|n| n.action_id == "detect_scenes"));
+        assert!(import_includes_full_proxy(&plan_proxy_on_demand()));
     }
 
     #[test]
