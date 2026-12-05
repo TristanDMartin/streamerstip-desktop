@@ -49,6 +49,10 @@ pub enum PlanError {
     NotConnected,
 }
 
+/// Full-file proxy/audio/scene work on multi-dozen-GB sources is intensive.
+/// Tippy Guard defers these until the creator manually resumes.
+pub const LARGE_SOURCE_BYTES: u64 = 8_000_000_000;
+
 pub fn plan_import() -> Vec<TaskNode> {
     vec![
         node("probe", "probe_media", "media_analyst", vec![]),
@@ -70,6 +74,47 @@ pub fn plan_import() -> Vec<TaskNode> {
             vec!["transcript", "scenes", "silence"],
         ),
     ]
+}
+
+fn is_intensive_import_action(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        "create_proxy"
+            | "extract_audio"
+            | "detect_silence"
+            | "detect_scenes"
+            | "transcribe_media"
+            | "scout_moments"
+    )
+}
+
+/// Pause full-file import stages for huge sources so Tippy does not immediately
+/// spawn proxy/audio FFmpeg over the entire VOD after a lightweight probe.
+pub fn pause_intensive_import_for_large_source(
+    project: &mut Project,
+    source_bytes: u64,
+) -> bool {
+    if source_bytes < LARGE_SOURCE_BYTES {
+        return false;
+    }
+    let mut changed = false;
+    for job in &mut project.jobs {
+        if !is_intensive_import_action(&job.job_type) {
+            continue;
+        }
+        if job.state.is_terminal() || job.state == JobState::Paused {
+            continue;
+        }
+        job.state = JobState::Paused;
+        job.error = None;
+        job.message = format!(
+            "Tippy Guard paused full-file {} for a {:.1} GB source. Probe/thumbnail may run; resume intensive stages manually when the PC is ready.",
+            job.job_type,
+            source_bytes as f64 / 1_000_000_000.0
+        );
+        changed = true;
+    }
+    changed
 }
 
 pub fn plan_export() -> Vec<TaskNode> {
@@ -129,7 +174,7 @@ pub fn parallel_limit() -> usize {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let cap = match profile.as_str() {
-        "lightweight" | "automatic" => 1,
+        "lightweight" | "streaming_safe" | "streaming-safe" | "automatic" => 1,
         "high_performance" | "high-performance" => 2,
         _ => 2,
     };
@@ -641,6 +686,33 @@ mod tests {
             .any(|tool| tool.engine_method == "export_video"));
         let encoded = serde_json::to_string(&WORKERS[0]).unwrap();
         assert!(!encoded.contains("pid"));
+    }
+
+    #[test]
+    fn large_source_pauses_intensive_import_stages() {
+        let mut project = Project::create("Huge", "owner_1");
+        Orchestrator.enqueue(&mut project, "media_1", &plan_import());
+        assert!(pause_intensive_import_for_large_source(
+            &mut project,
+            LARGE_SOURCE_BYTES
+        ));
+        let proxy = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "create_proxy")
+            .unwrap();
+        assert_eq!(proxy.state, JobState::Paused);
+        assert!(proxy.message.contains("Tippy Guard"));
+        let probe = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "probe_media")
+            .unwrap();
+        assert_ne!(probe.state, JobState::Paused);
+        assert!(!pause_intensive_import_for_large_source(
+            &mut project,
+            LARGE_SOURCE_BYTES - 1
+        ));
     }
 
     #[test]

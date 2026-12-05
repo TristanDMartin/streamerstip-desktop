@@ -69,6 +69,8 @@ test('automatic chooses Streaming Safe while OBS is streaming or recording', () 
     resolveEffectiveProfile('high_performance', { streaming: true, recording: false }),
     'high_performance',
   )
+  assert.equal(RESOURCE_PROFILE_LABELS.streaming_safe, 'Streaming Safe')
+  assert.equal(limitsForProfile('streaming_safe').maxParallelJobs, 1)
 })
 
 test('critical pressure suspends and requires a calm cooldown before resume', () => {
