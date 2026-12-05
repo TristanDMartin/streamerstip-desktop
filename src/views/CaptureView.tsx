@@ -178,7 +178,8 @@ export function CaptureView({
     <section className="capture-board" data-testid="capture-board">
       <header className="page-head">
         <p className="section-label">OBS replay</p>
-        <h1>Capture</h1>
+        <p className="eyebrow">Live</p>
+        <h1>StreamReady</h1>
         <p className="lede">
           Replays stay on this PC. Twitch clips are not downloaded. Nothing is
           uploaded or transcribed from here.

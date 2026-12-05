@@ -1978,3 +1978,296 @@ textarea:focus,
 .approval-card { max-width: 48rem; }
 .approval-card .library-preview { width: 100%; max-height: min(52vh, 32rem); object-fit: contain; }
 .approval-swipe { touch-action: pan-y; user-select: none; padding: .8rem; text-align: center; cursor: grab; }
+
+.app-shell.nav-collapsed {
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+.app-shell.nav-collapsed .nav-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+.app-shell.nav-collapsed .nav-item {
+  justify-content: center;
+  padding: 0;
+}
+.app-shell.nav-collapsed .nav {
+  padding-inline: 8px;
+}
+
+.edit-clip-page-head {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.edit-clip-page-head h1 {
+  margin: 4px 0 0;
+  font-family: var(--brand);
+  font-size: 28px;
+}
+.edit-clip-studio {
+  gap: 14px;
+}
+.edit-clip-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 14px;
+  align-items: start;
+}
+.edit-clip-previews {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(180px, 0.55fr);
+  gap: 12px;
+  min-width: 0;
+}
+.edit-preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.edit-preview-pane .editor-stage,
+.edit-preview-pane .adaptive-preview-viewport {
+  min-height: 220px;
+  height: clamp(220px, 36vh, 420px);
+}
+.edit-preview-pane.horizontal .adaptive-preview-viewport {
+  height: clamp(240px, 40vh, 460px);
+}
+.edit-preview-vertical-frame {
+  height: clamp(280px, 48vh, 520px);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--glass-border-soft);
+  display: grid;
+  place-items: center;
+}
+.edit-preview-vertical-frame video,
+.edit-preview-portrait-proxy {
+  width: min(100%, calc(100% * 9 / 16 + 40px));
+  max-width: 240px;
+  aspect-ratio: 9 / 16;
+  object-fit: cover;
+  border-radius: 12px;
+  background: #111;
+}
+.edit-preview-portrait-proxy {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+}
+.edit-preview-portrait-proxy img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.edit-preview-portrait-proxy span {
+  position: absolute;
+  inset: auto 8px 10px;
+  font-size: 11px;
+  color: #fff;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.edit-clip-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ai-feature-cards {
+  display: grid;
+  gap: 8px;
+}
+.ai-feature-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--glass-border-soft);
+  color: var(--white);
+  backdrop-filter: blur(12px);
+}
+.ai-feature-card strong {
+  font-family: var(--brand);
+}
+.ai-feature-card span {
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+}
+.ai-feature-card.punch {
+  background: linear-gradient(135deg, rgba(0, 242, 254, 0.35), rgba(72, 151, 210, 0.18));
+}
+.ai-feature-card.crop {
+  background: linear-gradient(135deg, rgba(146, 72, 210, 0.4), rgba(123, 44, 191, 0.18));
+}
+.ai-feature-card.export {
+  background: linear-gradient(135deg, rgba(255, 132, 42, 0.35), rgba(146, 72, 210, 0.18));
+}
+.edit-moment-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  max-height: 280px;
+  overflow: auto;
+}
+.edit-moment-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--glass-border-soft);
+  background: var(--glass-fill-soft);
+  color: var(--white);
+}
+.edit-moment-card span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.edit-clip-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  background: var(--glass-fill-strong);
+  border: 1px solid var(--glass-border-soft);
+  backdrop-filter: blur(16px);
+}
+.edit-clip-project-list {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.edit-clip-project-list .project-card {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.settings-view,
+.settings-grid {
+  display: grid;
+  gap: 14px;
+}
+.settings-grid {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+.settings-hero h1,
+.settings-view h1 {
+  margin: 4px 0 8px;
+  font-family: var(--brand);
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.settings-toggle {
+  display: flex;
+  gap: 8px;
+}
+.settings-flags {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  display: grid;
+  gap: 6px;
+}
+.ghost.on {
+  color: var(--white);
+  border-color: rgba(0, 242, 254, 0.45);
+  background: rgba(0, 242, 254, 0.12);
+}
+
+.onboarding-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(8, 10, 16, 0.55);
+  backdrop-filter: blur(10px);
+}
+.onboarding-card {
+  width: min(480px, 100%);
+  padding: 24px;
+  display: grid;
+  gap: 12px;
+  animation: panel-appear 420ms ease-out both;
+}
+.onboarding-card h2 {
+  margin: 0;
+  font-family: var(--brand);
+  font-size: 28px;
+}
+.onboarding-dots {
+  display: flex;
+  gap: 8px;
+}
+.onboarding-dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.onboarding-dots span.on {
+  background: var(--cyan);
+  width: 22px;
+}
+.onboarding-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+[data-theme="light"] .ai-feature-card span,
+[data-theme="light"] .edit-moment-card span {
+  color: rgba(36, 28, 41, 0.72);
+}
+[data-theme="light"] .job-bar {
+  background: rgba(255, 255, 255, 0.7);
+}
+[data-theme="light"] textarea,
+[data-theme="light"] input[type="text"],
+[data-theme="light"] #project-name {
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--white);
+}
+[data-theme="light"] .onboarding-scrim {
+  background: rgba(244, 239, 242, 0.72);
+}
+
+@media (max-width: 1180px) {
+  .edit-clip-stage {
+    grid-template-columns: 1fr;
+  }
+  .edit-clip-previews {
+    grid-template-columns: 1fr 200px;
+  }
+}
+@media (max-width: 860px) {
+  .edit-clip-previews {
+    grid-template-columns: 1fr;
+  }
+}

@@ -60,8 +60,10 @@ export function ApprovalsView({ onOpenHighlight }: {
   }
 
   return (
-    <section className="panel approval-workspace">
-      <h2>Approvals</h2>
+    <section className="panel approval-workspace" data-testid="approvals-view">
+      <p className="eyebrow">Review</p>
+      <h1>Approvals</h1>
+      <p className="lede">Approve Tippy suggestions before they become planner drafts or edits.</p>
       <div className="editor-tools">
         <label>Queue <select value={queue} disabled={busy} onChange={event => setQueue(event.target.value as Queue)}>
           <option value="pending">Ready for review</option>

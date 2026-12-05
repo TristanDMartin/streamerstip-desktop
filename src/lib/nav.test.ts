@@ -21,6 +21,16 @@ describe("founder nav map", () => {
     expect(founderNavById("ai-highlights")?.target).toEqual({ kind: "highlights" });
   });
 
+  it("opens Edit Clip as a dedicated destination", () => {
+    expect(founderNavById("video-editor")?.label).toBe("Edit Clip");
+    expect(founderNavById("video-editor")?.target).toEqual({ kind: "edit-clip" });
+  });
+
+  it("opens StreamReady and Settings destinations", () => {
+    expect(founderNavById("capture")?.label).toBe("StreamReady");
+    expect(founderNavById("settings")?.target).toEqual({ kind: "settings" });
+  });
+
   it("opens Planner as a connected destination", () => {
     expect(founderNavById("planner")?.target).toEqual({ kind: "planner" });
   });

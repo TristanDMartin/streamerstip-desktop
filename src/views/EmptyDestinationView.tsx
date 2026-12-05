@@ -11,10 +11,6 @@ const COPY: Record<string, { title: string; lede: string }> = {
     title: "Brand Kit",
     lede: "Brand colors, fonts, and assets will sit here once connected.",
   },
-  "video-editor": {
-    title: "Video Editor",
-    lede: "The thin project timeline exists. A full founder editor shell is not wired yet.",
-  },
   "processing-jobs": {
     title: "Processing Jobs",
     lede: "Jobs run per project. A global processing queue view is not wired yet.",

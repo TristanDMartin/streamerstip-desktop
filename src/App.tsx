@@ -35,6 +35,7 @@ import {
   IconPlus,
   IconProjects,
   IconReview,
+  IconSettings,
   IconUser,
 } from "./components/Icons";
 import { TIPPY_NOT_CONNECTED } from "./components/TippyRail";
@@ -43,14 +44,19 @@ import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
 import { SHELL_NAV } from "./lib/nav";
 import type { LibraryFilter } from "./lib/library";
 import { CaptureView } from "./views/CaptureView";
+import { EditClipView } from "./views/EditClipView";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { HomeView } from "./views/HomeView";
 import { ApprovalsView } from "./views/ApprovalsView";
 import { LibraryView } from "./views/LibraryView";
+import { OnboardingOverlay } from "./views/OnboardingOverlay";
 import { PlannerView } from "./views/PlannerView";
 import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
+import { SettingsView } from "./views/SettingsView";
 import { interpretAskTippyCommand, messageForAskTippyCommand } from "./lib/askTippyCommands";
+
+const ONBOARDING_KEY = "tippy-onboarding-done";
 
 type Route =
   | { name: "home" }
@@ -60,6 +66,8 @@ type Route =
   | { name: "highlights" }
   | { name: "review" }
   | { name: "planner" }
+  | { name: "edit-clip" }
+  | { name: "settings" }
   | { name: "library"; filter: LibraryFilter }
   | { name: "placeholder"; id: PlaceholderDestinationId };
 
@@ -75,6 +83,7 @@ const NAV_ICONS = {
   projects: IconProjects,
   capture: IconCapture,
   create: IconPlus,
+  library: IconLibrary,
   "all-videos": IconLibrary,
   "my-folders": IconLibrary,
   favorites: IconLibrary,
@@ -85,12 +94,15 @@ const NAV_ICONS = {
   recordings: IconCapture,
   review: IconReview,
   planner: IconPlanner,
+  settings: IconSettings,
   analytics: IconAnalytics,
   brand: IconBrand,
 } as const;
 
 export function App() {
-  const [theme, setTheme] = useState(() => localStorage.getItem("tippy-theme") === "light" ? "light" : "dark");
+  const [theme, setTheme] = useState<"light" | "dark">(() => localStorage.getItem("tippy-theme") === "light" ? "light" : "dark");
+  const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem("tippy-nav-collapsed") === "1");
+  const [showOnboarding, setShowOnboarding] = useState(() => localStorage.getItem(ONBOARDING_KEY) !== "1");
   const importingDrop = useRef(false);
   const [route, setRoute] = useState<Route>({ name: "home" });
   const [meta, setMeta] = useState<AppMeta | null>(null);
@@ -212,6 +224,15 @@ export function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("tippy-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("tippy-nav-collapsed", navCollapsed ? "1" : "0");
+  }, [navCollapsed]);
+
+  function finishOnboarding() {
+    localStorage.setItem(ONBOARDING_KEY, "1");
+    setShowOnboarding(false);
+  }
 
   useEffect(() => {
     let mounted = true;
@@ -346,13 +367,22 @@ export function App() {
   return (
     <>
       <div className="app-atmosphere" aria-hidden="true" />
-      <div className="app-shell">
+      <div className={navCollapsed ? "app-shell nav-collapsed" : "app-shell"}>
         <header className="topbar">
           <div className="brand-lockup">
             <span className="wordmark">StreamersTip</span>
             <span className="product-name">Tippy Studio</span>
           </div>
           <input className="search" placeholder="Search" disabled aria-label="Search" />
+          <button
+            type="button"
+            className="ghost"
+            aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-pressed={navCollapsed}
+            onClick={() => setNavCollapsed((value) => !value)}
+          >
+            {navCollapsed ? "Expand" : "Collapse"}
+          </button>
           <button type="button" className="ghost" aria-label="Light theme" aria-pressed={theme === "light"}
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
             {theme === "dark" ? "Light" : "Dark"}
@@ -374,6 +404,8 @@ export function App() {
               (target.kind === "review" && route.name === "review") ||
               (target.kind === "planner" && route.name === "planner") ||
               (target.kind === "highlights" && route.name === "highlights") ||
+              (target.kind === "edit-clip" && route.name === "edit-clip") ||
+              (target.kind === "settings" && route.name === "settings") ||
               (target.kind === "library" &&
                 route.name === "library" &&
                 route.filter === libraryFilterFromNav(target.filter)) ||
@@ -413,6 +445,12 @@ export function App() {
                   if (target.kind === "highlights") {
                     setRoute({ name: "highlights" });
                   }
+                  if (target.kind === "edit-clip") {
+                    setRoute({ name: "edit-clip" });
+                  }
+                  if (target.kind === "settings") {
+                    setRoute({ name: "settings" });
+                  }
                   if (target.kind === "library") {
                     setRoute({
                       name: "library",
@@ -425,7 +463,7 @@ export function App() {
                 }}
               >
                 <Icon />
-                {item.label}
+                <span className="nav-label">{item.label}</span>
               </button>
             );
           })}
@@ -499,6 +537,35 @@ export function App() {
           {route.name === "placeholder" ? (
             <EmptyDestinationView id={route.id} />
           ) : null}
+          {route.name === "edit-clip" ? (
+            <EditClipView
+              project={project}
+              projects={projects}
+              previewOrigin={meta?.previewOrigin ?? ""}
+              onOpen={(id) => void handleOpen(id).then(() => setRoute({ name: "edit-clip" }))}
+              onEdit={handleEdit}
+              onExportAssembly={async (orientation, settings, previewOnly) => {
+                if (!project) {
+                  return;
+                }
+                await exportAssembly(project.projectId, orientation, settings, previewOnly);
+                await refreshOpenProject(project.projectId);
+                await refreshWorkspace();
+              }}
+              onImport={project ? handleImport : undefined}
+            />
+          ) : null}
+          {route.name === "settings" ? (
+            <SettingsView
+              meta={meta}
+              theme={theme}
+              onThemeChange={setTheme}
+              onReplayOnboarding={() => {
+                localStorage.removeItem(ONBOARDING_KEY);
+                setShowOnboarding(true);
+              }}
+            />
+          ) : null}
           {route.name === "project" && project ? (
             <ProjectView
               project={project}
@@ -565,6 +632,7 @@ export function App() {
         </main>
         <JobBar jobs={jobs} onCancel={(job) => void handleCancel(job)} />
       </div>
+      {showOnboarding ? <OnboardingOverlay onDone={finishOnboarding} /> : null}
     </>
   );
 }

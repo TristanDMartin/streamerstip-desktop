@@ -28,9 +28,11 @@ interface EditorBoardProps {
   previewOrigin: string;
   onEdit: (edit: TimelineEdit) => Promise<void>;
   onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
+  /** Full Edit Clip workspace chrome (dual previews + side tools). */
+  studio?: boolean;
 }
 
-export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }: EditorBoardProps) {
+export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, studio = false }: EditorBoardProps) {
   const sequence =
     project.sequences.find(
       (item) => item.variation === "" && item.momentId === "",
@@ -275,7 +277,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
 
   if (!sequence) {
     return (
-      <section className="panel editor" data-testid="editor">
+      <section className={studio ? "panel editor edit-clip-studio" : "panel editor"} data-testid="editor">
         <p className="section-label">Editor</p>
         <p className="empty">Import a video to open the timeline.</p>
       </section>
@@ -289,16 +291,111 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
   ]
     .filter(Boolean)
     .join(" ");
+  const verticalPreview =
+    sequence.previewPath && previewOrigin
+      ? `${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`
+      : preview;
+  const moments = project.moments.slice(0, 6);
 
-  return (
-    <section className="panel editor" data-testid="editor">
-      <div className="editor-head">
-        <p className="section-label">Editor</p>
-        <p className="editor-version" data-testid="editor-version">
-          {latest ? latest.label : "No saved version yet"}
-        </p>
-      </div>
-      <AdaptivePreview label="Source playback" mediaKey={preview}>
+  const toolbar = (
+    <div className="editor-tools edit-clip-toolbar">
+      <span data-testid="editor-clip-duration">
+        {selected
+          ? `${formatDuration(Math.max(0, playhead - (selected.timelineInMs)))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
+          : formatDuration(duration)}
+      </span>
+      <button type="button" className="ghost" onClick={togglePlay}>
+        Play
+      </button>
+      <button
+        type="button"
+        className="ghost"
+        data-testid="split-clip"
+        onClick={() => {
+          if (selected) {
+            void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) });
+          }
+        }}
+      >
+        Split
+      </button>
+      <button
+        type="button"
+        className="ghost"
+        data-testid="delete-clip"
+        onClick={() => {
+          if (selected) {
+            void run({ op: "delete", clipId: selected.clipId });
+          }
+        }}
+      >
+        Delete
+      </button>
+      <button type="button" className="ghost" disabled={selected?.track !== "v1"}
+        onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>Ripple Delete</button>
+      <button
+        type="button"
+        className="ghost"
+        data-testid="undo-edit"
+        onClick={() => void run({ op: "undo" })}
+      >
+        Undo
+      </button>
+      <button type="button" className="ghost" disabled={!sequence.editor.redo?.length}
+        onClick={() => void run({ op: "redo" })}>Redo</button>
+      <button
+        type="button"
+        className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
+        data-testid="crop-toggle"
+        onClick={() =>
+          void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })
+        }
+      >
+        Crop
+      </button>
+      <button
+        type="button"
+        className={sequence.editor.punchIn ? "ghost on" : "ghost"}
+        data-testid="punch-toggle"
+        onClick={() =>
+          void run({
+            op: "set_punch_in",
+            enabled: !sequence.editor.punchIn,
+            atMs: Math.round(playhead),
+          })
+        }
+      >
+        Punch-in
+      </button>
+      <button
+        type="button"
+        className={sequence.editor.transition === "cut" ? "ghost on" : "ghost"}
+        data-testid="transition-cut"
+        onClick={() => void run({ op: "set_transition", kind: "cut" })}
+      >
+        Cut
+      </button>
+      <button
+        type="button"
+        className={sequence.editor.transition === "crossfade" ? "ghost on" : "ghost"}
+        data-testid="transition-crossfade"
+        onClick={() => void run({ op: "set_transition", kind: "crossfade" })}
+      >
+        Crossfade
+      </button>
+      <button
+        type="button"
+        className="primary"
+        data-testid="save-version"
+        onClick={() => void run({ op: "save_version" })}
+      >
+        Save Version
+      </button>
+    </div>
+  );
+
+  const sourceStage = (
+    <AdaptivePreview label="Source playback" mediaKey={preview}>
       <div className={stageClass}>
         {preview && media ? (
           <CompatibleVideo
@@ -321,101 +418,91 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly }
           <p className="editor-overlay">{sequence.editor.overlayText}</p>
         ) : null}
       </div>
-      </AdaptivePreview>
-      <div className="editor-tools">
-        <span data-testid="editor-clip-duration">
-          {selected
-            ? `${formatDuration(Math.max(0, playhead - (selected.timelineInMs)))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
-            : formatDuration(duration)}
-        </span>
-        <button type="button" className="ghost" onClick={togglePlay}>
-          Play
-        </button>
-        <button
-          type="button"
-          className="ghost"
-          data-testid="split-clip"
-          onClick={() => {
-            if (selected) {
-              void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) });
-            }
-          }}
-        >
-          Split
-        </button>
-        <button
-          type="button"
-          className="ghost"
-          data-testid="delete-clip"
-          onClick={() => {
-            if (selected) {
-              void run({ op: "delete", clipId: selected.clipId });
-            }
-          }}
-        >
-          Delete
-        </button>
-        <button type="button" className="ghost" disabled={selected?.track !== "v1"}
-          onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>Ripple Delete</button>
-        <button
-          type="button"
-          className="ghost"
-          data-testid="undo-edit"
-          onClick={() => void run({ op: "undo" })}
-        >
-          Undo
-        </button>
-        <button type="button" className="ghost" disabled={!sequence.editor.redo?.length}
-          onClick={() => void run({ op: "redo" })}>Redo</button>
-        <button
-          type="button"
-          className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
-          data-testid="crop-toggle"
-          onClick={() =>
-            void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })
-          }
-        >
-          Crop
-        </button>
-        <button
-          type="button"
-          className={sequence.editor.punchIn ? "ghost on" : "ghost"}
-          data-testid="punch-toggle"
-          onClick={() =>
-            void run({
-              op: "set_punch_in",
-              enabled: !sequence.editor.punchIn,
-              atMs: Math.round(playhead),
-            })
-          }
-        >
-          Punch-in
-        </button>
-        <button
-          type="button"
-          className={sequence.editor.transition === "cut" ? "ghost on" : "ghost"}
-          data-testid="transition-cut"
-          onClick={() => void run({ op: "set_transition", kind: "cut" })}
-        >
-          Cut
-        </button>
-        <button
-          type="button"
-          className={sequence.editor.transition === "crossfade" ? "ghost on" : "ghost"}
-          data-testid="transition-crossfade"
-          onClick={() => void run({ op: "set_transition", kind: "crossfade" })}
-        >
-          Crossfade
-        </button>
-        <button
-          type="button"
-          className="primary"
-          data-testid="save-version"
-          onClick={() => void run({ op: "save_version" })}
-        >
-          Save Version
-        </button>
+    </AdaptivePreview>
+  );
+
+  return (
+    <section className={studio ? "panel editor edit-clip-studio" : "panel editor"} data-testid="editor">
+      <div className="editor-head">
+        <p className="section-label">{studio ? "Edit Clip workspace" : "Editor"}</p>
+        <p className="editor-version" data-testid="editor-version">
+          {latest ? latest.label : "No saved version yet"}
+        </p>
       </div>
+      {studio ? (
+        <div className="edit-clip-stage">
+          <div className="edit-clip-previews">
+            <div className="edit-preview-pane horizontal">
+              <p className="section-label">Horizontal</p>
+              {sourceStage}
+            </div>
+            <div className="edit-preview-pane vertical">
+              <p className="section-label">Vertical</p>
+              <div className="edit-preview-vertical-frame">
+                {verticalPreview && media ? (
+                  sequence.previewPath && previewOrigin ? (
+                    <CompatibleVideo
+                      sourcePath={sequence.previewPath}
+                      className="editor-video"
+                      data-testid="editor-vertical-preview"
+                      controls
+                      preload="metadata"
+                      src={verticalPreview}
+                    />
+                  ) : (
+                    <div className="edit-preview-portrait-proxy" aria-hidden="true">
+                      <img
+                        src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : preview}
+                        alt=""
+                      />
+                      <span>Render composition preview for live 9:16</span>
+                    </div>
+                  )
+                ) : (
+                  <p className="empty">Vertical output appears after a composition preview.</p>
+                )}
+              </div>
+            </div>
+          </div>
+          <aside className="edit-clip-rail" aria-label="Output and AI tools">
+            <div className="ai-feature-cards">
+              <button type="button" className="ai-feature-card punch" onClick={() =>
+                void run({ op: "set_punch_in", enabled: !sequence.editor.punchIn, atMs: Math.round(playhead) })}>
+                <strong>Punch-in</strong>
+                <span>Emphasize this beat</span>
+              </button>
+              <button type="button" className="ai-feature-card crop" onClick={() =>
+                void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
+                <strong>Smart crop</strong>
+                <span>Center the action</span>
+              </button>
+              <button type="button" className="ai-feature-card export" disabled={exporting || primaryClips.length === 0}
+                onClick={() => void exportSequence("vertical", true)}>
+                <strong>Compose</strong>
+                <span>Render 9:16 preview</span>
+              </button>
+            </div>
+            <p className="section-label">Detected moments</p>
+            <ul className="edit-moment-list">
+              {moments.length === 0 ? (
+                <li className="empty">Moments appear after the scout pass.</li>
+              ) : (
+                moments.map((moment) => (
+                  <li key={moment.momentId}>
+                    <button type="button" className="edit-moment-card" onClick={() => seek(moment.startMs)}>
+                      <strong>{moment.category}</strong>
+                      <span>{formatDuration(moment.startMs)} · {moment.quote.slice(0, 48)}</span>
+                    </button>
+                  </li>
+                ))
+              )}
+            </ul>
+          </aside>
+        </div>
+      ) : (
+        sourceStage
+      )}
+      {toolbar}
       <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
       <details className="editor-inspector"><summary>Caption timing, title and audio level</summary>
       <div className="editor-fields">
