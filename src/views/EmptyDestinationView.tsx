@@ -1,15 +1,19 @@
 const COPY: Record<string, { title: string; lede: string }> = {
-  review: {
-    title: "Review",
-    lede: "Review drafts and Tippy suggestions will settle here. Nothing to check yet.",
+  templates: {
+    title: "Templates",
+    lede: "Saved layouts and clip templates will live here. Nothing is packaged yet.",
   },
-  analytics: {
-    title: "Analytics",
-    lede: "Performance insights will appear here without crowding the creative loop.",
+  integrations: {
+    title: "Integrations",
+    lede: "OBS, StreamReady, and connected tools settle here. Open Integrations from the rail to reach live capture.",
   },
   brand: {
     title: "Brand Kit",
     lede: "Brand colors, fonts, and assets will sit here once connected.",
+  },
+  analytics: {
+    title: "Analytics",
+    lede: "Performance insights will appear here without crowding the creative loop.",
   },
   "processing-jobs": {
     title: "Processing Jobs",
@@ -26,7 +30,7 @@ export function EmptyDestinationView({ id }: EmptyDestinationViewProps) {
   return (
     <section className="workspace">
       <div className="panel empty-destination">
-        <p className="eyebrow">Coming soon</p>
+        <p className="eyebrow">Tippy Studio</p>
         <h1>{copy.title}</h1>
         <p className="lede">{copy.lede}</p>
       </div>

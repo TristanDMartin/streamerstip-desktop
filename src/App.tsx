@@ -68,6 +68,7 @@ type Route =
   | { name: "planner" }
   | { name: "edit-clip" }
   | { name: "settings" }
+  | { name: "tippy" }
   | { name: "library"; filter: LibraryFilter }
   | { name: "placeholder"; id: PlaceholderDestinationId };
 
@@ -79,11 +80,18 @@ function libraryFilterFromNav(filter: LibraryNavFilter): LibraryFilter {
 }
 
 const NAV_ICONS = {
+  studio: IconProjects,
   overview: IconHome,
   projects: IconProjects,
+  library: IconLibrary,
+  templates: IconPlanner,
+  "ai-tools": IconReview,
+  brand: IconBrand,
+  integrations: IconCapture,
+  "tippy-ai": IconPlus,
+  settings: IconSettings,
   capture: IconCapture,
   create: IconPlus,
-  library: IconLibrary,
   "all-videos": IconLibrary,
   "my-folders": IconLibrary,
   favorites: IconLibrary,
@@ -94,17 +102,19 @@ const NAV_ICONS = {
   recordings: IconCapture,
   review: IconReview,
   planner: IconPlanner,
-  settings: IconSettings,
   analytics: IconAnalytics,
-  brand: IconBrand,
 } as const;
 
 export function App() {
-  const [theme, setTheme] = useState<"light" | "dark">(() => localStorage.getItem("tippy-theme") === "light" ? "light" : "dark");
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const saved = localStorage.getItem("tippy-theme");
+    if (saved === "dark" || saved === "light") return saved;
+    return "light";
+  });
   const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem("tippy-nav-collapsed") === "1");
   const [showOnboarding, setShowOnboarding] = useState(() => localStorage.getItem(ONBOARDING_KEY) !== "1");
   const importingDrop = useRef(false);
-  const [route, setRoute] = useState<Route>({ name: "home" });
+  const [route, setRoute] = useState<Route>({ name: "edit-clip" });
   const [meta, setMeta] = useState<AppMeta | null>(null);
   const [projects, setProjects] = useState<ProjectCard[]>([]);
   const [jobs, setJobs] = useState<JobListItem[]>([]);
@@ -228,6 +238,24 @@ export function App() {
   useEffect(() => {
     localStorage.setItem("tippy-nav-collapsed", navCollapsed ? "1" : "0");
   }, [navCollapsed]);
+
+  useEffect(() => {
+    function onNavigate(event: Event) {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail === "home") setRoute({ name: "home" });
+      if (detail === "projects") setRoute({ name: "projects" });
+      if (detail === "capture") setRoute({ name: "capture" });
+      if (detail === "highlights") setRoute({ name: "highlights" });
+      if (detail === "review") setRoute({ name: "review" });
+      if (detail === "planner") setRoute({ name: "planner" });
+      if (detail === "edit-clip") setRoute({ name: "edit-clip" });
+      if (detail === "settings") setRoute({ name: "settings" });
+      if (detail === "tippy") setRoute({ name: "tippy" });
+      if (detail === "library") setRoute({ name: "library", filter: "all" });
+    }
+    window.addEventListener("tippy-navigate", onNavigate as EventListener);
+    return () => window.removeEventListener("tippy-navigate", onNavigate as EventListener);
+  }, []);
 
   function finishOnboarding() {
     localStorage.setItem(ONBOARDING_KEY, "1");
@@ -364,47 +392,58 @@ export function App() {
   const accountLabel =
     meta?.account.label ?? "Waiting for the shared StreamersTip identity contract";
 
+  const projectTitle = project?.name ?? "Untitled Project";
+
   return (
     <>
       <div className="app-atmosphere" aria-hidden="true" />
-      <div className={navCollapsed ? "app-shell nav-collapsed" : "app-shell"}>
-        <header className="topbar">
+      <div className={navCollapsed ? "app-shell tippy-studio-shell nav-collapsed" : "app-shell tippy-studio-shell"}>
+        <header className="topbar studio-topbar">
           <div className="brand-lockup">
-            <span className="wordmark">StreamersTip</span>
-            <span className="product-name">Tippy Studio</span>
+            <span className="brand-mark" aria-hidden="true">S</span>
+            <div className="brand-copy">
+              <span className="wordmark">Tippy Studio <em>BETA</em></span>
+              <span className="product-name">Create · Edit · Repurpose · Publish</span>
+            </div>
           </div>
-          <input className="search" placeholder="Search" disabled aria-label="Search" />
-          <button
-            type="button"
-            className="ghost"
-            aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-pressed={navCollapsed}
-            onClick={() => setNavCollapsed((value) => !value)}
-          >
-            {navCollapsed ? "Expand" : "Collapse"}
-          </button>
-          <button type="button" className="ghost" aria-label="Light theme" aria-pressed={theme === "light"}
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-            {theme === "dark" ? "Light" : "Dark"}
-          </button>
-          <div className="avatar" title={accountLabel} aria-label={accountLabel}>
-            <IconUser />
+          <div className="topbar-project">
+            <strong>{projectTitle}</strong>
+            <span>Saved locally</span>
+          </div>
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="ghost"
+              aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-pressed={navCollapsed}
+              onClick={() => setNavCollapsed((value) => !value)}
+            >
+              {navCollapsed ? "Expand" : "Collapse"}
+            </button>
+            <button type="button" className="ghost" aria-label="Theme" aria-pressed={theme === "light"}
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+              {theme === "dark" ? "Light" : "Dark"}
+            </button>
+            <button type="button" className="ghost">Export</button>
+            <button type="button" className="secondary">Publish</button>
+            <button type="button" className="primary share-cta">Share</button>
+            <div className="avatar" title={accountLabel} aria-label={accountLabel}>
+              <IconUser />
+            </div>
           </div>
         </header>
-        <nav className="nav" aria-label="Primary">
+        <nav className="nav studio-nav" aria-label="Primary">
           {SHELL_NAV.map((item) => {
             const Icon = NAV_ICONS[item.id as keyof typeof NAV_ICONS] ?? IconLibrary;
-            const isCreate = item.id === "create";
             const target = item.target;
             const active =
-              (item.id === "overview" && route.name === "home" && !isCreate) ||
+              (item.id === "studio" && route.name === "edit-clip") ||
+              (item.id === "overview" && (route.name === "home" || route.name === "tippy")) ||
               (item.id === "projects" &&
                 (route.name === "projects" || route.name === "project")) ||
-              (item.id === "capture" && route.name === "capture") ||
-              (target.kind === "review" && route.name === "review") ||
-              (target.kind === "planner" && route.name === "planner") ||
-              (target.kind === "highlights" && route.name === "highlights") ||
-              (target.kind === "edit-clip" && route.name === "edit-clip") ||
+              (item.id === "integrations" && route.name === "capture") ||
+              (item.id === "ai-tools" && route.name === "highlights") ||
+              (item.id === "tippy-ai" && route.name === "tippy") ||
               (target.kind === "settings" && route.name === "settings") ||
               (target.kind === "library" &&
                 route.name === "library" &&
@@ -416,41 +455,17 @@ export function App() {
               <button
                 key={item.id}
                 type="button"
-                className={[
-                  "nav-item",
-                  isCreate ? "nav-create" : "",
-                  active ? "active" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
+                className={["nav-item", active ? "active" : ""].filter(Boolean).join(" ")}
                 title={item.label}
                 data-testid={`nav-${item.testId}`}
                 onClick={() => {
-                  if (target.kind === "home" || item.id === "create") {
-                    setRoute({ name: "home" });
-                  }
-                  if (item.id === "create") {
-                    window.setTimeout(() => {
-                      document.getElementById("project-name")?.focus();
-                    }, 0);
-                  }
-                  if (target.kind === "projects") {
-                    setRoute({ name: "projects" });
-                  }
-                  if (target.kind === "capture") {
-                    setRoute({ name: "capture" });
-                  }
-                  if (target.kind === "review") setRoute({ name: "review" });
-                  if (target.kind === "planner") setRoute({ name: "planner" });
-                  if (target.kind === "highlights") {
-                    setRoute({ name: "highlights" });
-                  }
-                  if (target.kind === "edit-clip") {
-                    setRoute({ name: "edit-clip" });
-                  }
-                  if (target.kind === "settings") {
-                    setRoute({ name: "settings" });
-                  }
+                  if (target.kind === "home") setRoute({ name: "home" });
+                  if (target.kind === "projects") setRoute({ name: "projects" });
+                  if (target.kind === "capture") setRoute({ name: "capture" });
+                  if (target.kind === "highlights") setRoute({ name: "highlights" });
+                  if (target.kind === "edit-clip") setRoute({ name: "edit-clip" });
+                  if (target.kind === "settings") setRoute({ name: "settings" });
+                  if (target.kind === "tippy") setRoute({ name: "tippy" });
                   if (target.kind === "library") {
                     setRoute({
                       name: "library",
@@ -464,13 +479,21 @@ export function App() {
               >
                 <Icon />
                 <span className="nav-label">{item.label}</span>
+                {item.badge ? <span className="nav-badge">{item.badge}</span> : null}
               </button>
             );
           })}
+          <div className="nav-ask-card">
+            <p className="section-label">Tippy Studio</p>
+            <p>Ask Tippy to find clips, layout Shorts, or clean silence.</p>
+            <button type="button" className="primary" onClick={() => setRoute({ name: "tippy" })}>
+              Ask Tippy
+            </button>
+          </div>
         </nav>
         <main className="main">
           {error ? <p className="banner">{error}</p> : null}
-          {route.name === "home" ? (
+          {route.name === "home" || route.name === "tippy" ? (
             <HomeView
               projects={projects}
               accountLabel={accountLabel}
@@ -481,7 +504,7 @@ export function App() {
                 const guided = messageForAskTippyCommand(command);
                 if (command.kind === "prepare_planner") setRoute({ name: "planner" });
                 if (command.kind === "find_highlights") setRoute({ name: "highlights" });
-                if (command.kind === "improve_clip") setRoute({ name: "review" });
+                if (command.kind === "improve_clip") setRoute({ name: "edit-clip" });
                 if (guided && command.kind !== "unknown") return guided;
                 const reply = await submitTippy(text, project?.projectId);
                 if (reply.hits[0]) {

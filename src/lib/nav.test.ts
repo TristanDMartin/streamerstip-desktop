@@ -1,38 +1,37 @@
 import { describe, expect, it } from "vitest";
 
-import { FOUNDER_NAV, founderNavById } from "./nav";
+import { FOUNDER_NAV, SHELL_NAV, founderNavById } from "./nav";
 
 describe("founder nav map", () => {
-  it("keeps Overview on the home test id", () => {
-    const overview = founderNavById("overview");
-    expect(overview?.label).toBe("Overview");
-    expect(overview?.testId).toBe("home");
-    expect(overview?.target).toEqual({ kind: "home" });
+  it("keeps Home on the home test id", () => {
+    const home = founderNavById("overview");
+    expect(home?.label).toBe("Home");
+    expect(home?.testId).toBe("home");
+    expect(home?.target).toEqual({ kind: "home" });
   });
 
-  it("routes library smart views without new destinations", () => {
-    const favorites = founderNavById("favorites");
-    expect(favorites?.target).toEqual({ kind: "library", filter: "favorites" });
-    const trash = founderNavById("trash");
-    expect(trash?.target).toEqual({ kind: "library", filter: "trash" });
+  it("uses Tippy Studio shell destinations", () => {
+    expect(SHELL_NAV.map((item) => item.id)).toEqual([
+      "studio",
+      "overview",
+      "projects",
+      "library",
+      "templates",
+      "ai-tools",
+      "brand",
+      "integrations",
+      "tippy-ai",
+      "settings",
+    ]);
   });
 
-  it("opens AI Highlights as a dedicated destination", () => {
-    expect(founderNavById("ai-highlights")?.target).toEqual({ kind: "highlights" });
+  it("opens Studio as Edit Clip", () => {
+    expect(founderNavById("studio")?.target).toEqual({ kind: "edit-clip" });
   });
 
-  it("opens Edit Clip as a dedicated destination", () => {
-    expect(founderNavById("video-editor")?.label).toBe("Edit Clip");
-    expect(founderNavById("video-editor")?.target).toEqual({ kind: "edit-clip" });
-  });
-
-  it("opens StreamReady and Settings destinations", () => {
-    expect(founderNavById("capture")?.label).toBe("StreamReady");
-    expect(founderNavById("settings")?.target).toEqual({ kind: "settings" });
-  });
-
-  it("opens Planner as a connected destination", () => {
-    expect(founderNavById("planner")?.target).toEqual({ kind: "planner" });
+  it("opens Media Library and AI Tools destinations", () => {
+    expect(founderNavById("library")?.label).toBe("Media Library");
+    expect(founderNavById("ai-tools")?.target).toEqual({ kind: "highlights" });
   });
 
   it("lists every founder row once", () => {

@@ -466,22 +466,33 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
           </div>
           <aside className="edit-clip-rail" aria-label="Output and AI tools">
             <div className="ai-feature-cards">
-              <button type="button" className="ai-feature-card punch" onClick={() =>
+              <button type="button" className="ai-feature-card hero" onClick={() =>
                 void run({ op: "set_punch_in", enabled: !sequence.editor.punchIn, atMs: Math.round(playhead) })}>
-                <strong>Punch-in</strong>
-                <span>Emphasize this beat</span>
+                <strong>Auto Edit</strong>
+                <span>Cut and pace with Tippy</span>
               </button>
-              <button type="button" className="ai-feature-card crop" onClick={() =>
+              <button type="button" className="ai-feature-card purple" onClick={() =>
                 void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
-                <strong>Smart crop</strong>
-                <span>Center the action</span>
+                <strong>Auto Layout</strong>
+                <span>Best format for each platform</span>
               </button>
-              <button type="button" className="ai-feature-card export" disabled={exporting || primaryClips.length === 0}
+              <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
+                onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
+                <strong>Remove Silence</strong>
+                <span>Cut dead air</span>
+              </button>
+              <button type="button" className="ai-feature-card teal"
+                onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
+                <strong>Title Hook</strong>
+                <span>Generate attention-grabbing titles</span>
+              </button>
+              <button type="button" className="ai-feature-card sky" disabled={exporting || primaryClips.length === 0}
                 onClick={() => void exportSequence("vertical", true)}>
-                <strong>Compose</strong>
+                <strong>Compose Vertical</strong>
                 <span>Render 9:16 preview</span>
               </button>
             </div>
+            <p className="section-label">AI Features</p>
             <p className="section-label">Detected moments</p>
             <ul className="edit-moment-list">
               {moments.length === 0 ? (

@@ -107,23 +107,30 @@ await shot("header-sidebar");
 const pages = [
   ["home", "nav-home"],
   ["projects", "nav-projects"],
-  ["streamready", "nav-capture"],
+  ["streamready", "nav-integrations"],
   ["library", "nav-library"],
-  ["ai-highlights", "nav-ai-highlights"],
-  ["edit-clip", "nav-video-editor"],
-  ["planner", "nav-planner"],
-  ["approvals", "nav-review"],
-  ["ask-tippy", "nav-home"],
+  ["ai-highlights", "nav-ai-tools"],
+  ["edit-clip", "nav-studio"],
+  ["planner", null],
+  ["approvals", null],
+  ["ask-tippy", "nav-tippy-ai"],
   ["settings", "nav-settings"],
 ];
 
 for (const [name, testId] of pages) {
-  await evalInPage(`(() => {
-    const btn = document.querySelector('[data-testid="${testId}"]');
-    if (!btn) throw new Error("missing ${testId}");
-    btn.click();
-    return true;
-  })()`);
+  if (name === "planner" || name === "approvals") {
+    await evalInPage(`(() => {
+      window.dispatchEvent(new CustomEvent("tippy-navigate", { detail: ${JSON.stringify(name === "planner" ? "planner" : "review")} }));
+      return true;
+    })()`);
+  } else if (testId) {
+    await evalInPage(`(() => {
+      const btn = document.querySelector('[data-testid="${testId}"]');
+      if (!btn) throw new Error("missing ${testId}");
+      btn.click();
+      return true;
+    })()`);
+  }
   await sleep(350);
   if (name === "ask-tippy") {
     await evalInPage(`(() => {
