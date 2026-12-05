@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { FOUNDER_NAV, SHELL_NAV, founderNavById } from "./nav";
+import { FOUNDER_NAV, SHELL_NAV, SHELL_SETTINGS_NAV, founderNavById } from "./nav";
 
 describe("founder nav map", () => {
   it("keeps Home on the home test id", () => {
@@ -10,28 +10,30 @@ describe("founder nav map", () => {
     expect(home?.target).toEqual({ kind: "home" });
   });
 
-  it("uses Tippy Studio shell destinations", () => {
-    expect(SHELL_NAV.map((item) => item.id)).toEqual([
-      "studio",
-      "overview",
-      "projects",
-      "library",
-      "templates",
-      "ai-tools",
-      "brand",
-      "integrations",
-      "tippy-ai",
-      "settings",
+  it("uses the approved Tippy Studio sidebar destinations", () => {
+    expect(SHELL_NAV.map((item) => item.label)).toEqual([
+      "Home",
+      "Projects",
+      "StreamReady",
+      "Media Library",
+      "AI Highlights",
+      "Planner",
+      "Approvals",
+      "Ask Tippy",
     ]);
+    expect(SHELL_SETTINGS_NAV.label).toBe("Settings");
   });
 
-  it("opens Studio as Edit Clip", () => {
-    expect(founderNavById("studio")?.target).toEqual({ kind: "edit-clip" });
+  it("keeps Edit Clip off the primary shell rail", () => {
+    expect(SHELL_NAV.some((item) => item.target.kind === "edit-clip")).toBe(false);
+    expect(founderNavById("video-editor")?.target).toEqual({ kind: "edit-clip" });
   });
 
-  it("opens Media Library and AI Tools destinations", () => {
-    expect(founderNavById("library")?.label).toBe("Media Library");
-    expect(founderNavById("ai-tools")?.target).toEqual({ kind: "highlights" });
+  it("does not promote contextual edit tools as shell pages", () => {
+    const labels = SHELL_NAV.map((item) => item.label);
+    for (const blocked of ["Studio", "Templates", "Brand Kit", "AI Tools", "Integrations", "Captions", "Layouts", "Elements", "Effects"]) {
+      expect(labels).not.toContain(blocked);
+    }
   });
 
   it("lists every founder row once", () => {

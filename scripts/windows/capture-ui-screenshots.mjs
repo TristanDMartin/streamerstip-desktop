@@ -107,20 +107,20 @@ await shot("header-sidebar");
 const pages = [
   ["home", "nav-home"],
   ["projects", "nav-projects"],
-  ["streamready", "nav-integrations"],
+  ["streamready", "nav-streamready"],
   ["library", "nav-library"],
-  ["ai-highlights", "nav-ai-tools"],
-  ["edit-clip", "nav-studio"],
-  ["planner", null],
-  ["approvals", null],
-  ["ask-tippy", "nav-tippy-ai"],
+  ["ai-highlights", "nav-ai-highlights"],
+  ["planner", "nav-planner"],
+  ["approvals", "nav-approvals"],
+  ["ask-tippy", "nav-ask-tippy"],
   ["settings", "nav-settings"],
+  ["edit-clip", null],
 ];
 
 for (const [name, testId] of pages) {
-  if (name === "planner" || name === "approvals") {
+  if (name === "edit-clip") {
     await evalInPage(`(() => {
-      window.dispatchEvent(new CustomEvent("tippy-navigate", { detail: ${JSON.stringify(name === "planner" ? "planner" : "review")} }));
+      window.dispatchEvent(new CustomEvent("tippy-navigate", { detail: "edit-clip" }));
       return true;
     })()`);
   } else if (testId) {

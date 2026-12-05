@@ -37,24 +37,24 @@ export interface FounderNavItem {
   prototypeId?: string;
 }
 
-/** Tippy Studio shell nav — matches approved Edit Clip reference. */
+/** Full founder destination map. Shell rail uses SHELL_NAV only. */
 export const FOUNDER_NAV: readonly FounderNavItem[] = [
-  { id: "studio", label: "Studio", testId: "studio", target: { kind: "edit-clip" } },
   { id: "overview", label: "Home", testId: "home", target: { kind: "home" }, prototypeId: "home" },
   { id: "projects", label: "Projects", testId: "projects", target: { kind: "projects" } },
+  { id: "capture", label: "StreamReady", testId: "streamready", target: { kind: "capture" } },
   { id: "library", label: "Media Library", testId: "library", target: { kind: "library", filter: "all" } },
-  { id: "templates", label: "Templates", testId: "templates", target: { kind: "placeholder", id: "templates" } },
-  { id: "ai-tools", label: "AI Tools", testId: "ai-tools", target: { kind: "highlights" } },
-  { id: "brand", label: "Brand Kit", testId: "brand", target: { kind: "placeholder", id: "brand" } },
-  { id: "integrations", label: "Integrations", testId: "integrations", target: { kind: "capture" } },
-  { id: "tippy-ai", label: "Tippy", testId: "tippy-ai", target: { kind: "tippy" }, badge: "AI" },
-  { id: "settings", label: "Settings", testId: "settings", target: { kind: "settings" } },
-  // Secondary destinations kept wired but not in the primary shell rail
-  { id: "capture", label: "StreamReady", testId: "capture", target: { kind: "capture" } },
   { id: "ai-highlights", label: "AI Highlights", testId: "ai-highlights", target: { kind: "highlights" } },
-  { id: "video-editor", label: "Edit Clip", testId: "video-editor", target: { kind: "edit-clip" } },
-  { id: "review", label: "Approvals", testId: "review", target: { kind: "review" } },
   { id: "planner", label: "Planner", testId: "planner", target: { kind: "planner" } },
+  { id: "review", label: "Approvals", testId: "approvals", target: { kind: "review" } },
+  { id: "tippy-ai", label: "Ask Tippy", testId: "ask-tippy", target: { kind: "tippy" } },
+  { id: "settings", label: "Settings", testId: "settings", target: { kind: "settings" } },
+  // Reachable from Projects / Media Library / AI Highlights — not a primary shell destination
+  { id: "video-editor", label: "Edit Clip", testId: "video-editor", target: { kind: "edit-clip" } },
+  { id: "create", label: "New Project", testId: "create", target: { kind: "home" } },
+  // Contextual / settings destinations — not primary shell pages
+  { id: "templates", label: "Templates", testId: "templates", target: { kind: "placeholder", id: "templates" } },
+  { id: "brand", label: "Brand Kit", testId: "brand", target: { kind: "placeholder", id: "brand" } },
+  { id: "integrations", label: "Integrations", testId: "integrations", target: { kind: "placeholder", id: "integrations" } },
   { id: "all-videos", label: "All Videos", testId: "all-videos", target: { kind: "library", filter: "all" } },
   { id: "my-folders", label: "My Folders", testId: "my-folders", target: { kind: "library", filter: "folders" } },
   { id: "favorites", label: "Favorites", testId: "favorites", target: { kind: "library", filter: "favorites" } },
@@ -65,25 +65,27 @@ export const FOUNDER_NAV: readonly FounderNavItem[] = [
   { id: "square", label: "Square Videos", testId: "square-videos", target: { kind: "library", filter: "square" } },
   { id: "processing-jobs", label: "Processing Jobs", testId: "processing-jobs", target: { kind: "placeholder", id: "processing-jobs" } },
   { id: "analytics", label: "Analytics", testId: "analytics", target: { kind: "placeholder", id: "analytics" } },
-  { id: "create", label: "Create", testId: "create", target: { kind: "home" } },
 ] as const;
 
-const SHELL_NAV_ORDER = [
-  "studio",
+/** Approved Tippy Studio primary sidebar (excluding New Project CTA, Settings, Collapse). */
+const SHELL_PRIMARY_ORDER = [
   "overview",
   "projects",
+  "capture",
   "library",
-  "templates",
-  "ai-tools",
-  "brand",
-  "integrations",
+  "ai-highlights",
+  "planner",
+  "review",
   "tippy-ai",
-  "settings",
 ] as const;
 
-export const SHELL_NAV: readonly FounderNavItem[] = SHELL_NAV_ORDER.map(
+export const SHELL_NAV: readonly FounderNavItem[] = SHELL_PRIMARY_ORDER.map(
   (id) => FOUNDER_NAV.find((item) => item.id === id),
 ).filter((item): item is FounderNavItem => Boolean(item));
+
+export const SHELL_SETTINGS_NAV: FounderNavItem = FOUNDER_NAV.find(
+  (item) => item.id === "settings",
+)!;
 
 export function founderNavById(id: string): FounderNavItem | undefined {
   return FOUNDER_NAV.find((item) => item.id === id);
