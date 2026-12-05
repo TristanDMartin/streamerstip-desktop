@@ -225,6 +225,8 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
     }
     Orchestrator.enqueue(&mut project, &media_id, &plan);
+    let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
+    let _ = crate::runtime::pause_intensive_import_for_large_source(&mut project, source_bytes);
     store.save_project(&project, true)?;
     let project_id = project.project_id.clone();
     drop(store);

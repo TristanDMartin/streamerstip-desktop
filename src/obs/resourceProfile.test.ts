@@ -50,14 +50,14 @@ test('profile names stay creator-facing and keep safety floors', () => {
   assert.ok(limitsForProfile('high_performance').suspendAt.cpuPercent < 100)
 })
 
-test('automatic chooses Lightweight while OBS is streaming or recording', () => {
+test('automatic chooses Streaming Safe while OBS is streaming or recording', () => {
   assert.equal(
     resolveEffectiveProfile('automatic', { streaming: true, recording: false }),
-    'lightweight',
+    'streaming_safe',
   )
   assert.equal(
     resolveEffectiveProfile('automatic', { streaming: false, recording: true }),
-    'lightweight',
+    'streaming_safe',
   )
   assert.equal(
     resolveEffectiveProfile('automatic', { streaming: false, recording: false }),
@@ -67,6 +67,8 @@ test('automatic chooses Lightweight while OBS is streaming or recording', () => 
     resolveEffectiveProfile('high_performance', { streaming: true, recording: false }),
     'high_performance',
   )
+  assert.equal(RESOURCE_PROFILE_LABELS.streaming_safe, 'Streaming Safe')
+  assert.equal(limitsForProfile('streaming_safe').maxParallelJobs, 1)
 })
 
 test('critical pressure suspends and requires a calm cooldown before resume', () => {
