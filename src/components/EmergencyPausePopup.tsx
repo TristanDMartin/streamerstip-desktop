@@ -22,6 +22,12 @@ export function EmergencyPausePopup({
       <div className="panel tippy-emergency-card">
         <p className="eyebrow">Tippy Guard</p>
         <h2 id="tippy-emergency-title">{TIPPY_GUARD_EMERGENCY_TITLE}</h2>
+        {state.protectionSource === "fallback" ? (
+          <p className="notice" data-testid="tippy-emergency-fallback-warn" role="status">
+            Showing local pressure readings only. Backend Tippy Guard did not verify worker
+            termination — do not treat this as fully protected.
+          </p>
+        ) : null}
         <dl className="facts tippy-emergency-facts">
           <div>
             <dt>Issue</dt>
@@ -54,6 +60,16 @@ export function EmergencyPausePopup({
             </dd>
           </div>
           <div>
+            <dt>Workers terminated</dt>
+            <dd data-testid="tippy-emergency-workers">
+              {state.workersTerminated == null
+                ? "Not verified"
+                : state.workersTerminated
+                  ? "Verified"
+                  : "Not verified dead"}
+            </dd>
+          </div>
+          <div>
             <dt>Checkpoint</dt>
             <dd data-testid="tippy-emergency-checkpoint">
               {state.checkpointExists == null
@@ -69,6 +85,12 @@ export function EmergencyPausePopup({
               {state.sourceRecordingStatus ?? "Not verified"}
             </dd>
           </div>
+          <div>
+            <dt>Recovery</dt>
+            <dd data-testid="tippy-emergency-recovery">
+              {state.recoveryState ?? "Not verified"}
+            </dd>
+          </div>
         </dl>
         <div className="tippy-emergency-actions">
           <button
@@ -78,8 +100,8 @@ export function EmergencyPausePopup({
             disabled={!state.canResumeSafeMode}
             title={
               state.canResumeSafeMode
-                ? "Resume intensive work in Streaming Safe / Lightweight limits"
-                : "Unavailable while Tippy Guard reports unsafe pressure"
+                ? "Resume intensive work in Streaming Safe limits"
+                : "Unavailable while Tippy Guard reports unsafe or unverified protection"
             }
             onClick={onResumeSafeMode}
           >

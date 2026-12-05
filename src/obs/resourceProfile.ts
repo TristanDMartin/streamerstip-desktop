@@ -93,7 +93,6 @@ export function limitsForProfile(profile: ResourceProfile): ProfileLimits {
   switch (profile) {
     case 'streaming_safe':
     case 'lightweight':
-    case 'streaming_safe':
     case 'automatic':
       return {
         maxParallelJobs: 1,

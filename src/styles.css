@@ -3207,3 +3207,15 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
   max-width: 100%;
   max-height: 100%;
 }
+
+.tippy-guard-source-warn {
+  border-color: rgba(214, 69, 106, 0.35);
+  color: var(--red);
+}
+.tippy-guard-source-ok {
+  border-color: rgba(46, 196, 182, 0.35);
+}
+.tippy-activity-guard-warn {
+  border-color: rgba(255, 138, 76, 0.4);
+  background: linear-gradient(160deg, rgba(255, 138, 76, 0.12), rgba(123, 77, 255, 0.08));
+}

@@ -1,5 +1,6 @@
 import {
   pressureLabel,
+  protectionBanner,
   RESOURCE_PROFILE_LABELS,
   RESOURCE_PROFILES,
   type ResourceProfile,
@@ -23,13 +24,21 @@ export function TippyGuardPanel({
 }: TippyGuardPanelProps) {
   const effective = snapshot?.effectiveProfile ?? profile;
   const level = snapshot?.pressureLevel ?? "crash_recovery";
+  const backendActive = Boolean(snapshot?.backendGuardActive);
   return (
     <article className="panel home-widget tippy-guard-panel" data-testid="tippy-guard-panel">
       <p className="section-label">Tippy Guard</p>
       <h2>Protect your PC while Tippy works</h2>
       <p className="lede">
-        Emergency protection stays on for every profile. OBS streaming and recording always take
-        priority over Tippy processing.
+        Emergency protection is owned by the Tippy Guard backend and cannot be turned off from
+        profiles. OBS streaming and recording always take priority.
+      </p>
+      <p
+        className={backendActive ? "notice tippy-guard-source-ok" : "notice tippy-guard-source-warn"}
+        data-testid="tippy-guard-source"
+        role="status"
+      >
+        {protectionBanner(snapshot)}
       </p>
       <label className="tippy-guard-profile">
         Performance profile
@@ -60,12 +69,36 @@ export function TippyGuardPanel({
         </div>
         <div>
           <dt>Emergency protection</dt>
-          <dd data-testid="tippy-guard-emergency">Always enabled</dd>
+          <dd data-testid="tippy-guard-emergency">
+            {backendActive ? "Backend armed" : "Backend not connected"}
+          </dd>
         </div>
         <div>
           <dt>OBS priority</dt>
           <dd data-testid="tippy-guard-obs">On</dd>
         </div>
+        {backendActive ? (
+          <>
+            <div>
+              <dt>Intensive blocked</dt>
+              <dd data-testid="tippy-guard-intensive">
+                {snapshot?.intensiveBlocked ? "Yes" : "No"}
+              </dd>
+            </div>
+            <div>
+              <dt>Crash recovery</dt>
+              <dd data-testid="tippy-guard-crash">
+                {snapshot?.crashRecovery ? "Active" : "Clear"}
+              </dd>
+            </div>
+            <div>
+              <dt>Restart-loop lock</dt>
+              <dd data-testid="tippy-guard-restart-lock">
+                {snapshot?.restartLoopBlocked ? "Blocked" : "Off"}
+              </dd>
+            </div>
+          </>
+        ) : null}
       </dl>
       <div className="tippy-guard-readings" data-testid="tippy-guard-readings">
         {(snapshot?.readings ?? []).map((reading) => (
@@ -75,19 +108,11 @@ export function TippyGuardPanel({
           </div>
         ))}
       </div>
-      {snapshot?.reasons.length ? (
-        <p className="notice" data-testid="tippy-guard-reasons">
-          {snapshot.suspendProcessing
-            ? `Processing suspended: ${snapshot.reasons.join(", ")}`
-            : `Watching: ${snapshot.reasons.join(", ")}`}
-        </p>
-      ) : (
-        <p className="notice">
-          {snapshot?.suspendProcessing
-            ? "Processing is paused until Tippy Guard confirms headroom."
-            : "Processing can run under the current Tippy Guard profile."}
-        </p>
-      )}
+      <p className="notice" data-testid="tippy-guard-reasons">
+        {backendActive
+          ? snapshot?.statusMessage
+          : "Host readings are informational only. Full Tippy Guard protection requires the desktop Guard backend."}
+      </p>
       <div className="tippy-guard-actions">
         <button type="button" className="secondary" data-testid="tippy-guard-refresh" onClick={onRefresh}>
           Refresh readings

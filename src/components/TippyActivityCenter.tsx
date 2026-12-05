@@ -31,7 +31,8 @@ export function TippyActivityCenter({
 }: TippyActivityCenterProps) {
   const activeIds = groupActiveProjects(jobs);
   const showEmergency = Boolean(emergency?.visible);
-  if (activeIds.length === 0 && !showEmergency) {
+  const showFallbackWarn = Boolean(guard && !guard.backendGuardActive);
+  if (activeIds.length === 0 && !showEmergency && !showFallbackWarn) {
     return null;
   }
   const lead = leadActiveJob(jobs.filter((job) => activeIds.includes(job.projectId)));
@@ -56,7 +57,9 @@ export function TippyActivityCenter({
     ? emergency?.issue ?? "Tippy Guard paused processing"
     : summary
       ? `${summary.statusLabel}${summary.percent != null ? ` · ${summary.percent}%` : ""}${elapsed ? ` · ${elapsed}` : ""}`
-      : "Tippy Guard";
+      : showFallbackWarn
+        ? "Tippy Guard telemetry only — not fully protected"
+        : "Tippy Guard";
 
   if (collapsed) {
     return (
@@ -92,7 +95,9 @@ export function TippyActivityCenter({
           <strong>
             {showEmergency
               ? "Protective pause"
-              : `${activeIds.length} project${activeIds.length === 1 ? "" : "s"} processing`}
+              : activeIds.length > 0
+                ? `${activeIds.length} project${activeIds.length === 1 ? "" : "s"} processing`
+                : "Tippy Guard status"}
           </strong>
         </div>
       </div>
@@ -106,6 +111,11 @@ export function TippyActivityCenter({
           <span className="tippy-activity-file">Tippy Guard</span>
           <span className="tippy-activity-status">{emergency?.issue ?? "Critical pressure"}</span>
           <span className="tippy-activity-stage">
+            {emergency?.protectionSource === "fallback"
+              ? "Telemetry only — backend Guard not verified"
+              : emergency?.recoveryState ?? "Backend Guard active"}
+          </span>
+          <span className="tippy-activity-stage">
             {emergency?.projectName ? `Project · ${emergency.projectName}` : "Project not verified"}
             {emergency?.stage ? ` · ${emergency.stage}` : ""}
           </span>
@@ -117,6 +127,13 @@ export function TippyActivityCenter({
                 ? "Yes"
                 : "No"}
             {" · "}
+            Workers:{" "}
+            {emergency?.workersTerminated == null
+              ? "Not verified"
+              : emergency.workersTerminated
+                ? "Terminated"
+                : "Not verified dead"}
+            {" · "}
             Checkpoint:{" "}
             {emergency?.checkpointExists == null
               ? "Not verified"
@@ -124,6 +141,17 @@ export function TippyActivityCenter({
                 ? "Available"
                 : "None verified"}
           </span>
+        </button>
+      ) : null}
+      {guard && !guard.backendGuardActive && !showEmergency ? (
+        <button
+          type="button"
+          className="tippy-activity-card tippy-activity-guard-warn"
+          data-testid="tippy-activity-fallback"
+          onClick={() => onOpenGuard?.()}
+        >
+          <span className="tippy-activity-file">Tippy Guard</span>
+          <span className="tippy-activity-status">Telemetry only — not fully protected</span>
         </button>
       ) : null}
       {summary ? (
