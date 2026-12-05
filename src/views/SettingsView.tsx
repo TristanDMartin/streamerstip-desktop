@@ -11,6 +11,7 @@ interface SettingsViewProps {
   guardProfile: ResourceProfile;
   onGuardProfileChange: (profile: ResourceProfile) => void;
   onGuardRefresh: () => void;
+  onSimulateEmergency?: () => void;
 }
 
 export function SettingsView({
@@ -22,6 +23,7 @@ export function SettingsView({
   guardProfile,
   onGuardProfileChange,
   onGuardRefresh,
+  onSimulateEmergency,
 }: SettingsViewProps) {
   return (
     <section className="workspace settings-view" data-testid="settings-view">
@@ -39,6 +41,8 @@ export function SettingsView({
           profile={guardProfile}
           onProfileChange={onGuardProfileChange}
           onRefresh={() => void onGuardRefresh()}
+          simulateEnabled={Boolean(meta?.guardSimulateEnabled)}
+          onSimulateEmergency={onSimulateEmergency}
         />
         <article className="panel home-widget">
           <p className="section-label">Appearance</p>

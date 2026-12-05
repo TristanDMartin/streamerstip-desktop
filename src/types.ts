@@ -319,6 +319,8 @@ export interface AppMeta {
   previewOrigin: string;
   streamerstipReactRoot?: string | null;
   vodScannerCli?: string | null;
+  guardSimulateEnabled?: boolean;
+  t1Automation?: boolean;
 }
 
 export interface TippyEvent {

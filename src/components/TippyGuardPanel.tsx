@@ -13,6 +13,8 @@ interface TippyGuardPanelProps {
   onProfileChange: (profile: ResourceProfile) => void;
   onRefresh: () => void;
   onOpenDiagnostics?: () => void;
+  simulateEnabled?: boolean;
+  onSimulateEmergency?: () => void;
 }
 
 export function TippyGuardPanel({
@@ -21,6 +23,8 @@ export function TippyGuardPanel({
   onProfileChange,
   onRefresh,
   onOpenDiagnostics,
+  simulateEnabled = false,
+  onSimulateEmergency,
 }: TippyGuardPanelProps) {
   const effective = snapshot?.effectiveProfile ?? profile;
   const level = snapshot?.pressureLevel ?? "crash_recovery";
@@ -117,6 +121,16 @@ export function TippyGuardPanel({
         <button type="button" className="secondary" data-testid="tippy-guard-refresh" onClick={onRefresh}>
           Refresh readings
         </button>
+        {simulateEnabled && onSimulateEmergency ? (
+          <button
+            type="button"
+            className="ghost"
+            data-testid="tippy-guard-simulate"
+            onClick={onSimulateEmergency}
+          >
+            Simulate emergency (test only)
+          </button>
+        ) : null}
         {onOpenDiagnostics ? (
           <button type="button" className="ghost" data-testid="tippy-guard-diagnostics" onClick={onOpenDiagnostics}>
             View System Diagnostics

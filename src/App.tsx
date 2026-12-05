@@ -1,6 +1,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { listen } from "@tauri-apps/api/event";
 import {
   cancelJob,
   pauseJob,
@@ -14,6 +15,7 @@ import {
   exportVideo,
   exportAssembly,
   getAppMeta,
+  guardSimulateEmergency,
   importVideo,
   listWorkspace,
   onTippyEvent,
@@ -295,8 +297,7 @@ export function App() {
   }, [route, project, jobs]);
 
   useEffect(() => {
-    function onNavigate(event: Event) {
-      const detail = (event as CustomEvent<string>).detail;
+    function applyNavigate(detail: string) {
       if (detail === "home") setRoute({ name: "home" });
       if (detail === "projects") setRoute({ name: "projects" });
       if (detail === "capture") setRoute({ name: "capture" });
@@ -309,9 +310,44 @@ export function App() {
       if (detail === "new-project") setRoute({ name: "new-project", phase: "setup" });
       if (detail === "library") setRoute({ name: "library", filter: "all" });
     }
+    function onNavigate(event: Event) {
+      applyNavigate((event as CustomEvent<string>).detail);
+    }
     window.addEventListener("tippy-navigate", onNavigate as EventListener);
-    return () => window.removeEventListener("tippy-navigate", onNavigate as EventListener);
+    let unlistenNav: (() => void) | undefined;
+    let unlistenTheme: (() => void) | undefined;
+    let unlistenSim: (() => void) | undefined;
+    void listen<string>("tippy://t1/navigate", (event) => {
+      applyNavigate(String(event.payload ?? ""));
+    }).then((fn) => {
+      unlistenNav = fn;
+    });
+    void listen<string>("tippy://t1/theme", (event) => {
+      const next = String(event.payload ?? "");
+      if (next === "light" || next === "dark") setTheme(next);
+    }).then((fn) => {
+      unlistenTheme = fn;
+    });
+    void listen("tippy://t1/simulate-emergency", () => {
+      void guardSimulateEmergency();
+    }).then((fn) => {
+      unlistenSim = fn;
+    });
+    return () => {
+      window.removeEventListener("tippy-navigate", onNavigate as EventListener);
+      unlistenNav?.();
+      unlistenTheme?.();
+      unlistenSim?.();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!meta?.t1Automation) return;
+    setNavCollapsed(false);
+    localStorage.setItem("tippy-nav-collapsed", "0");
+    localStorage.setItem(ONBOARDING_KEY, "1");
+    setShowOnboarding(false);
+  }, [meta?.t1Automation]);
 
   function finishOnboarding() {
     localStorage.setItem(ONBOARDING_KEY, "1");
@@ -682,6 +718,9 @@ export function App() {
               guardProfile={tippyGuard.profile}
               onGuardProfileChange={tippyGuard.setProfile}
               onGuardRefresh={() => void tippyGuard.refresh()}
+              onSimulateEmergency={() => {
+                void guardSimulateEmergency();
+              }}
             />
           ) : null}
           {route.name === "new-project" ? (

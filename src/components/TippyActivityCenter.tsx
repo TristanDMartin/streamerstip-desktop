@@ -32,9 +32,6 @@ export function TippyActivityCenter({
   const activeIds = groupActiveProjects(jobs);
   const showEmergency = Boolean(emergency?.visible);
   const showFallbackWarn = Boolean(guard && !guard.backendGuardActive);
-  if (activeIds.length === 0 && !showEmergency && !showFallbackWarn) {
-    return null;
-  }
   const lead = leadActiveJob(jobs.filter((job) => activeIds.includes(job.projectId)));
   const project = lead ? projects.find((item) => item.projectId === lead.projectId) : null;
   const summary = lead
@@ -46,12 +43,15 @@ export function TippyActivityCenter({
       )
     : null;
   const extra = Math.max(0, activeIds.length - 1);
+  const idleOnly = activeIds.length === 0 && !showEmergency && !showFallbackWarn;
   const mood =
     showEmergency || summary?.tone === "failed"
       ? "error"
       : summary?.tone === "complete"
         ? "done"
-        : "thinking";
+        : idleOnly
+          ? "idle"
+          : "thinking";
   const elapsed = formatElapsedLabel(summary?.elapsedMs ?? null);
   const statusLine = showEmergency
     ? emergency?.issue ?? "Tippy Guard paused processing"
@@ -59,7 +59,7 @@ export function TippyActivityCenter({
       ? `${summary.statusLabel}${summary.percent != null ? ` · ${summary.percent}%` : ""}${elapsed ? ` · ${elapsed}` : ""}`
       : showFallbackWarn
         ? "Tippy Guard telemetry only — not fully protected"
-        : "Tippy Guard";
+        : "No background work";
 
   if (collapsed) {
     return (
@@ -79,6 +79,10 @@ export function TippyActivityCenter({
           <span className="tippy-activity-dot tippy-activity-alert">!</span>
         ) : summary?.percent != null ? (
           <span className="tippy-activity-dot">{summary.percent}</span>
+        ) : idleOnly ? (
+          <span className="tippy-activity-dot tippy-activity-idle" aria-hidden="true">
+            ·
+          </span>
         ) : (
           <span className="tippy-activity-pulse" />
         )}
@@ -97,10 +101,21 @@ export function TippyActivityCenter({
               ? "Protective pause"
               : activeIds.length > 0
                 ? `${activeIds.length} project${activeIds.length === 1 ? "" : "s"} processing`
-                : "Tippy Guard status"}
+                : "No background work"}
           </strong>
         </div>
       </div>
+      {idleOnly ? (
+        <div className="tippy-activity-card tippy-activity-idle" data-testid="tippy-activity-idle">
+          <span className="tippy-activity-file">Activity Center</span>
+          <span className="tippy-activity-status">No background work</span>
+          <span className="tippy-activity-stage">
+            {guard?.backendGuardActive
+              ? "Tippy Guard backend armed"
+              : "Waiting for Tippy Guard backend"}
+          </span>
+        </div>
+      ) : null}
       {showEmergency ? (
         <button
           type="button"
