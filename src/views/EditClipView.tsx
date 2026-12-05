@@ -13,15 +13,14 @@ interface EditClipViewProps {
     previewOnly?: boolean,
   ) => Promise<void>;
   onImport?: () => Promise<void>;
-  onAskTippy?: () => void;
 }
 
 const AI_FEATURES = [
-  { id: "auto-edit", title: "Auto Edit", detail: "Cut and pace with Tippy", tone: "hero" },
-  { id: "auto-layout", title: "Auto Layout", detail: "Best format for each platform", tone: "purple" },
-  { id: "remove-silence", title: "Remove Silence", detail: "Cut dead air", tone: "blue" },
-  { id: "title-hook", title: "Title Hook", detail: "Generate attention-grabbing titles", tone: "teal" },
-  { id: "censor", title: "Censor Bad Words", detail: "Blur or bleep profanity", tone: "sky" },
+  { id: "auto-edit", title: "Auto Edit", detail: "Cut and pace with Tippy", tone: "hero", supported: false },
+  { id: "auto-layout", title: "Auto Layout", detail: "Best format for each platform", tone: "purple", supported: true },
+  { id: "remove-silence", title: "Remove Silence", detail: "Cut dead air", tone: "blue", supported: true },
+  { id: "title-hook", title: "Title Hook", detail: "Generate attention-grabbing titles", tone: "teal", supported: true },
+  { id: "censor", title: "Censor Bad Words", detail: "Automatically blur or bleep profanity", tone: "sky", supported: false },
 ] as const;
 
 export function EditClipView({
@@ -34,10 +33,9 @@ export function EditClipView({
   onImport,
 }: EditClipViewProps) {
   return (
-    <section className="workspace edit-clip-view tippy-studio-edit" data-testid="edit-clip-view">
+    <section className="workspace edit-clip-view edit-clip-fidelity" data-testid="edit-clip-view">
       <header className="edit-clip-page-head">
         <div>
-          <p className="eyebrow">Studio</p>
           <h1 data-testid="edit-clip-title">Edit Clip</h1>
           <p className="lede">Trim, edit, and enhance your content with Tippy AI.</p>
         </div>
@@ -85,82 +83,113 @@ export function EditClipView({
 
 function EmptyStudioBoard() {
   return (
-    <div className="panel editor edit-clip-studio" data-testid="editor">
-      <div className="edit-clip-stage">
-        <div className="edit-clip-previews">
-          <div className="edit-preview-pane horizontal">
-            <p className="section-label">Source · 16:9</p>
-            <div className="editor-stage edit-preview-empty">
-              <div className="crop-box facecam" aria-hidden="true">
-                <span>Facecam</span>
+    <div className="panel editor edit-clip-studio fidelity-board" data-testid="editor">
+      <div className="fidelity-body">
+        <div className="fidelity-main">
+          <div className="fidelity-upper">
+            <div className="fidelity-preview-stack">
+              <div className="edit-clip-previews">
+                <div className="edit-preview-pane horizontal">
+                  <div className="preview-frame-h edit-preview-empty">
+                    <div className="crop-box facecam" aria-hidden="true"><span>Facecam</span></div>
+                    <div className="crop-box gameplay" aria-hidden="true"><span>Gameplay</span></div>
+                    <p className="empty">Import a recording to preview source.</p>
+                  </div>
+                </div>
+                <div className="edit-preview-pane vertical">
+                  <div className="preview-frame-v edit-preview-empty">
+                    <div className="vertical-stack-preview" aria-hidden="true">
+                      <div className="vertical-facecam-slot">Facecam</div>
+                      <div className="vertical-gameplay-slot">Gameplay</div>
+                      <p className="vertical-caption-slot">Captions appear here</p>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="crop-box gameplay" aria-hidden="true">
-                <span>Gameplay</span>
+              <div className="preview-controls-bar">
+                <button type="button" className="ghost" disabled>+ Add Crop</button>
+                <label className="snap-toggle"><input type="checkbox" disabled /> Snap</label>
+                <div className="aspect-presets" role="group" aria-label="Aspect ratio">
+                  {["16:9", "9:16", "1:1", "4:5"].map((ratio) => (
+                    <button key={ratio} type="button" className={ratio === "16:9" ? "ghost on" : "ghost"} disabled>
+                      {ratio}
+                    </button>
+                  ))}
+                </div>
+                <div className="playback-cluster">
+                  <button type="button" className="ghost" disabled>Play</button>
+                  <span>00:00 / 00:00</span>
+                </div>
               </div>
-              <p className="empty">Import a recording to preview source.</p>
             </div>
+            <aside className="ai-inspector" aria-label="AI Features">
+              <p className="section-label">AI Features</p>
+              <div className="ai-feature-cards">
+                {AI_FEATURES.map((feature) => (
+                  <button
+                    key={feature.id}
+                    type="button"
+                    className={`ai-feature-card ${feature.tone}`}
+                    disabled
+                    title={feature.supported ? "Open a project with media to use this action" : "Not wired in this build"}
+                  >
+                    <strong>{feature.title}</strong>
+                    <span>{feature.detail}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="notice">More AI tools</p>
+            </aside>
           </div>
-          <div className="edit-preview-pane vertical">
-            <p className="section-label">Result · 9:16</p>
-            <div className="edit-preview-vertical-frame edit-preview-empty">
-              <div className="vertical-stack-preview" aria-hidden="true">
-                <div className="vertical-facecam-slot">Facecam</div>
-                <div className="vertical-gameplay-slot">Gameplay</div>
-                <p className="vertical-caption-slot">Captions appear here</p>
+          <div className="fidelity-timeline-span">
+            <div className="editor-tools studio-timeline-tools">
+              <button type="button" className="primary" disabled>Split</button>
+              <button type="button" className="primary" disabled>Trim</button>
+              <button type="button" className="ghost" disabled>Delete</button>
+              <button type="button" className="ghost" disabled>Duplicate</button>
+              <label className="timeline-zoom-label">
+                Zoom
+                <input aria-label="Timeline zoom" type="range" min={100} max={400} defaultValue={100} disabled />
+              </label>
+            </div>
+            <div className="timeline-ruler" aria-hidden="true">
+              {["0s", "8s", "16s", "24s", "32s", "40s"].map((mark) => (
+                <span key={mark}>{mark}</span>
+              ))}
+            </div>
+            <div className="timeline-scroll" data-testid="timeline">
+              <div className="timeline">
+                {[
+                  { label: "Text / Stickers", tone: "overlay" },
+                  { label: "Video", tone: "video" },
+                  { label: "Captions", tone: "captions" },
+                  { label: "Main", tone: "main" },
+                ].map((track) => (
+                  <div className={`track sample-track ${track.tone}`} key={track.label}>
+                    <span className="track-meta">
+                      <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
+                      <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+                      {track.label}
+                    </span>
+                    <div className="track-lane">
+                      <em className="sample-clip">
+                        {track.tone === "main" ? "Thumbnails after import" : "Empty"}
+                      </em>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
         </div>
-        <aside className="edit-clip-rail ai-features-panel" aria-label="AI Features">
-          <p className="section-label">AI Features</p>
-          <div className="ai-feature-cards">
-            {AI_FEATURES.map((feature) => (
-              <button
-                key={feature.id}
-                type="button"
-                className={`ai-feature-card ${feature.tone}`}
-                disabled
-                title="Open a project to use this Tippy action"
-              >
-                <strong>{feature.title}</strong>
-                <span>{feature.detail}</span>
-              </button>
-            ))}
-          </div>
-          <p className="notice">More AI tools unlock after media is imported.</p>
+        <aside className="edit-utility-rail" aria-label="Contextual tools">
+          {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
+            <button key={label} type="button" className="ghost" disabled title={label}>
+              {label.slice(0, 2)}
+            </button>
+          ))}
         </aside>
       </div>
-
-      <div className="editor-tools edit-clip-toolbar studio-timeline-tools">
-        <button type="button" className="primary" disabled>Split</button>
-        <button type="button" className="primary" disabled>Trim</button>
-        <button type="button" className="ghost" disabled>Delete</button>
-        <button type="button" className="ghost" disabled>Duplicate</button>
-        <span className="editor-keys">16:9 · 9:16 · 1:1 · 4:5</span>
-      </div>
-
-      <div className="timeline-scroll empty-timeline" style={{ height: 168 }}>
-        <div className="timeline" data-testid="timeline">
-          {[
-            { label: "Text / Stickers", tone: "overlay" },
-            { label: "Video", tone: "video" },
-            { label: "Captions", tone: "captions" },
-            { label: "Main", tone: "main" },
-          ].map((track) => (
-            <div className={`track sample-track ${track.tone}`} key={track.label}>
-              <span>{track.label}</span>
-              <div className="track-lane">
-                <em className="sample-clip">{track.tone === "main" ? "Thumbnails appear after import" : "Empty"}</em>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-      <aside className="edit-utility-rail" aria-label="Editor tools">
-        {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
-          <button key={label} type="button" className="ghost" disabled title={label}>{label[0]}</button>
-        ))}
-      </aside>
     </div>
   );
 }

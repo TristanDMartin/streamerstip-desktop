@@ -277,9 +277,46 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
 
   if (!sequence) {
     return (
-      <section className={studio ? "panel editor edit-clip-studio" : "panel editor"} data-testid="editor">
-        <p className="section-label">Editor</p>
-        <p className="empty">Import a video to open the timeline.</p>
+      <section className={studio ? "panel editor edit-clip-studio fidelity-board" : "panel editor"} data-testid="editor">
+        {studio ? (
+          <div className="fidelity-body">
+            <div className="fidelity-main">
+              <div className="fidelity-upper">
+                <div className="fidelity-preview-stack">
+                  <div className="edit-clip-previews">
+                    <div className="edit-preview-pane horizontal">
+                      <div className="preview-frame-h edit-preview-empty">
+                        <p className="empty">Import a video to open the timeline.</p>
+                      </div>
+                    </div>
+                    <div className="edit-preview-pane vertical">
+                      <div className="preview-frame-v edit-preview-empty">
+                        <p className="empty">9:16</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <aside className="ai-inspector" aria-label="AI Features">
+                  <p className="section-label">AI Features</p>
+                  <p className="empty">Import media to enable Tippy actions.</p>
+                </aside>
+              </div>
+              <div className="fidelity-timeline-span">
+                <p className="empty">Timeline opens after import.</p>
+              </div>
+            </div>
+            <aside className="edit-utility-rail" aria-label="Contextual tools">
+              {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
+                <button key={label} type="button" className="ghost" disabled title={label}>{label.slice(0, 2)}</button>
+              ))}
+            </aside>
+          </div>
+        ) : (
+          <>
+            <p className="section-label">Editor</p>
+            <p className="empty">Import a video to open the timeline.</p>
+          </>
+        )}
       </section>
     );
   }
@@ -421,98 +458,273 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     </AdaptivePreview>
   );
 
+  if (studio) {
+    const durationLabel = selected
+      ? `${formatDuration(Math.max(0, playhead - selected.timelineInMs))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
+      : `${formatDuration(playhead)} / ${formatDuration(duration)}`;
+    return (
+      <section className="panel editor edit-clip-studio fidelity-board" data-testid="editor">
+        <div className="fidelity-body">
+          <div className="fidelity-main">
+            <div className="fidelity-upper">
+              <div className="fidelity-preview-stack">
+                <div className="edit-clip-previews">
+                  <div className="edit-preview-pane horizontal">
+                    <div className="preview-frame-h">
+                      {sourceStage}
+                      {sequence.editor.crop === "center" ? (
+                        <>
+                          <div className="crop-box facecam" aria-hidden="true"><span>Facecam</span></div>
+                          <div className="crop-box gameplay" aria-hidden="true"><span>Gameplay</span></div>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="edit-preview-pane vertical">
+                    <div className="preview-frame-v">
+                      {verticalPreview && media ? (
+                        sequence.previewPath && previewOrigin ? (
+                          <CompatibleVideo
+                            sourcePath={sequence.previewPath}
+                            className="editor-video"
+                            data-testid="editor-vertical-preview"
+                            controls
+                            preload="metadata"
+                            src={verticalPreview}
+                          />
+                        ) : (
+                          <div className="edit-preview-portrait-proxy" aria-hidden="true">
+                            <img
+                              src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : preview}
+                              alt=""
+                            />
+                            <span>Render composition preview for live 9:16</span>
+                          </div>
+                        )
+                      ) : (
+                        <p className="empty">Vertical output appears after a composition preview.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="preview-controls-bar">
+                  <button
+                    type="button"
+                    className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
+                    data-testid="crop-toggle"
+                    onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
+                  >
+                    + Add Crop
+                  </button>
+                  <label className="snap-toggle">
+                    <input type="checkbox" checked={Boolean(sequence.editor.punchIn)} onChange={() =>
+                      void run({ op: "set_punch_in", enabled: !sequence.editor.punchIn, atMs: Math.round(playhead) })} />
+                    Snap
+                  </label>
+                  <div className="aspect-presets" role="group" aria-label="Aspect ratio">
+                    {["16:9", "9:16", "1:1", "4:5"].map((ratio) => (
+                      <button key={ratio} type="button" className={ratio === "16:9" ? "ghost on" : "ghost"} disabled={ratio !== "16:9" && ratio !== "9:16"}>
+                        {ratio}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="playback-cluster">
+                    <button type="button" className="ghost" onClick={togglePlay}>Play</button>
+                    <span data-testid="editor-clip-duration">{durationLabel}</span>
+                  </div>
+                </div>
+              </div>
+              <aside className="ai-inspector" aria-label="AI Features">
+                <p className="section-label">AI Features</p>
+                <div className="ai-feature-cards">
+                  <button type="button" className="ai-feature-card hero" disabled title="Not wired in this build">
+                    <strong>Auto Edit</strong>
+                    <span>Cut and pace with Tippy</span>
+                  </button>
+                  <button type="button" className="ai-feature-card purple" onClick={() =>
+                    void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
+                    <strong>Auto Layout</strong>
+                    <span>Best format for each platform</span>
+                  </button>
+                  <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
+                    onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
+                    <strong>Remove Silence</strong>
+                    <span>Cut dead air</span>
+                  </button>
+                  <button type="button" className="ai-feature-card teal"
+                    onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
+                    <strong>Title Hook</strong>
+                    <span>Generate attention-grabbing titles</span>
+                  </button>
+                  <button type="button" className="ai-feature-card sky" disabled title="Not wired in this build">
+                    <strong>Censor Bad Words</strong>
+                    <span>Automatically blur or bleep profanity</span>
+                  </button>
+                </div>
+                <p className="notice">More AI tools</p>
+                <p className="section-label">Detected moments</p>
+                <ul className="edit-moment-list">
+                  {moments.length === 0 ? (
+                    <li className="empty">Moments appear after the scout pass.</li>
+                  ) : (
+                    moments.map((moment) => (
+                      <li key={moment.momentId}>
+                        <button type="button" className="edit-moment-card" onClick={() => seek(moment.startMs)}>
+                          <strong>{moment.category}</strong>
+                          <span>{formatDuration(moment.startMs)} · {moment.quote.slice(0, 48)}</span>
+                        </button>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </aside>
+            </div>
+            <div className="fidelity-timeline-span">
+              <div className="editor-tools studio-timeline-tools">
+                <button type="button" className="primary" data-testid="split-clip" disabled={!selected}
+                  onClick={() => selected && void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) })}>
+                  Split
+                </button>
+                <button type="button" className="primary" disabled={!selected || sourceDuration < 40}
+                  onClick={() => selected && commitTrim(trimStart, trimEnd)}>
+                  Trim
+                </button>
+                <button type="button" className="ghost" data-testid="delete-clip" disabled={!selected}
+                  onClick={() => selected && void run({ op: "delete", clipId: selected.clipId })}>
+                  Delete
+                </button>
+                <button type="button" className="ghost" disabled title="Not wired as a separate editor op in this build">
+                  Duplicate
+                </button>
+                <button type="button" className="ghost" data-testid="undo-edit" onClick={() => void run({ op: "undo" })}>Undo</button>
+                <button type="button" className="ghost" disabled={!sequence.editor.redo?.length}
+                  onClick={() => void run({ op: "redo" })}>Redo</button>
+                <label className="timeline-zoom-label">
+                  Zoom
+                  <input aria-label="Timeline zoom" type="range" min={100} max={400} step={25} value={timelineZoom}
+                    onChange={(event) => setTimelineZoom(event.currentTarget.valueAsNumber)} />
+                </label>
+                <label className="timeline-zoom-label">
+                  Height
+                  <input aria-label="Timeline height" type="range" min={140} max={480} value={timelineHeight}
+                    onChange={(event) => setTimelineHeight(event.currentTarget.valueAsNumber)} />
+                </label>
+                <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
+                  onClick={() => void exportSequence("horizontal")}>Export H</button>
+                <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                  onClick={() => void exportSequence("vertical")}>Export V</button>
+                <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                  onClick={() => void exportSequence("vertical", true)}>Compose Vertical</button>
+              </div>
+              <div className="timeline-ruler" aria-hidden="true">
+                {[0, 0.2, 0.4, 0.6, 0.8, 1].map((ratio) => (
+                  <span key={ratio}>{formatDuration(Math.round(duration * ratio))}</span>
+                ))}
+              </div>
+              <div className="timeline-scroll" style={{ height: timelineHeight }} data-testid="timeline">
+                <div className="timeline" style={{ minWidth: `${timelineZoom}%` }}>
+                  <div className="playhead-line" style={{ left: `${duration ? (playhead / duration) * 100 : 0}%` }} />
+                  {sequence.editor.overlayText ? (
+                    <TrackLane
+                      label="Text / Stickers"
+                      clips={[]}
+                      duration={duration}
+                      selectedId=""
+                      transition=""
+                      caption={{ startMs: sequence.editor.overlayStartMs, endMs: sequence.editor.overlayEndMs, text: sequence.editor.overlayText }}
+                      onSelect={(_clipId, ms) => seek(ms)}
+                    />
+                  ) : (
+                    <div className="track sample-track overlay">
+                      <span className="track-meta">
+                        <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
+                        <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+                        Text / Stickers
+                      </span>
+                      <div className="track-lane" />
+                    </div>
+                  )}
+                  {TRACKS.filter((track) => track.id === "v1" || (track.id === "a1" && Boolean(media?.probe?.audioCodec))).map((track) => (
+                    <TrackLane
+                      key={track.id}
+                      label={track.label}
+                      clips={clips.filter((clip) => clip.track === track.id)}
+                      duration={duration}
+                      selectedId={selected?.clipId ?? ""}
+                      transition={track.id === "v1" ? sequence.editor.transition : ""}
+                      onSelect={(clipId, ms) => {
+                        setSelectedId(clipId);
+                        seek(ms);
+                      }}
+                    />
+                  ))}
+                  {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
+                    const layer = composition[key];
+                    return layer ? (
+                      <div className="track" key={key}>
+                        <span className="track-meta">
+                          <button type="button" className="ghost track-icon" aria-label="Visibility"
+                            onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
+                            {key === "cameraSource" ? (layer.hidden ? "◌" : "◉") : (layer.muted ? "◌" : "◉")}
+                          </button>
+                          <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+                          {label}
+                        </span>
+                        <div className="track-lane layer-lane">
+                          <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
+                        </div>
+                      </div>
+                    ) : null;
+                  })}
+                  <TrackLane
+                    label="Captions"
+                    clips={[]}
+                    duration={duration}
+                    selectedId=""
+                    transition=""
+                    caption={caption}
+                    onSelect={(_clipId, ms) => seek(ms)}
+                  />
+                  {media && media.waveform.length > 0 ? <Waveform peaks={media.waveform} progress={playhead / duration} /> : null}
+                </div>
+              </div>
+              {note ? <p className="editor-note">{note}</p> : null}
+              <details className="editor-inspector fidelity-advanced">
+                <summary>Advanced edit controls</summary>
+                {toolbar}
+                <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
+                <p className="editor-version" data-testid="editor-version">
+                  {latest ? latest.label : "No saved version yet"}
+                </p>
+              </details>
+            </div>
+          </div>
+          <aside className="edit-utility-rail" aria-label="Contextual tools">
+            {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
+              <button key={label} type="button" className="ghost" title={label} disabled={label !== "AI" && label !== "Captions" && label !== "Layouts"}>
+                {label.slice(0, 2)}
+              </button>
+            ))}
+            <button type="button" className="ghost" title="Save version" data-testid="save-version"
+              onClick={() => void run({ op: "save_version" })}>Sv</button>
+            <button type="button" className="ghost" title="Export horizontal"
+              disabled={exporting || primaryClips.length === 0}
+              onClick={() => void exportSequence("horizontal")}>Ex</button>
+          </aside>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className={studio ? "panel editor edit-clip-studio" : "panel editor"} data-testid="editor">
+    <section className="panel editor" data-testid="editor">
       <div className="editor-head">
-        <p className="section-label">{studio ? "Edit Clip workspace" : "Editor"}</p>
+        <p className="section-label">Editor</p>
         <p className="editor-version" data-testid="editor-version">
           {latest ? latest.label : "No saved version yet"}
         </p>
       </div>
-      {studio ? (
-        <div className="edit-clip-stage">
-          <div className="edit-clip-previews">
-            <div className="edit-preview-pane horizontal">
-              <p className="section-label">Horizontal</p>
-              {sourceStage}
-            </div>
-            <div className="edit-preview-pane vertical">
-              <p className="section-label">Vertical</p>
-              <div className="edit-preview-vertical-frame">
-                {verticalPreview && media ? (
-                  sequence.previewPath && previewOrigin ? (
-                    <CompatibleVideo
-                      sourcePath={sequence.previewPath}
-                      className="editor-video"
-                      data-testid="editor-vertical-preview"
-                      controls
-                      preload="metadata"
-                      src={verticalPreview}
-                    />
-                  ) : (
-                    <div className="edit-preview-portrait-proxy" aria-hidden="true">
-                      <img
-                        src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : preview}
-                        alt=""
-                      />
-                      <span>Render composition preview for live 9:16</span>
-                    </div>
-                  )
-                ) : (
-                  <p className="empty">Vertical output appears after a composition preview.</p>
-                )}
-              </div>
-            </div>
-          </div>
-          <aside className="edit-clip-rail" aria-label="Output and AI tools">
-            <div className="ai-feature-cards">
-              <button type="button" className="ai-feature-card hero" onClick={() =>
-                void run({ op: "set_punch_in", enabled: !sequence.editor.punchIn, atMs: Math.round(playhead) })}>
-                <strong>Auto Edit</strong>
-                <span>Cut and pace with Tippy</span>
-              </button>
-              <button type="button" className="ai-feature-card purple" onClick={() =>
-                void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
-                <strong>Auto Layout</strong>
-                <span>Best format for each platform</span>
-              </button>
-              <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
-                onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
-                <strong>Remove Silence</strong>
-                <span>Cut dead air</span>
-              </button>
-              <button type="button" className="ai-feature-card teal"
-                onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
-                <strong>Title Hook</strong>
-                <span>Generate attention-grabbing titles</span>
-              </button>
-              <button type="button" className="ai-feature-card sky" disabled={exporting || primaryClips.length === 0}
-                onClick={() => void exportSequence("vertical", true)}>
-                <strong>Compose Vertical</strong>
-                <span>Render 9:16 preview</span>
-              </button>
-            </div>
-            <p className="section-label">AI Features</p>
-            <p className="section-label">Detected moments</p>
-            <ul className="edit-moment-list">
-              {moments.length === 0 ? (
-                <li className="empty">Moments appear after the scout pass.</li>
-              ) : (
-                moments.map((moment) => (
-                  <li key={moment.momentId}>
-                    <button type="button" className="edit-moment-card" onClick={() => seek(moment.startMs)}>
-                      <strong>{moment.category}</strong>
-                      <span>{formatDuration(moment.startMs)} · {moment.quote.slice(0, 48)}</span>
-                    </button>
-                  </li>
-                ))
-              )}
-            </ul>
-          </aside>
-        </div>
-      ) : (
-        sourceStage
-      )}
+      {sourceStage}
       {toolbar}
       <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
       <details className="editor-inspector"><summary>Caption timing, title and audio level</summary>
