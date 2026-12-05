@@ -82,6 +82,33 @@ pub fn save_state(data_dir: &Path, state: &GuardPersistedState) -> DesktopResult
     write_json(&state_path(data_dir), state).map_err(DesktopError::from)
 }
 
+/// Normalize TIPPY_RESOURCE_PROFILE / UI profile ids to Guard persisted values.
+pub fn normalize_profile(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "automatic" => Some("automatic"),
+        "streaming_safe" | "streamingsafe" => Some("streaming_safe"),
+        "lightweight" => Some("lightweight"),
+        "balanced" => Some("balanced"),
+        "high_performance" | "highperformance" => Some("high_performance"),
+        _ => None,
+    }
+}
+
+/// Apply TIPPY_RESOURCE_PROFILE when present so idle Preview launches match the env.
+pub fn apply_env_profile(state: &mut GuardPersistedState) -> bool {
+    let Ok(raw) = std::env::var("TIPPY_RESOURCE_PROFILE") else {
+        return false;
+    };
+    let Some(profile) = normalize_profile(&raw) else {
+        return false;
+    };
+    if state.profile == profile {
+        return false;
+    }
+    state.profile = profile.to_string();
+    true
+}
+
 /// Called on app setup before any auto-work. Marks unclean exit if prior session
 /// left the intensive marker / had running jobs settled.
 pub fn on_crash_safe_startup(data_dir: &Path, recovered_projects: usize) -> GuardPersistedState {
@@ -103,6 +130,7 @@ pub fn on_crash_safe_startup(data_dir: &Path, recovered_projects: usize) -> Guar
             ));
         }
     }
+    let _ = apply_env_profile(&mut state);
     state.updated_at = now_iso();
     let _ = save_state(data_dir, &state);
     state
@@ -381,6 +409,20 @@ mod tests {
         assert_eq!(snap.level, "crash_recovery");
         assert!(snap.intensive_blocked);
         assert!(!snap.processing_allowed);
+    }
+
+    #[test]
+    fn env_resource_profile_overrides_default_on_startup() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-env-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("TIPPY_RESOURCE_PROFILE", "streaming_safe");
+        let state = on_crash_safe_startup(&dir, 0);
+        assert_eq!(state.profile, "streaming_safe");
+        std::env::remove_var("TIPPY_RESOURCE_PROFILE");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
