@@ -394,21 +394,13 @@ impl MediaEngine for FfmpegMediaEngine {
             return Err(err);
         }
         let font = caption_font();
-        let burn = !captions.is_empty() && font.is_some();
-        if !vertical && !burn {
-            let moved = fs::rename(&intermediate, output);
-            let _ = fs::remove_dir_all(&scratch);
-            moved.map_err(|err| MediaError::Message(err.to_string()))?;
-            progress(1.0);
-            return Ok(());
-        }
         let mut filters = Vec::new();
         if vertical {
             filters.push(
                 "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280".to_string(),
             );
         }
-        if let Some(font) = font {
+        if let Some(font) = font.as_ref() {
             for (index, caption) in captions.iter().enumerate() {
                 if caption.end_ms <= caption.start_ms || caption.text.trim().is_empty() {
                     continue;
@@ -420,27 +412,23 @@ impl MediaEngine for FfmpegMediaEngine {
                 let end = caption.end_ms as f64 / 1000.0;
                 filters.push(format!(
                     "drawtext=fontfile={}:textfile={}:expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-text_h-200:enable='between(t\\,{start:.3}\\,{end:.3})'",
-                    escape_filter_path(&font),
+                    escape_filter_path(font),
                     escape_filter_path(&text_path),
                 ));
             }
         }
-        if filters.is_empty() {
-            let moved = fs::rename(&intermediate, output);
-            let _ = fs::remove_dir_all(&scratch);
-            moved.map_err(|err| MediaError::Message(err.to_string()))?;
-            progress(1.0);
-            return Ok(());
-        }
+        // Always re-encode through the Director playback path so finished shorts
+        // open without a separate Prepare Playback click.
         let duration_ms = segments
             .iter()
             .map(|segment| segment.end_ms.saturating_sub(segment.start_ms))
             .sum();
         let mut args = base_args(&intermediate);
-        args.push("-vf".into());
-        args.push(filters.join(","));
-        args.extend(encode_args(has_audio, 5));
-        args.extend(["-movflags".into(), "+faststart".into()]);
+        if !filters.is_empty() {
+            args.push("-vf".into());
+            args.push(filters.join(","));
+        }
+        args.extend(playback_encode_args(has_audio));
         args.push(output.display().to_string());
         let result = run_ffmpeg(&args, duration_ms, progress);
         let _ = fs::remove_dir_all(&scratch);
@@ -664,6 +652,10 @@ impl FfmpegMediaEngine {
 
 fn caption_font() -> Option<PathBuf> {
     const CANDIDATES: &[&str] = &[
+        r"C:\Windows\Fonts\arialbd.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -675,11 +667,14 @@ fn caption_font() -> Option<PathBuf> {
 }
 
 fn escape_filter_path(path: &Path) -> String {
-    path.display()
+    // Quote + escape so Windows drive colons survive FFmpeg filter option parsing.
+    let escaped = path
+        .display()
         .to_string()
-        .replace('\\', "\\\\")
-        .replace(':', "\\:")
+        .replace('\\', "/")
         .replace('\'', "\\'")
+        .replace(':', "\\:");
+    format!("'{escaped}'")
 }
 
 fn ffmpeg_thread_limit() -> usize {
@@ -724,6 +719,37 @@ fn encode_args(has_audio: bool, quality: u8) -> Vec<String> {
     } else {
         args.push("-an".into());
     }
+    args
+}
+
+/// Playback-compatible encode shared with Director proxies.
+/// Windows uses Media Foundation H.264; elsewhere keeps LGPL mpeg4+AAC.
+fn playback_encode_args(has_audio: bool) -> Vec<String> {
+    if cfg!(windows) {
+        let mut args = vec![
+            "-c:v".into(),
+            "h264_mf".into(),
+            "-b:v".into(),
+            "4M".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+        ];
+        if has_audio {
+            args.extend([
+                "-c:a".into(),
+                AUDIO_CODEC.into(),
+                "-b:a".into(),
+                "128k".into(),
+            ]);
+        } else {
+            args.push("-an".into());
+        }
+        return args;
+    }
+    let mut args = encode_args(has_audio, 5);
+    args.extend(["-movflags".into(), "+faststart".into()]);
     args
 }
 
@@ -1281,7 +1307,7 @@ mod tests {
     }
 
     #[test]
-    fn vertical_short_is_mpeg4_aac_and_portrait() {
+    fn vertical_short_is_playback_compatible_and_portrait() {
         let status = FfmpegMediaEngine::status();
         assert!(status.ready, "{}", status.message);
         let dir =
@@ -1310,12 +1336,56 @@ mod tests {
             )
             .unwrap();
         let probe = engine.probe(&output).unwrap();
-        assert_eq!(probe.video_codec, "mpeg4");
+        let expected_codec = if cfg!(windows) { "h264" } else { "mpeg4" };
+        assert_eq!(probe.video_codec, expected_codec);
         assert_eq!(probe.audio_codec, "aac");
         assert_eq!(probe.width, 720);
         assert_eq!(probe.height, 1280);
         assert!(probe.duration_ms > 400);
         assert!(output.metadata().unwrap().len() > 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn horizontal_and_vertical_shorts_share_duration() {
+        let status = FfmpegMediaEngine::status();
+        assert!(status.ready, "{}", status.message);
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-short-sync-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("bars.mp4");
+        render_color_bars(&source).unwrap();
+        let engine = FfmpegMediaEngine;
+        let captions = [ShortCaption {
+            start_ms: 100,
+            end_ms: 900,
+            text: "Shared edit".into(),
+        }];
+        let segments = [RenderSegment {
+            path: source.clone(),
+            start_ms: 0,
+            end_ms: 1_200,
+        }];
+        let horizontal = dir.join("horizontal.mp4");
+        let vertical = dir.join("vertical.mp4");
+        engine
+            .render_short(&segments, &captions, false, &horizontal, true, &mut |_| {})
+            .unwrap();
+        engine
+            .render_short(&segments, &captions, true, &vertical, true, &mut |_| {})
+            .unwrap();
+        let h = engine.probe(&horizontal).unwrap();
+        let v = engine.probe(&vertical).unwrap();
+        let expected_codec = if cfg!(windows) { "h264" } else { "mpeg4" };
+        assert_eq!(h.video_codec, expected_codec);
+        assert_eq!(v.video_codec, expected_codec);
+        assert_eq!(h.audio_codec, "aac");
+        assert_eq!(v.audio_codec, "aac");
+        assert!((h.duration_ms as i64 - v.duration_ms as i64).abs() < 250);
+        assert_eq!(v.width, 720);
+        assert_eq!(v.height, 1280);
         let _ = fs::remove_dir_all(dir);
     }
 

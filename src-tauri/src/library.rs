@@ -544,7 +544,52 @@ impl LibraryStore {
                 None,
             );
         }
+        for sequence in &project.sequences {
+            let Some(path) = sequence.preview_path.as_deref() else {
+                continue;
+            };
+            if path.trim().is_empty() {
+                continue;
+            }
+            let title = Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| sequence.name.clone());
+            self.upsert_path(
+                KIND_EXPORT,
+                &title,
+                path,
+                Some(&project.project_id),
+                sequence.clips.first().map(|clip| clip.media_id.as_str()),
+                None,
+                None,
+                None,
+            );
+        }
         self.persist()
+    }
+
+    pub fn apply_probe_metadata(
+        &mut self,
+        source_path: &str,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+    ) -> DesktopResult<bool> {
+        let Some(existing) = self
+            .catalog
+            .items
+            .iter_mut()
+            .find(|item| item.kind != "encounter" && same_path(&item.source_path, source_path))
+        else {
+            return Ok(false);
+        };
+        existing.width = Some(width);
+        existing.height = Some(height);
+        existing.duration_ms = Some(duration_ms);
+        existing.aspect = aspect_from_dimensions(Some(width), Some(height));
+        self.persist()?;
+        Ok(true)
     }
 
     fn upsert_path(

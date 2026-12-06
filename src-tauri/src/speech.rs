@@ -40,18 +40,21 @@ impl WhisperCli {
             .map(PathBuf::from)
             .filter(|path| path.is_file())
             .or_else(|| {
-                let mut candidates = vec![
-                    PathBuf::from("/usr/local/share/tippy/ggml-tiny.en.bin"),
-                    PathBuf::from("/usr/share/tippy/ggml-tiny.en.bin"),
-                ];
+                let mut candidates = Vec::new();
+                if let Some(runtime) = std::env::var_os("TIPPY_PACKAGED_RUNTIME") {
+                    candidates.push(
+                        PathBuf::from(runtime).join("models/whisper/ggml-tiny.en.bin"),
+                    );
+                }
                 for key in ["HOME", "USERPROFILE"] {
                     if let Some(home) = std::env::var_os(key) {
-                        candidates.insert(
-                            0,
+                        candidates.push(
                             PathBuf::from(home).join(".local/share/tippy/ggml-tiny.en.bin"),
                         );
                     }
                 }
+                candidates.push(PathBuf::from("/usr/local/share/tippy/ggml-tiny.en.bin"));
+                candidates.push(PathBuf::from("/usr/share/tippy/ggml-tiny.en.bin"));
                 candidates.into_iter().find(|path| path.is_file())
             });
         Self {
@@ -402,6 +405,9 @@ fn which_first(names: &[&str]) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
+    }
+    if let Some(runtime) = std::env::var_os("TIPPY_PACKAGED_RUNTIME") {
+        dirs.insert(0, PathBuf::from(runtime).join("bin"));
     }
     for key in ["HOME", "USERPROFILE"] {
         if let Some(home) = std::env::var_os(key) {

@@ -93,6 +93,11 @@ pub fn configure() {
     env::set_var("HUGGINGFACE_HUB_CACHE", runtime.join("models/huggingface/hub"));
     env::set_var("HF_HUB_OFFLINE", "1");
     env::set_var("TRANSFORMERS_OFFLINE", "1");
+    // Scout / Shorts local transcription (whisper.cpp), same stack as speech.rs.
+    let whisper_model = runtime.join("models/whisper/ggml-tiny.en.bin");
+    if whisper_model.is_file() && env::var_os("TIPPY_WHISPER_MODEL").is_none() {
+        env::set_var("TIPPY_WHISPER_MODEL", &whisper_model);
+    }
 }
 
 #[cfg(test)]

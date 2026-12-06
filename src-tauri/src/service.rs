@@ -1306,6 +1306,25 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                         .iter()
                         .any(|moment_id| moment_id == &sequence.moment_id)
             });
+            for sequence in &sequences {
+                let Some(path) = sequence.preview_path.as_ref() else {
+                    continue;
+                };
+                let already = project
+                    .exports
+                    .iter()
+                    .any(|export| export.path == *path);
+                if already {
+                    continue;
+                }
+                project.exports.push(ExportRecord {
+                    export_id: new_id("exp"),
+                    media_id: media_id.into(),
+                    path: path.clone(),
+                    created_at: now_iso(),
+                    sequence_id: sequence.sequence_id.clone(),
+                });
+            }
             project.sequences.extend(sequences);
         }
         Execution::Preview { sequence_id, path } => {
@@ -2006,8 +2025,34 @@ pub fn search_library(state: &AppState, query: &str) -> DesktopResult<LibrarySna
 
 pub fn index_project_media(state: &AppState, project_id: &str) -> DesktopResult<LibrarySnapshot> {
     let store = lock(&state.store);
+    let project = store.load_project(project_id)?;
     let mut library = lock(&state.library);
-    crate::library::index_project(&store, &mut library, project_id)
+    let snapshot = crate::library::index_project(&store, &mut library, project_id)?;
+    let mut changed = false;
+    let mut paths: Vec<String> = project
+        .exports
+        .iter()
+        .map(|export| export.path.clone())
+        .collect();
+    for sequence in &project.sequences {
+        if let Some(path) = &sequence.preview_path {
+            if !paths.iter().any(|existing| existing == path) {
+                paths.push(path.clone());
+            }
+        }
+    }
+    for path in paths {
+        let Ok(probe) = state.engine.probe(Path::new(&path)) else {
+            continue;
+        };
+        if library.apply_probe_metadata(&path, probe.width, probe.height, probe.duration_ms)? {
+            changed = true;
+        }
+    }
+    if changed {
+        return Ok(library.snapshot());
+    }
+    Ok(snapshot)
 }
 
 pub fn enqueue_plan(project: &mut Project, media_id: &str, nodes: &[TaskNode]) -> Vec<String> {

@@ -216,28 +216,18 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         pieces
     };
     let media_id = moment.media_id.clone();
-    let original = Sequence {
-        sequence_id: new_id("seq"),
-        name: format!("Short {rank} · Original"),
-        clips: vec![SequenceClip {
+    // Both formats share the same selected editorial clip boundaries and captions.
+    // Aspect / crop differs; timing does not unless the creator later edits one side.
+    let clips: Vec<SequenceClip> = pieces
+        .iter()
+        .map(|piece| SequenceClip {
             media_id: media_id.clone(),
-            start_ms: moment.start_ms,
-            end_ms: moment.end_ms,
-        }],
-        moment_id: moment.moment_id.clone(),
-        variation: VARIATION_ORIGINAL.into(),
-        aspect_ratio: ASPECT_SOURCE.into(),
-        caption_theme: String::new(),
-        export_preset: String::new(),
-        captions: Vec::new(),
-        changes: vec![change("original", "Kept this moment as recorded")],
-        preview_path: None,
-        source_start_ms: moment.start_ms,
-        source_end_ms: moment.end_ms,
-        editor: crate::project::EditorState::default(),
-    };
+            start_ms: piece.start_ms,
+            end_ms: piece.end_ms,
+        })
+        .collect();
     let captions = captions_for(&pieces, input.segments);
-    let mut changes = vec![change(
+    let mut shared_changes = vec![change(
         "trim",
         &format!(
             "Trimmed the moment to {}–{}",
@@ -246,49 +236,64 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         ),
     )];
     if removed_ms > 0 {
-        changes.push(change(
+        shared_changes.push(change(
             "silence",
             &format!("Removed {} sec of silence", seconds_label(removed_ms)),
         ));
     }
-    changes.push(change("crop", "Cropped the frame to 9:16"));
     if !captions.is_empty() {
         let noun = if captions.len() == 1 {
             "caption"
         } else {
             "captions"
         };
-        changes.push(change(
+        shared_changes.push(change(
             "captions",
             &format!("Added {} {noun}", captions.len()),
         ));
     }
-    changes.push(change(
+    shared_changes.push(change(
         "theme",
         &format!("Applied the {THEME_BOLD} caption theme"),
     ));
-    changes.push(change(
+    shared_changes.push(change(
         "preset",
         &format!("Set the {PRESET_SHORT} export preset"),
     ));
+    let mut original_changes = shared_changes.clone();
+    original_changes.insert(
+        0,
+        change("original", "Kept source aspect with the selected Tippy edit"),
+    );
+    let mut tippy_changes = shared_changes;
+    tippy_changes.push(change("crop", "Cropped the frame to 9:16"));
+    let original = Sequence {
+        sequence_id: new_id("seq"),
+        name: format!("Short {rank} · Original"),
+        clips: clips.clone(),
+        moment_id: moment.moment_id.clone(),
+        variation: VARIATION_ORIGINAL.into(),
+        aspect_ratio: ASPECT_SOURCE.into(),
+        caption_theme: THEME_BOLD.into(),
+        export_preset: PRESET_SHORT.into(),
+        captions: captions.clone(),
+        changes: original_changes,
+        preview_path: None,
+        source_start_ms: moment.start_ms,
+        source_end_ms: moment.end_ms,
+        editor: crate::project::EditorState::default(),
+    };
     let tippy = Sequence {
         sequence_id: new_id("seq"),
         name: format!("Short {rank} · Tippy / {}", moment.category),
-        clips: pieces
-            .iter()
-            .map(|piece| SequenceClip {
-                media_id: media_id.clone(),
-                start_ms: piece.start_ms,
-                end_ms: piece.end_ms,
-            })
-            .collect(),
+        clips,
         moment_id: moment.moment_id.clone(),
         variation: VARIATION_TIPPY.into(),
         aspect_ratio: ASPECT_VERTICAL.into(),
         caption_theme: THEME_BOLD.into(),
         export_preset: PRESET_SHORT.into(),
         captions,
-        changes,
+        changes: tippy_changes,
         preview_path: None,
         source_start_ms: moment.start_ms,
         source_end_ms: moment.end_ms,
@@ -430,9 +435,12 @@ mod tests {
         assert_eq!(original.name, "Short 2 · Original");
         assert_eq!(tippy.name, "Short 2 · Tippy / Gameplay");
         assert_ne!(original.sequence_id, tippy.sequence_id);
-        assert_eq!(original.clips.len(), 1);
+        assert_eq!(original.clips.len(), tippy.clips.len());
         assert!(tippy.clips.len() > 1);
+        assert_eq!(original.aspect_ratio, "source");
         assert_eq!(tippy.aspect_ratio, "9:16");
+        assert_eq!(original.captions.len(), tippy.captions.len());
+        assert!(!original.captions.is_empty());
         assert_eq!(tippy.caption_theme, "Bold");
         assert_eq!(tippy.export_preset, "Short 9:16");
         assert!(tippy
@@ -452,6 +460,12 @@ mod tests {
             .iter()
             .map(|clip| clip.end_ms.saturating_sub(clip.start_ms))
             .sum();
+        let original_span: u64 = original
+            .clips
+            .iter()
+            .map(|clip| clip.end_ms.saturating_sub(clip.start_ms))
+            .sum();
+        assert_eq!(original_span, tippy_span);
         assert!(tippy_span < 10_000);
     }
 
@@ -466,6 +480,8 @@ mod tests {
             }],
             segments: &[segment(500, 900, "hook")],
         });
+        assert_eq!(undo_last(&mut tippy).as_deref(), Some("crop"));
+        assert_eq!(tippy.aspect_ratio, "source");
         assert_eq!(undo_last(&mut tippy).as_deref(), Some("preset"));
         assert!(tippy.export_preset.is_empty());
         assert_eq!(undo_last(&mut tippy).as_deref(), Some("theme"));
@@ -476,8 +492,6 @@ mod tests {
             .changes
             .iter()
             .any(|change| change.kind == "captions" && change.undone));
-        assert_eq!(undo_last(&mut tippy).as_deref(), Some("crop"));
-        assert_eq!(tippy.aspect_ratio, "source");
         assert_eq!(undo_last(&mut tippy).as_deref(), Some("silence"));
         assert_eq!(tippy.clips.len(), 1);
         assert_eq!(tippy.clips[0].start_ms, 0);
