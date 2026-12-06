@@ -12,7 +12,7 @@ $engine = Join-Path $runtime 'engine'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Preview exe missing' }
 $sha = (Get-FileHash $exe -Algorithm SHA256).Hash
 $engineSha = (git -C $engine rev-parse HEAD).Trim()
-$expectedEngine = '8879b548be31b33b99fbfeb909b279493a3c2929'
+$expectedEngine = 'dbc62b6e100c6b018a5a8c93cbd9d3516082827f'
 if ($engineSha -ne $expectedEngine) { throw "engine SHA mismatch: $engineSha want $expectedEngine" }
 
 $data = Join-Path $env:LOCALAPPDATA 'Tippy Studio Preview Canonical T3'
@@ -21,7 +21,7 @@ $mediaId = 'media_a139cc951b1844218cc0c6656d22820f'
 $momentId = 'enc_job-cd12eba9903e3d162bd40b2cc2dca56c8e5be032bbd8e76b0e026755398f0b45-local-gaming-6500'
 $job = Join-Path $data "projects\$projectId\derived\$mediaId\scanner-work\jobs\cd12eba9903e3d162bd40b2cc2dca56c8e5be032bbd8e76b0e026755398f0b45"
 $projPath = Join-Path $data "projects\$projectId\project.json"
-$outDir = 'C:\Users\Gaming\AppData\Local\Cursor\AgentStores\cursor_agent_stores\bc-a66b173d-b85b-4d96-bac0-47d1fc41d1b3\files\media\t3-render'
+$outDir = 'C:\Users\Gaming\AppData\Local\Cursor\AgentStores\cursor_agent_stores\bc-a66b173d-b85b-4d96-bac0-47d1fc41d1b3\files\media\t3-render-v2'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $log = Join-Path $outDir "t3-render-log-$commit-$stamp.txt"
 function Log([string]$msg) {
