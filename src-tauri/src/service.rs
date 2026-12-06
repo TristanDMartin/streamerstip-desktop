@@ -2774,6 +2774,8 @@ mod tests {
     }
 
     fn state() -> (PathBuf, AppState) {
+        // Keep Guard admission from deferring intensive discovery on busy CI hosts.
+        std::env::set_var("TIPPY_TEST_MEMORY_PERCENT", "40");
         let root =
             std::env::temp_dir().join(format!("tippy-svc-{}", uuid::Uuid::new_v4().simple()));
         let state = AppState::open(
@@ -3101,6 +3103,7 @@ mod tests {
     fn real_ffmpeg_import_round_trip() {
         let engine = FfmpegMediaEngine::status();
         assert!(engine.ready, "{}", engine.message);
+        std::env::set_var("TIPPY_TEST_MEMORY_PERCENT", "40");
         let root =
             std::env::temp_dir().join(format!("tippy-real-{}", uuid::Uuid::new_v4().simple()));
         let state = AppState::open(

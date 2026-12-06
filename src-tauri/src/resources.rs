@@ -91,6 +91,14 @@ pub fn read_host_metrics() -> HostResources {
         sample.commit_percent = None;
         sample.avail_phys_mb = None;
     }
+    // Test-only override so CI hosts reporting ≥92% used memory do not
+    // Tippy-Guard-defer intensive discovery inside unit tests.
+    if let Ok(raw) = std::env::var("TIPPY_TEST_MEMORY_PERCENT") {
+        if let Ok(percent) = raw.parse::<f64>() {
+            sample.memory_percent = Some(percent.clamp(0.0, 100.0));
+            sample.memory_measured = true;
+        }
+    }
     sample.cpu_percent = read_cpu_percent();
     sample
 }
