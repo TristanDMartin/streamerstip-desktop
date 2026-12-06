@@ -55,6 +55,8 @@ export interface TippyGuardSnapshot {
   pressureLevel: GuardPressureLevel;
   suspendProcessing: boolean;
   criticalPressure: boolean;
+  /** Backend emergency popup flag — false after Keep Paused. */
+  emergencyActive: boolean;
   intensiveBlocked: boolean;
   crashRecovery: boolean;
   restartLoopBlocked: boolean;
@@ -79,11 +81,15 @@ export interface EmergencyPauseClaim {
   recoveryState: string | null;
 }
 
+export type EmergencyActionPhase = "idle" | "pending" | "success" | "failure";
+
 export interface EmergencyPauseState extends EmergencyPauseClaim {
   visible: boolean;
   title: typeof TIPPY_GUARD_EMERGENCY_TITLE;
   canResumeSafeMode: boolean;
   protectionSource: GuardProtectionSource;
+  actionPhase?: EmergencyActionPhase;
+  actionMessage?: string | null;
 }
 
 export { RESOURCE_PROFILES, RESOURCE_PROFILE_LABELS, isResourceProfile };
@@ -223,6 +229,7 @@ export function stepTippyGuard(input: {
     pressureLevel,
     suspendProcessing: stepped.decision.suspendProcessing,
     criticalPressure: stepped.decision.criticalPressure,
+    emergencyActive: stepped.decision.criticalPressure,
     intensiveBlocked: stepped.decision.suspendProcessing,
     crashRecovery: pressureLevel === "crash_recovery",
     restartLoopBlocked: false,
@@ -256,11 +263,12 @@ export function buildEmergencyPauseState(input: {
   issue?: string | null;
   recoveryState?: string | null;
 }): EmergencyPauseState {
+  // Popup stays up only for an active emergency (or fallback critical). Crash
+  // recovery alone keeps intensive work blocked via banner, not a modal.
   const visible =
-    input.snapshot.criticalPressure ||
-    input.snapshot.crashRecovery ||
-    input.snapshot.restartLoopBlocked ||
-    (input.snapshot.intensiveBlocked && input.snapshot.backendGuardActive);
+    input.snapshot.emergencyActive ||
+    (input.snapshot.criticalPressure && !input.snapshot.backendGuardActive) ||
+    input.snapshot.restartLoopBlocked;
   const issue =
     input.issue ??
     (visible
@@ -271,7 +279,7 @@ export function buildEmergencyPauseState(input: {
     (input.snapshot.restartLoopBlocked
       ? "Restart-loop lock active"
       : input.snapshot.crashRecovery
-        ? "Crash recovery — manual resume only"
+        ? "Crash recovery — intensive work stays blocked until Resume in Safe Mode"
         : input.snapshot.backendGuardActive
           ? null
           : "Fallback telemetry only");
@@ -292,12 +300,10 @@ export function buildEmergencyPauseState(input: {
       input.checkpointExists === undefined ? null : input.checkpointExists,
     sourceRecordingStatus: input.sourceRecordingStatus ?? null,
     recoveryState,
+    // Allow a Resume attempt whenever backend Guard is live and not restart-loop locked.
+    // Backend admission returns the concrete refusal reason when unsafe.
     canResumeSafeMode:
-      input.snapshot.backendGuardActive &&
-      input.snapshot.canResumeSafeMode &&
-      !input.snapshot.criticalPressure &&
-      !input.snapshot.crashRecovery &&
-      !input.snapshot.restartLoopBlocked,
+      input.snapshot.backendGuardActive && !input.snapshot.restartLoopBlocked,
     protectionSource: input.snapshot.protectionSource,
   };
 }

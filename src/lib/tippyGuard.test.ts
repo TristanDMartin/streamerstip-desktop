@@ -104,7 +104,8 @@ describe("tippyGuard", () => {
     expect(mapped.backendGuardActive).toBe(true);
     expect(mapped.protectionSource).toBe("backend");
     expect(mapped.crashRecovery).toBe(true);
-    expect(mapped.canResumeSafeMode).toBe(false);
+    expect(mapped.emergencyActive).toBe(true);
+    expect(mapped.canResumeSafeMode).toBe(true);
     const emergency = buildEmergencyPauseState({
       snapshot: mapped,
       processingStopped: true,
@@ -112,9 +113,34 @@ describe("tippyGuard", () => {
       issue: remote.lastIssue,
     });
     expect(emergency.visible).toBe(true);
+    expect(emergency.canResumeSafeMode).toBe(true);
     expect(emergency.processingStopped).toBe(true);
     expect(emergency.workersTerminated).toBe(true);
     expect(emergency.recoveryState).toContain("Crash recovery");
+    expect(protectionBanner(mapped)).toContain("unexpected stop");
+  });
+
+  it("hides emergency popup after Keep Paused while crash recovery stays blocked", () => {
+    const remote: BackendGuardSnapshot = {
+      schemaVersion: 1,
+      policy: "tippy.guard.v1",
+      profile: "streaming_safe",
+      level: "crash_recovery",
+      crashRecovery: true,
+      emergencyActive: false,
+      processingAllowed: false,
+      intensiveBlocked: true,
+      restartLoopBlocked: false,
+      uncleanExitCount: 1,
+      lastIssue: "Tippy restarted after an unexpected stop. Intensive work stays paused.",
+      lastHeartbeatAt: "2026-12-05T21:00:00.000Z",
+      message: "Tippy restarted after an unexpected stop. Intensive work stays paused.",
+    };
+    const mapped = snapshotFromBackend(remote);
+    const emergency = buildEmergencyPauseState({ snapshot: mapped });
+    expect(emergency.visible).toBe(false);
+    expect(mapped.intensiveBlocked).toBe(true);
+    expect(mapped.crashRecovery).toBe(true);
     expect(protectionBanner(mapped)).toContain("unexpected stop");
   });
 

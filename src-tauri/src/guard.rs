@@ -188,6 +188,21 @@ pub struct GuardSnapshotDto {
     pub pressure_level: String,
 }
 
+/// Live recovery claims for the emergency popup — never invent "verified".
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardRecoveryStatusDto {
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub stage: Option<String>,
+    pub last_verified_progress: Option<u32>,
+    pub processing_stopped: bool,
+    pub workers_terminated: bool,
+    pub checkpoint_exists: bool,
+    pub source_recording_status: String,
+    pub recovery_state: String,
+}
+
 fn state_path(data_dir: &Path) -> PathBuf {
     data_dir.join(GUARD_STATE_FILE)
 }
@@ -286,11 +301,164 @@ pub fn set_profile(data_dir: &Path, profile: &str) -> DesktopResult<GuardPersist
 
 pub fn acknowledge_emergency(data_dir: &Path) -> DesktopResult<GuardPersistedState> {
     let mut state = load_state(data_dir);
-    // Acknowledgement dismisses the popup flag only; crash_recovery / restart loop stay until cleared.
-    state.emergency_active = state.crash_recovery || state.restart_loop_blocked;
+    // Keep Paused: dismiss the emergency popup only. Crash recovery / restart-loop
+    // locks stay so intensive work remains blocked until Resume Safe Mode clears them.
+    state.emergency_active = false;
     state.updated_at = now_iso();
     save_state(data_dir, &state)?;
     Ok(state)
+}
+
+/// Resume intensive work in Streaming Safe after real admission checks.
+/// Never clears restart-loop lock. Refuses when live host pressure is high/critical.
+pub fn resume_safe_mode(data_dir: &Path) -> DesktopResult<GuardPersistedState> {
+    let state = load_state(data_dir);
+    if state.restart_loop_blocked {
+        return Err(DesktopError::Message(
+            "Restart-loop protection is still active. Tippy Guard will not resume intensive work until the host is stable and the lock is cleared."
+                .into(),
+        ));
+    }
+    #[cfg(test)]
+    let live = match state.pressure_level.as_str() {
+        "critical" => PressureBand::Critical,
+        "high" => PressureBand::High,
+        "elevated" => PressureBand::Elevated,
+        _ => PressureBand::Normal,
+    };
+    #[cfg(not(test))]
+    let (live, host) = {
+        let host = resources::read_host_metrics();
+        let live = resources::classify_pressure(
+            host.memory_percent,
+            host.commit_percent,
+            host.avail_phys_mb,
+        );
+        (live, host)
+    };
+    if matches!(live, PressureBand::High | PressureBand::Critical) {
+        #[cfg(test)]
+        {
+            return Err(DesktopError::Message(format!(
+                "Host pressure is {}. Tippy Guard refused Resume in Safe Mode.",
+                live.as_str()
+            )));
+        }
+        #[cfg(not(test))]
+        {
+            return Err(DesktopError::Message(format!(
+                "Host pressure is {} (memory={:?}%, commit={:?}%, avail={:?} MB). Tippy Guard refused Resume in Safe Mode.",
+                live.as_str(),
+                host.memory_percent,
+                host.commit_percent,
+                host.avail_phys_mb
+            )));
+        }
+    }
+    if matches!(state.pressure_level.as_str(), "high" | "critical") {
+        return Err(DesktopError::Message(format!(
+            "Persisted Tippy Guard pressure is still {}. Wait for pressure to clear, then try Resume in Safe Mode again.",
+            state.pressure_level
+        )));
+    }
+    set_profile(data_dir, "streaming_safe")?;
+    clear_crash_recovery(data_dir)
+}
+
+/// Probe live recovery claims for the emergency popup (no invented "verified").
+pub fn recovery_status(projects: &[Project]) -> GuardRecoveryStatusDto {
+    let workers_alive = sidecar::any_worker_alive();
+    let paused_or_running: Vec<&Project> = projects
+        .iter()
+        .filter(|project| {
+            project.jobs.iter().any(|job| {
+                matches!(
+                    job.state,
+                    JobState::Running | JobState::Paused | JobState::Queued
+                )
+            })
+        })
+        .collect();
+    let focus = paused_or_running
+        .iter()
+        .rev()
+        .find(|project| {
+            project
+                .jobs
+                .iter()
+                .any(|job| matches!(job.state, JobState::Paused | JobState::Running))
+        })
+        .copied()
+        .or_else(|| projects.last());
+    let (project_id, project_name, stage, progress, checkpoint, source) = if let Some(project) = focus
+    {
+        let job = project
+            .jobs
+            .iter()
+            .rev()
+            .find(|job| matches!(job.state, JobState::Paused | JobState::Running))
+            .or_else(|| project.jobs.last());
+        let stage = job.map(|job| job.message.clone()).filter(|m| !m.trim().is_empty());
+        let progress = job.map(|job| (job.progress * 100.0).round().clamp(0.0, 100.0) as u32);
+        let media = project.media.first();
+        let source = match media {
+            Some(asset) if Path::new(&asset.original_path).is_file() => {
+                format!("Present ({})", asset.file_name)
+            }
+            Some(asset) => format!("Missing ({})", asset.file_name),
+            None => "No source media on project".into(),
+        };
+        let checkpoint = project.media.iter().any(|asset| {
+            asset
+                .proxy_path
+                .as_ref()
+                .is_some_and(|path| Path::new(path).is_file())
+                || !asset.waveform.is_empty()
+                || asset.thumbnail_path.as_ref().is_some_and(|path| Path::new(path).is_file())
+        });
+        (
+            Some(project.project_id.clone()),
+            Some(project.name.clone()),
+            stage,
+            progress,
+            checkpoint,
+            source,
+        )
+    } else {
+        (
+            None,
+            None,
+            None,
+            None,
+            false,
+            "No active project context".into(),
+        )
+    };
+    let recovery_state = {
+        // Caller may overlay crash/restart text; default reflects worker probe.
+        if workers_alive {
+            "Workers still running — intensive work remains paused until cleared".into()
+        } else {
+            "No live Tippy workers detected".into()
+        }
+    };
+    GuardRecoveryStatusDto {
+        project_id,
+        project_name,
+        stage,
+        last_verified_progress: progress,
+        processing_stopped: !workers_alive
+            && focus.is_some_and(|project| {
+                project
+                    .jobs
+                    .iter()
+                    .all(|job| job.state.is_terminal() || matches!(job.state, JobState::Paused))
+            }),
+        workers_terminated: !workers_alive,
+        checkpoint_exists: checkpoint,
+        source_recording_status: source,
+        recovery_state,
+    }
 }
 
 pub fn clear_crash_recovery(data_dir: &Path) -> DesktopResult<GuardPersistedState> {
@@ -769,6 +937,64 @@ mod tests {
             waiting_for_resources: false,
         };
         assert_eq!(evaluate_stall(&signals), StallDecision::ModelLoading);
+    }
+
+    #[test]
+    fn acknowledge_dismisses_popup_while_keeping_crash_recovery() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-ack-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut state = GuardPersistedState::default();
+        state.crash_recovery = true;
+        state.emergency_active = true;
+        state.last_issue = Some("unexpected stop".into());
+        save_state(&dir, &state).unwrap();
+        let next = acknowledge_emergency(&dir).unwrap();
+        assert!(!next.emergency_active, "Keep Paused must dismiss popup");
+        assert!(next.crash_recovery, "intensive lock must remain");
+        let snap = snapshot_dto(&next);
+        assert!(snap.intensive_blocked);
+        assert!(!snap.processing_allowed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_safe_mode_clears_crash_recovery_when_pressure_normal() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-resume-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut state = GuardPersistedState::default();
+        state.crash_recovery = true;
+        state.emergency_active = true;
+        state.pressure_level = "normal".into();
+        save_state(&dir, &state).unwrap();
+        let next = resume_safe_mode(&dir).unwrap();
+        assert!(!next.crash_recovery);
+        assert!(!next.emergency_active);
+        assert_eq!(next.profile, "streaming_safe");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_safe_mode_refuses_restart_loop_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-resume-loop-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut state = GuardPersistedState::default();
+        state.crash_recovery = true;
+        state.restart_loop_blocked = true;
+        save_state(&dir, &state).unwrap();
+        let err = resume_safe_mode(&dir).expect_err("restart loop must refuse resume");
+        assert!(err.to_string().to_lowercase().contains("restart-loop"));
+        let persisted = load_state(&dir);
+        assert!(persisted.crash_recovery);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

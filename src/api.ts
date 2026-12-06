@@ -109,6 +109,30 @@ export async function guardAcknowledgeEmergency(): Promise<BackendGuardSnapshot 
   }
 }
 
+export async function guardResumeSafeMode(): Promise<BackendGuardSnapshot> {
+  return invoke<BackendGuardSnapshot>("guard_resume_safe_mode");
+}
+
+export interface GuardRecoveryStatus {
+  projectId: string | null;
+  projectName: string | null;
+  stage: string | null;
+  lastVerifiedProgress: number | null;
+  processingStopped: boolean;
+  workersTerminated: boolean;
+  checkpointExists: boolean;
+  sourceRecordingStatus: string;
+  recoveryState: string;
+}
+
+export async function guardRecoveryStatus(): Promise<GuardRecoveryStatus | null> {
+  try {
+    return await invoke<GuardRecoveryStatus>("guard_recovery_status");
+  } catch {
+    return null;
+  }
+}
+
 /** Test-only; requires TIPPY_GUARD_SIMULATE=1 on the desktop process. */
 export async function guardSimulateEmergency(): Promise<BackendGuardSnapshot | null> {
   try {

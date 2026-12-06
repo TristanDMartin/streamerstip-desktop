@@ -162,6 +162,54 @@ fn guard_clear_crash_recovery(
     Ok(snap)
 }
 
+#[tauri::command]
+fn guard_resume_safe_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted = guard::resume_safe_mode(&data_dir).map_err(|err| err.to_string())?;
+    log::log_line(
+        &state.log_path,
+        "info",
+        "Tippy Guard: Resume in Safe Mode cleared crash recovery after admission checks",
+    );
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_recovery_status(
+    state: State<'_, AppState>,
+) -> Result<guard::GuardRecoveryStatusDto, String> {
+    let store = state.store.lock().map_err(|_| "store_busy".to_string())?;
+    let data_dir = store.root().to_path_buf();
+    let ids = store.list_ids().map_err(|err| err.to_string())?;
+    let mut projects = Vec::new();
+    for id in &ids {
+        if let Ok(project) = store.load_project(id) {
+            projects.push(project);
+        }
+    }
+    drop(store);
+    let mut status = guard::recovery_status(&projects);
+    let guard_state = guard::load_state(&data_dir);
+    if guard_state.restart_loop_blocked {
+        status.recovery_state = "Restart-loop lock active".into();
+    } else if guard_state.crash_recovery {
+        status.recovery_state = "Crash recovery — intensive work stays blocked until Resume in Safe Mode".into();
+    } else if guard_state.emergency_active {
+        status.recovery_state = "Emergency stop active".into();
+    }
+    Ok(status)
+}
+
 fn guard_simulate_allowed() -> bool {
     matches!(
         std::env::var("TIPPY_GUARD_SIMULATE").as_deref(),
@@ -1216,6 +1264,8 @@ pub fn run() {
             guard_set_profile,
             guard_acknowledge_emergency,
             guard_clear_crash_recovery,
+            guard_resume_safe_mode,
+            guard_recovery_status,
             guard_emergency_stop,
             guard_simulate_emergency,
             list_workspace,
