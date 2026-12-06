@@ -67,9 +67,13 @@ function Cap([IntPtr]$hwnd, [string]$name) {
   $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
   $g.Dispose(); $bmp.Dispose(); Write-Host "Saved $name (${w}x${h})"; return "$name ${w}x${h}"
 }
-function Nav([string]$route) { Set-Content (Join-Path $data "t1-navigate.txt") $route -NoNewline; Start-Sleep 1.4 }
-function Theme([string]$theme) { Set-Content (Join-Path $data "t1-theme.txt") $theme -NoNewline; Start-Sleep 1.2 }
-function Sidebar([string]$mode) { Set-Content (Join-Path $data "t1-sidebar.txt") $mode -NoNewline; Start-Sleep 1.2 }
+function Write-Utf8NoBom([string]$path, [string]$value) {
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText($path, $value, $utf8)
+}
+function Nav([string]$route) { Write-Utf8NoBom (Join-Path $data "t1-navigate.txt") $route; Start-Sleep 1.5 }
+function Theme([string]$theme) { Write-Utf8NoBom (Join-Path $data "t1-theme.txt") $theme; Start-Sleep 1.3 }
+function Sidebar([string]$mode) { Write-Utf8NoBom (Join-Path $data "t1-sidebar.txt") $mode; Start-Sleep 1.3 }
 
 Stop-TippyPreview
 $env:TIPPY_SAFE_STARTUP="1"; $env:TIPPY_RESOURCE_PROFILE="streaming_safe"; $env:TIPPY_PARALLEL_LIMIT="1"

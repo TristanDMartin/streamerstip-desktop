@@ -1,10 +1,9 @@
 # Tippy Studio acceptance matrix (single source)
 
-**Updated:** 2026-12-05 ~9:36 PM America/New_York  
-**Owner:** Cursor (sole Tippy Studio development owner)  
+**Updated:** 2026-12-05 ~10:12 PM America/New_York  
 **Release:** CRITICAL NO-GO  
-**Build:** PR #18 `cursor/tippy-guard-integ-cb23`  
-**Scope stop:** Home + New Project only.
+**Worktree:** `E:\streamerstip-desktop-guard-integ` · branch `cursor/tippy-guard-integ-cb23`  
+**Preview commit:** `bba1558`
 
 ## Three acceptance axes
 
@@ -14,14 +13,23 @@
 | **Responsive quality** | **Unverified** | **Unverified** | Unverified |
 | **Functional / system stability** | **Partial** | **Partial** | Partial |
 
-## Notes
+## Verified Preview build
 
-- Preserved `889c949` direction; focused hierarchy/spacing refinement only.
-- Screenshots: store `media/t1-idle/70`–`81` (dark/light, resize, collapsed, maximize/restore/drag attempts).
-- Maximize/native-drag automation inconclusive → founder hand-check.
-- Preview exe + Desktop shortcut refreshed.
-- TIPPY_GUARD_SIMULATE Preview-only · T2 unauthorized · founder app untouched.
+| Field | Value |
+| --- | --- |
+| Exe | `src-tauri/target/preview/tippy-studio-preview.exe` |
+| Exe LastWriteTime | 2026-12-05 10:08:55 PM America/New_York |
+| SHA-256 | `971C61BD3D5F7E06DD78ED5D3DF620D0DAD2595320754A2836EC7368EB55A07E` |
+| Shortcut | Desktop `Tippy Studio Preview Idle.lnk` → Preview exe |
+| About Tippy Studio | Settings shows version `0.1.0`, build date, commit `bba1558` |
 
-## CI
+## Evidence
 
-PASS — Desktop check success @ `f6e929d` (run https://github.com/TristanDMartin/streamerstip-desktop/actions/runs/47599049628)
+Authoritative: store `media/t1-idle/verified/*-bba1558-2210.png`  
+Superseded: `media/t1-idle/70`–`81`
+
+Discrepancy cause: reused `70`–`73` filenames across rounds; UTF-16 T1 nav writes fixed.
+
+## Restrictions
+
+No redesign · Guard preserved · T2 unauthorized · founder app untouched · CRITICAL NO-GO
