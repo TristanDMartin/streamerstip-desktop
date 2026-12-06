@@ -29,15 +29,18 @@ import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
 import {
   IconAnalytics,
+  IconBell,
   IconBrand,
   IconCapture,
   IconHome,
   IconLibrary,
+  IconMoon,
   IconPlanner,
   IconPlus,
   IconProjects,
   IconReview,
   IconSettings,
+  IconSun,
   IconUser,
 } from "./components/Icons";
 import type { AppMeta, JobListItem, Project, ProjectCard, TimelineEdit } from "./types";
@@ -60,7 +63,7 @@ import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import type { IntelligenceMode } from "./obs/intelligenceMode";
-import streamersTipMark from "./assets/streamerstip-mark.png";
+import streamersTipLogo from "./assets/streamerstip-logo.png";
 
 const ONBOARDING_KEY = "tippy-onboarding-done";
 
@@ -354,6 +357,8 @@ export function App() {
 
   useEffect(() => {
     if (!meta?.t1Automation) return;
+    setNavCollapsed(false);
+    localStorage.setItem("tippy-nav-collapsed", "0");
     localStorage.setItem(ONBOARDING_KEY, "1");
     setShowOnboarding(false);
   }, [meta?.t1Automation]);
@@ -505,11 +510,10 @@ export function App() {
           <div className="brand-lockup">
             <img
               className="brand-mark"
-              src={streamersTipMark}
-              alt=""
+              src={streamersTipLogo}
+              alt="StreamersTip"
               width={36}
               height={36}
-              aria-hidden="true"
             />
             <div className="brand-copy">
               <span className="wordmark">
@@ -534,11 +538,17 @@ export function App() {
               aria-label="Notifications"
               title="Notifications"
             >
-              ●
+              <IconBell />
             </button>
-            <button type="button" className="ghost" aria-label="Theme" aria-pressed={theme === "light"}
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-              {theme === "dark" ? "Light" : "Dark"}
+            <button
+              type="button"
+              className="ghost icon-button"
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              aria-pressed={theme === "light"}
+              title={theme === "dark" ? "Light theme" : "Dark theme"}
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            >
+              {theme === "dark" ? <IconSun /> : <IconMoon />}
             </button>
             <button
               type="button"
@@ -750,6 +760,8 @@ export function App() {
               }
               jobs={jobs}
               error={error}
+              guard={tippyGuard.snapshot}
+              aiEnhancedAvailable={Boolean(meta?.flags.desktopVodIntelligence)}
               onImportPath={handleNewProjectImport}
               onBrowse={pickVideo}
               onContinueBackground={() => setRoute({ name: "home" })}

@@ -75,6 +75,7 @@ Start-Sleep 7
 $hwnd = Get-Hwnd
 $lines = @()
 [void][HNP]::MoveWindow($hwnd, 40, 40, 1440, 900, $true); Start-Sleep 0.6
+Sidebar "expand"
 Theme "dark"; Nav "home"; $lines += Cap $hwnd "70-home-dark.png"
 Nav "new-project"; $lines += Cap $hwnd "71-new-project-dark.png"
 Theme "light"; Nav "home"; $lines += Cap $hwnd "72-home-light.png"
@@ -87,6 +88,38 @@ Nav "new-project"; $lines += Cap $hwnd "77-new-project-resize-900.png"
 [void][HNP]::MoveWindow($hwnd, 40, 40, 1440, 900, $true); Start-Sleep 0.5
 Theme "dark"; Nav "home"; Sidebar "collapse"; $lines += Cap $hwnd "78-home-sidebar-collapsed.png"
 Sidebar "expand"
+# Maximize / restore (native Windows chrome)
+[void][HNP]::ShowWindow($hwnd, 3); Start-Sleep 0.8; $lines += Cap $hwnd "79-home-maximized.png"
+[void][HNP]::ShowWindow($hwnd, 9); Start-Sleep 0.6
+[void][HNP]::MoveWindow($hwnd, 40, 40, 1440, 900, $true); Start-Sleep 0.4
+$lines += Cap $hwnd "80-home-restored.png"
+# Native drag resize attempt (bottom-right grip)
+Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+try {
+  $r = New-Object HNP+RECT; [void][HNP]::GetWindowRect($hwnd, [ref]$r)
+  $sx = $r.Right - 4; $sy = $r.Bottom - 4
+  [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($sx, $sy)
+  Start-Sleep -Milliseconds 200
+  # mouse_event left down/up via user32 for a short drag
+  Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class DragResize {
+  [DllImport("user32.dll")] public static extern void mouse_event(int f, int dx, int dy, int d, int e);
+  public const int LEFTDOWN=0x0002, LEFTUP=0x0004, MOVE=0x0001, ABSOLUTE=0x8000;
+}
+"@ -ErrorAction SilentlyContinue
+  [DragResize]::mouse_event(0x0002, 0, 0, 0, 0)
+  Start-Sleep -Milliseconds 80
+  [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(($sx - 120), ($sy - 80))
+  Start-Sleep -Milliseconds 120
+  [DragResize]::mouse_event(0x0001, 0, 0, 0, 0)
+  Start-Sleep -Milliseconds 80
+  [DragResize]::mouse_event(0x0004, 0, 0, 0, 0)
+  Start-Sleep 0.5
+  $lines += Cap $hwnd "81-home-drag-resize.png"
+} catch {
+  $lines += "81-home-drag-resize.png SKIPPED (founder hand-check needed): $($_.Exception.Message)"
+}
 Stop-TippyPreview
 $lines | Set-Content $log
 $lines | ForEach-Object { Write-Host $_ }

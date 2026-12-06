@@ -102,7 +102,7 @@ export function TippyActivityCenter({
       </div>
       {idleOnly ? (
         <div className="tippy-activity-idle-line" data-testid="tippy-activity-idle">
-          <span>No active processing</span>
+          <span>No active jobs</span>
           {protection ? <span>{protection}</span> : null}
         </div>
       ) : null}

@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
 
 import { TippyMascot } from "../components/TippyMascot";
+import { IconCapture, IconUpload, IconVideo } from "../components/Icons";
 import { isVideoFile } from "../lib/library";
 import { formatBytes, formatDuration } from "../lib/format";
 import {
@@ -15,10 +16,10 @@ import {
   isJobActive,
   summarizeProjectJobs,
 } from "../lib/processingStages";
+import type { TippyGuardSnapshot } from "../lib/tippyGuard";
 import type { JobListItem, Project } from "../types";
 
 const MODE_KEY = "tippy-intelligence-mode";
-const AUTO_IMPORT_KEY = "tippy-obs-auto-import";
 
 export type NewProjectPhase = "setup" | "processing" | "complete" | "queue";
 
@@ -27,6 +28,8 @@ interface NewProjectViewProps {
   project: Project | null;
   jobs: JobListItem[];
   error: string | null;
+  guard?: TippyGuardSnapshot | null;
+  aiEnhancedAvailable?: boolean;
   onImportPath: (path: string, mode: IntelligenceMode) => Promise<void>;
   onBrowse: () => Promise<string | null>;
   onContinueBackground: () => void;
@@ -47,6 +50,8 @@ export function NewProjectView({
   project,
   jobs,
   error,
+  guard = null,
+  aiEnhancedAvailable = false,
   onImportPath,
   onBrowse,
   onContinueBackground,
@@ -65,18 +70,20 @@ export function NewProjectView({
     const saved = localStorage.getItem(MODE_KEY);
     return saved === "tippy-ai-enhanced" ? "tippy-ai-enhanced" : "tippy-local";
   });
-  const [autoImport, setAutoImport] = useState(() => localStorage.getItem(AUTO_IMPORT_KEY) === "1");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const guardVerified = Boolean(guard?.backendGuardActive);
+
+  useEffect(() => {
+    if (!aiEnhancedAvailable && mode === "tippy-ai-enhanced") {
+      setMode("tippy-local");
+    }
+  }, [aiEnhancedAvailable, mode]);
 
   useEffect(() => {
     localStorage.setItem(MODE_KEY, mode);
   }, [mode]);
-
-  useEffect(() => {
-    localStorage.setItem(AUTO_IMPORT_KEY, autoImport ? "1" : "0");
-  }, [autoImport]);
 
   const projectJobs = useMemo(
     () => (project ? jobs.filter((job) => job.projectId === project.projectId) : jobs),
@@ -287,12 +294,11 @@ export function NewProjectView({
 
   return (
     <section className="workspace new-project-view new-project-premium" data-testid="new-project-setup">
-      <header className="new-project-head">
+      <header className="new-project-head new-project-head-center">
         <TippyMascot mood="idle" size="lg" />
-        <p className="eyebrow">New Project</p>
-        <h1>Start your next video</h1>
+        <h1>What are we creating today?</h1>
         <p className="lede">
-          Import a recording or connect OBS. Tippy keeps original files on this PC.
+          Choose how you want to bring your content into Tippy Studio.
         </p>
       </header>
       {(localError || error) ? (
@@ -304,11 +310,11 @@ export function NewProjectView({
         <article className="panel new-project-card tone-import">
           <div className="new-project-card-head">
             <span className="new-project-icon" aria-hidden="true">
-              ▶
+              <IconVideo />
             </span>
             <div>
               <p className="section-label">Import Video</p>
-              <h2>Bring in a recording from this computer</h2>
+              <h2>Turn an existing recording into shareable highlights</h2>
             </div>
           </div>
           <div
@@ -332,68 +338,85 @@ export function NewProjectView({
               }
             }}
           >
-            <TippyMascot mood="thinking" size="md" />
+            <span className="new-project-drop-icon" aria-hidden="true">
+              <IconUpload />
+            </span>
             <strong>Drag and drop a video</strong>
-            <span>MP4, MOV, MKV, and other supported formats</span>
+            <span>MP4, MOV, MKV and more</span>
           </div>
           <button type="button" className="primary" disabled={busy} onClick={() => void browseFiles()}>
             Browse Files
           </button>
-          <label className="new-project-mode">
-            How Tippy should work
-            <select
-              aria-label="How Tippy should work"
-              value={mode}
-              onChange={(event) => setMode(event.target.value as IntelligenceMode)}
-            >
-              <option value="tippy-local">On this PC — private, local processing</option>
-              <option value="tippy-ai-enhanced">AI Enhanced — uses consent and credits when enabled</option>
-            </select>
-          </label>
-          <p className="notice">
-            {intelligenceModeLabel(mode)}. Imports stay on this machine unless you choose otherwise later.
-          </p>
         </article>
         <article className="panel new-project-card tone-obs">
           <div className="new-project-card-head">
             <span className="new-project-icon" aria-hidden="true">
-              ●
+              <IconCapture />
             </span>
             <div>
-              <p className="section-label">OBS</p>
-              <h2>Create from streams and OBS recordings</h2>
+              <p className="section-label">Create with OBS</p>
+              <h2>Capture your best moments directly from your stream</h2>
             </div>
           </div>
-          <ul className="new-project-obs-list">
-            <li>Connect OBS for live readiness</li>
-            <li>Import finished recordings when you choose</li>
-            <li>Watch live captures as they appear</li>
-          </ul>
-          <label className="snap-toggle">
-            <input
-              type="checkbox"
-              checked={autoImport}
-              onChange={(event) => setAutoImport(event.target.checked)}
-            />
-            Prefer auto-import when OBS recordings finish
-          </label>
+          <p className="new-project-obs-copy">
+            Connect OBS to open StreamReady. Advanced OBS settings stay in StreamReady.
+          </p>
           <div className="new-project-actions">
             <button type="button" className="primary" onClick={onConnectObs}>
               Connect OBS
             </button>
-            <button type="button" className="ghost" onClick={onConnectObs}>
+            <button type="button" className="secondary" onClick={onConnectObs}>
               Open StreamReady
             </button>
-            <button type="button" className="ghost" disabled={busy} onClick={() => void browseFiles()}>
-              Import an OBS recording
-            </button>
           </div>
-          <p className="notice">
-            StreamReady shows live readiness and captured moments. Progress appears after Tippy starts processing.
-            {autoImport ? " Auto-import preference is saved on this PC." : ""}
-          </p>
         </article>
       </div>
+      <section className="panel new-project-intelligence" aria-label="How Tippy should process content">
+        <h2>How should Tippy process your content?</h2>
+        <p className="lede">This setting applies to Import Video and Create with OBS.</p>
+        <div className="new-project-mode-cards" role="radiogroup" aria-label="Processing mode">
+          <label className={mode === "tippy-local" ? "new-project-mode-card on" : "new-project-mode-card"}>
+            <input
+              type="radio"
+              name="tippy-intelligence"
+              value="tippy-local"
+              checked={mode === "tippy-local"}
+              onChange={() => setMode("tippy-local")}
+            />
+            <strong>Tippy Local</strong>
+            <span>Private on-device processing</span>
+          </label>
+          <label
+            className={[
+              "new-project-mode-card",
+              mode === "tippy-ai-enhanced" ? "on" : "",
+              aiEnhancedAvailable ? "" : "is-disabled",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            <input
+              type="radio"
+              name="tippy-intelligence"
+              value="tippy-ai-enhanced"
+              checked={mode === "tippy-ai-enhanced"}
+              disabled={!aiEnhancedAvailable}
+              onChange={() => {
+                if (aiEnhancedAvailable) setMode("tippy-ai-enhanced");
+              }}
+            />
+            <strong>AI Enhanced</strong>
+            <span>
+              {aiEnhancedAvailable
+                ? "Advanced reasoning with cloud consent"
+                : "Unavailable until cloud consent is enabled"}
+            </span>
+          </label>
+        </div>
+        {guardVerified ? (
+          <p className="notice">Tippy Guard monitors your system during processing.</p>
+        ) : null}
+      </section>
     </section>
   );
 }

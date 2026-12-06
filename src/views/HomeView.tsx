@@ -2,6 +2,13 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 
 import { TippyMascot } from "../components/TippyMascot";
+import {
+  IconCapture,
+  IconPlus,
+  IconProjects,
+  IconReview,
+  IconUpload,
+} from "../components/Icons";
 import { listLibrary } from "../api";
 import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
 import { isJobActive } from "../lib/processingStages";
@@ -72,9 +79,10 @@ export function HomeView({
     () => jobs.filter((job) => isJobActive(job.state) || job.state === "paused"),
     [jobs],
   );
+  const guardVerified = Boolean(guard?.backendGuardActive);
   const guardLine = !guard
     ? "Tippy Guard status unavailable"
-    : guard.backendGuardActive
+    : guardVerified
       ? "Tippy Guard is protecting this PC"
       : "Tippy Guard readings are limited — open Settings for details";
 
@@ -96,133 +104,68 @@ export function HomeView({
     <section className="home-premium" data-testid="home-board">
       <header className="home-welcome">
         <div>
-          <p className="section-label">Your creator workspace</p>
-          <h1>Create more. Grow smarter.</h1>
-          <p className="lede">
-            Turn your recordings into content with Tippy.
-          </p>
+          <h1>Welcome to Tippy Studio</h1>
+          <p className="lede">Your content. Your creativity. Powered by Tippy.</p>
         </div>
         <div className="home-welcome-mascot" aria-hidden="true">
-          <TippyMascot mood="idle" size="hero" />
+          <TippyMascot mood="idle" size="lg" />
         </div>
       </header>
 
-      <section className="home-creation-banner panel" aria-label="Start creating">
-        <div className="home-creation-copy">
-          <TippyMascot mood="idle" size="lg" />
-          <div>
-            <h2>Ready when you are</h2>
-            <p>Import a recording or connect OBS to start a new project.</p>
-          </div>
-        </div>
-        <div className="home-creation-actions">
-          <button type="button" className="primary" data-testid="home-import-video" onClick={onImportVideo}>
-            Import Video
-          </button>
-          <button type="button" className="secondary" data-testid="home-connect-obs" onClick={onConnectObs}>
-            Connect OBS
-          </button>
-          <button type="button" className="secondary" data-testid="home-new-project" onClick={onNewProject}>
-            New Project
-          </button>
-        </div>
+      <section className="home-action-cards" aria-label="Start creating">
+        <button
+          type="button"
+          className="home-action-card tone-import"
+          data-testid="home-import-video"
+          onClick={onImportVideo}
+        >
+          <span className="home-action-icon" aria-hidden="true">
+            <IconUpload />
+          </span>
+          <strong>Import Video</strong>
+          <span>Find highlights in your recordings</span>
+          <em>Get started</em>
+        </button>
+        <button
+          type="button"
+          className="home-action-card tone-obs"
+          data-testid="home-connect-obs"
+          onClick={onConnectObs}
+        >
+          <span className="home-action-icon" aria-hidden="true">
+            <IconCapture />
+          </span>
+          <strong>Connect OBS</strong>
+          <span>Create content as you stream</span>
+          <em>Open StreamReady</em>
+        </button>
       </section>
 
       <section className="home-count-row" aria-label="Workspace counts">
-        <button type="button" className="home-count-card" onClick={onOpenProjects}>
+        <button type="button" className="home-count-card accent-projects" onClick={onOpenProjects}>
+          <span className="home-count-icon" aria-hidden="true">
+            <IconProjects />
+          </span>
           <span className="section-label">Projects</span>
           <strong>{projects.length}</strong>
         </button>
-        <button type="button" className="home-count-card" onClick={onOpenHighlights}>
+        <button type="button" className="home-count-card accent-highlights" onClick={onOpenHighlights}>
+          <span className="home-count-icon" aria-hidden="true">
+            <IconPlus />
+          </span>
           <span className="section-label">Highlights</span>
           <strong>{highlightsTotal}</strong>
         </button>
-        <button type="button" className="home-count-card" onClick={onOpenApprovals}>
+        <button type="button" className="home-count-card accent-review" onClick={onOpenApprovals}>
+          <span className="home-count-icon" aria-hidden="true">
+            <IconReview />
+          </span>
           <span className="section-label">Awaiting review</span>
           <strong>{awaiting.length}</strong>
         </button>
       </section>
 
-      <div className="home-premium-grid">
-        <section className="panel home-section">
-          <div className="home-section-head">
-            <h2>Recent Projects</h2>
-            <button type="button" className="text-button" onClick={onOpenProjects}>
-              View all
-            </button>
-          </div>
-          {recentProjects.length === 0 ? (
-            <div className="home-empty" data-testid="home-empty-projects">
-              <TippyMascot mood="idle" size="md" />
-              <strong>Your next great video starts here</strong>
-              <p>Import your first recording to get started.</p>
-              <button type="button" className="primary" onClick={onNewProject}>
-                Create Project
-              </button>
-            </div>
-          ) : (
-            <ul className="home-project-grid">
-              {recentProjects.map((project) => (
-                <li key={project.projectId}>
-                  <button
-                    type="button"
-                    className="home-project-tile"
-                    onClick={() => onOpen(project.projectId)}
-                  >
-                    <span className="home-project-thumb" aria-hidden="true" />
-                    <strong>{project.name}</strong>
-                    <span>
-                      {project.error
-                        ? "Needs attention"
-                        : `${project.mediaCount} video${project.mediaCount === 1 ? "" : "s"}`}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section className="panel home-section">
-          <div className="home-section-head">
-            <h2>Ready for Approval</h2>
-            <button type="button" className="text-button" onClick={onOpenApprovals}>
-              Open Approvals
-            </button>
-          </div>
-          {awaiting.length === 0 ? (
-            <div className="home-empty">
-              <p>No clips waiting for review yet.</p>
-            </div>
-          ) : (
-            <ul className="home-approval-grid">
-              {awaiting.map((item) => (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    className="home-approval-tile"
-                    onClick={onOpenApprovals}
-                  >
-                    {item.thumbnailPath ? (
-                      <img
-                        src={convertFileSrc(item.thumbnailPath)}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    ) : (
-                      <span className="home-approval-fallback" aria-hidden="true" />
-                    )}
-                    <strong>{item.title || item.encounter?.title || "Highlight"}</strong>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-
-      <section className="panel home-section">
+      <section className="home-section home-quick-section" aria-label="Quick actions">
         <div className="home-section-head">
           <h2>Quick actions</h2>
         </div>
@@ -234,7 +177,7 @@ export function HomeView({
           </button>
           <button type="button" className="home-quick-card tone-ai" onClick={onOpenHighlights}>
             <span className="section-label">AI Tools</span>
-            <strong>AI Highlights</strong>
+            <strong>Highlights</strong>
             <span>Review detected moments</span>
           </button>
           <button type="button" className="home-quick-card tone-primary" onClick={onOpenApprovals}>
@@ -267,15 +210,98 @@ export function HomeView({
         ) : null}
       </section>
 
+      <div className="home-premium-grid">
+        <section className="panel home-section home-section-compact">
+          <div className="home-section-head">
+            <h2>Recent Projects</h2>
+            <button type="button" className="text-button" onClick={onOpenProjects}>
+              View all
+            </button>
+          </div>
+          {recentProjects.length === 0 ? (
+            <div className="home-empty home-empty-compact" data-testid="home-empty-projects">
+              <strong>Create your first project</strong>
+              <p>Import a video to get started</p>
+              <button type="button" className="primary" onClick={onNewProject}>
+                + New Project
+              </button>
+            </div>
+          ) : (
+            <ul className="home-project-grid">
+              {recentProjects.map((project) => (
+                <li key={project.projectId}>
+                  <button
+                    type="button"
+                    className="home-project-tile"
+                    onClick={() => onOpen(project.projectId)}
+                  >
+                    <span className="home-project-thumb" aria-hidden="true" />
+                    <strong>{project.name}</strong>
+                    <span>
+                      {project.error
+                        ? "Needs attention"
+                        : `${project.mediaCount} video${project.mediaCount === 1 ? "" : "s"}`}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="panel home-section home-section-compact">
+          <div className="home-section-head">
+            <h2>Ready for Approval</h2>
+            <button type="button" className="text-button" onClick={onOpenApprovals}>
+              Open Approvals
+            </button>
+          </div>
+          {awaiting.length === 0 ? (
+            <div className="home-empty home-empty-compact">
+              <strong>You&apos;re all caught up</strong>
+              <p>New highlights will appear here when ready</p>
+            </div>
+          ) : (
+            <ul className="home-approval-grid">
+              {awaiting.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="home-approval-tile"
+                    onClick={onOpenApprovals}
+                  >
+                    {item.thumbnailPath ? (
+                      <img
+                        src={convertFileSrc(item.thumbnailPath)}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    ) : (
+                      <span className="home-approval-fallback" aria-hidden="true" />
+                    )}
+                    <strong>{item.title || item.encounter?.title || "Highlight"}</strong>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
       <section className="panel home-guard-card">
         <div>
           <p className="section-label">Tippy Guard</p>
           <strong>{guardLine}</strong>
-          <p className="lede">
-            {guard?.criticalPressure
-              ? "Tippy paused intensive work to protect this PC."
-              : "Resource protection stays on while you create."}
-          </p>
+          {guardVerified ? (
+            <p className="lede">Resource protection stays on while you create.</p>
+          ) : (
+            <p className="lede">
+              {guard?.criticalPressure
+                ? "Tippy paused intensive work to protect this PC."
+                : "Open Settings for protection details."}
+            </p>
+          )}
         </div>
         <button type="button" className="ghost" onClick={onOpenGuard}>
           View Tippy Guard
