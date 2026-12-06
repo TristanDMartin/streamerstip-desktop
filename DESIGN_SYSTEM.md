@@ -1,48 +1,40 @@
 # Design system
 
-Do not invent a new visual language. Follow the StreamersTip shell already in `src/styles.css`.
+Do not invent a new visual language. Follow the approved Tippy Studio brand tokens in `src/styles.css`. Comfort Glass floating chrome is **not** the target shell.
 
-## Brand (founder)
+## Brand (founder / approved)
 
 | Token | Value | Use |
 | --- | --- | --- |
-| Background | `#0B0E14` | App canvas (`--obsidian`) |
+| Background | `#0B0E14` | Dark app canvas (`--obsidian`) |
 | Purple | `#9248D2` | StreamersTip / Tippy brand |
 | Blue | `#4897D2` | Secondary brand |
-| Type | Nunito | Wordmark, product name, display |
+| Type | Nunito | Everywhere (UI + display) |
+| Logo | Official StreamersTip mark | Header + window/app icon |
 
-Light and dark themes are later. This build is dark only (`color-scheme: dark`).
+Light theme uses restrained light surfaces with the same purple/blue accents.
 
-## What the comfort-glass shell actually uses
+## Shell
 
-The current CSS is the source of truth for pixels:
-
-- Background `#0B0E14`
-- Glass fill `rgba(18, 16, 22, 0.38)` with blur 28px
-- Cyan `#00F2FE` for creator actions (`.primary`, progress, active nav)
-- Purple in the atmosphere gradient is `#7B2CBF` (legacy token, close to brand purple)
-- Nunito for `.wordmark` and some display type
-- Inter for dense UI (`@fontsource/inter`)
-- Green success, red errors only
-- Radius 12 / 18 / 24 / 28
-
-Phase 02+ may move cyan/purple toward `#4897D2` / `#9248D2`. Do not add a third palette, new fonts, or rainbow worker colors to do that.
+- Compact header (≈48px), flush edges, no large floating rounded bar
+- Compact sidebar: tighter padding, 8–10px radii, solid purple active fill (no purple→teal gradient)
+- Restrained dark/light surfaces; minimal glass/blur and background glow
+- Project title in header only when a project route is active (not on Home)
+- Home is a creator dashboard: Projects, Approvals, StreamReady, AI Highlights
+- Factual copy only — no promotional slogans
 
 ## Layout
 
-Top bar: StreamersTip wordmark, Tippy Desktop, search, account. Left nav. Main workspace. Job bar. Panels use `.panel` / `.home-widget` glass. Library uses the same `.panel` cards and `.ghost` / `.primary` buttons.
+Top bar: StreamersTip mark + Tippy Studio. Left nav. Main workspace. Activity Center at sidebar bottom. Panels use solid `--surface-raised` cards.
 
-## Nav mapping (prototype → founder)
+## Nav
 
-`src/lib/nav.ts` is the shared map. The shell still routes to the same Tauri views: **Overview** is the Home route (`data-testid="nav-home"`). **All Videos**, **My Folders**, **Favorites**, and **Trash** open **Library** with different filters (not new stores). **AI Highlights**, **Video Editor**, **Processing Jobs**, and **Recordings** use honest empty destinations until their phases land. Home, Projects, and Capture stay available.
+`src/lib/nav.ts` — Home, Projects, StreamReady, Media Library, AI Highlights, Planner, Approvals, Ask Tippy, Settings.
+
+## Tippy Guard
+
+Resource protection, emergency stop, safe startup, and process cleanup must stay intact. `TIPPY_GUARD_SIMULATE` is test-only (Preview idle scripts); normal creator builds leave it unset so simulate UI/commands stay disabled.
 
 ## Copy
 
 Calm, factual. No hype. Empty states say what is missing. Errors stay in `.banner`.
-
-
-## Adaptive media workspace
-
-Keep the existing StreamersTip shell, theme tokens and typography. Size video to source metadata and workspace bounds. Default to Fit, make intentional Fill and native-size scrolling explicit, and reserve dedicated space for playback controls. Distinguish source, edited composition and exported playback. Keep safe-zone guides out of the rendered media.
-
-Use 16:9 landscape, 9:16 portrait and 1:1 square library previews. Keep card controls outside the video frame and use actual media posters. Group related settings in contextual inspector sections. Label tracks from actual project data and expose only supported layer actions. Persist panel sizes and preferences locally.

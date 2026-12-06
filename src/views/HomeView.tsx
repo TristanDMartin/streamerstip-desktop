@@ -1,45 +1,17 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useState } from "react";
 
-import { TIPPY_NOT_CONNECTED } from "../components/TippyRail";
 import type { ProjectCard } from "../types";
-
-const SUGGESTIONS = [
-  "Where did I talk about GTA VI?",
-  "Find my best clips",
-  "Create 4 Shorts",
-  "Remove dead space",
-];
 
 interface HomeViewProps {
   projects: ProjectCard[];
   accountLabel: string;
   onCreate: (name: string) => Promise<void>;
   onOpen: (projectId: string) => void;
+  onOpenProjects: () => void;
+  onOpenApprovals: () => void;
+  onOpenStreamReady: () => void;
+  onOpenHighlights: () => void;
   onAskTippy: (text: string) => Promise<string>;
-}
-
-function greetingLine(): { kicker: string; headline: string } {
-  const hour = new Date().getHours();
-  if (hour < 12) {
-    return { kicker: "Good morning", headline: "You've got this." };
-  }
-  if (hour < 18) {
-    return { kicker: "Good afternoon", headline: "Ready when you are." };
-  }
-  return { kicker: "Good evening", headline: "Let's make something calm." };
-}
-
-function formatClock(now: Date): { time: string; date: string } {
-  const time = now.toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const date = now.toLocaleDateString([], {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
-  return { time, date };
 }
 
 export function HomeView({
@@ -47,41 +19,68 @@ export function HomeView({
   accountLabel,
   onCreate,
   onOpen,
-  onAskTippy,
+  onOpenProjects,
+  onOpenApprovals,
+  onOpenStreamReady,
+  onOpenHighlights,
 }: HomeViewProps) {
-  const greeting = useMemo(() => greetingLine(), []);
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const clock = formatClock(now);
+  const projectCount = projects.length;
   return (
     <section className="home-board" data-testid="home-board">
-      <header className="home-widget home-greeting">
-        <p className="greeting-kicker">{greeting.kicker}</p>
-        <h1>{greeting.headline}</h1>
+      <header className="home-dash-head home-widget">
+        <p className="section-label">Home</p>
+        <h1>Creator dashboard</h1>
         <p className="lede">
-          A calmer edit. Same Tippy hustle, kinder pace on this machine.
+          Open projects, review approvals, check StreamReady, and continue AI
+          Highlights. Local account: {accountLabel}.
         </p>
       </header>
-      <aside className="home-widget home-clock">
-        <p className="clock-time">{clock.time}</p>
-        <p className="clock-date">{clock.date}</p>
-        <p className="clock-status">
-          <span className="clock-dot" aria-hidden="true" />
-          Local First · {accountLabel}
-        </p>
-      </aside>
+      <div className="home-dash-tiles" aria-label="Creator destinations">
+        <button
+          type="button"
+          className="home-dash-tile"
+          data-testid="dash-projects"
+          onClick={onOpenProjects}
+        >
+          <span className="section-label">Projects</span>
+          <strong>{projectCount}</strong>
+          <span>{projectCount === 1 ? "project" : "projects"}</span>
+        </button>
+        <button
+          type="button"
+          className="home-dash-tile"
+          data-testid="dash-approvals"
+          onClick={onOpenApprovals}
+        >
+          <span className="section-label">Approvals</span>
+          <strong>Review</strong>
+          <span>Clip approval queue</span>
+        </button>
+        <button
+          type="button"
+          className="home-dash-tile"
+          data-testid="dash-streamready"
+          onClick={onOpenStreamReady}
+        >
+          <span className="section-label">StreamReady</span>
+          <strong>Live</strong>
+          <span>Capture readiness</span>
+        </button>
+        <button
+          type="button"
+          className="home-dash-tile"
+          data-testid="dash-highlights"
+          onClick={onOpenHighlights}
+        >
+          <span className="section-label">AI Highlights</span>
+          <strong>Moments</strong>
+          <span>Detected clips</span>
+        </button>
+      </div>
       <div className="home-widget home-projects">
         <ProjectList projects={projects} onOpen={onOpen} />
       </div>
       <CreateCard onCreate={onCreate} />
-      <AskTippyCard onAskTippy={onAskTippy} />
-      <aside className="home-widget home-inspire" aria-label="Tippy note">
-        <p className="inspire-quote">Progress over perfection.</p>
-        <p className="inspire-by">— Tippy</p>
-      </aside>
     </section>
   );
 }
@@ -121,7 +120,7 @@ export function CreateCard({
       <p className="section-label">Start</p>
       <p className="focus-title">New project</p>
       <label htmlFor="project-name" className="focus-label">
-        Name your next recording
+        Project name
       </label>
       <input
         id="project-name"
@@ -141,70 +140,8 @@ export function CreateCard({
       >
         <span className="focus-play-icon" aria-hidden="true" />
       </button>
-      <p className="focus-caption">Begin when it feels right</p>
+      <p className="focus-caption">Create a local project</p>
     </form>
-  );
-}
-
-function AskTippyCard({
-  onAskTippy,
-}: {
-  onAskTippy: (text: string) => Promise<string>;
-}) {
-  const [draft, setDraft] = useState("");
-  const [reply, setReply] = useState(TIPPY_NOT_CONNECTED);
-  const [isSending, setIsSending] = useState(false);
-
-  async function submit() {
-    const text = draft.trim();
-    if (!text || isSending) {
-      return;
-    }
-    setIsSending(true);
-    const message = await onAskTippy(text);
-    setReply(message);
-    setIsSending(false);
-  }
-
-  return (
-    <div className="home-widget home-ask">
-      <p className="section-label">Ask Tippy</p>
-      <p className="ask-title">What are we making?</p>
-      <div className="ask-suggestions">
-        {SUGGESTIONS.map((suggestion) => (
-          <button
-            key={suggestion}
-            type="button"
-            className="ask-chip"
-            onClick={() => setDraft(suggestion)}
-          >
-            {suggestion}
-          </button>
-        ))}
-      </div>
-      <textarea
-        id="tippy-composer"
-        data-testid="tippy-composer"
-        value={draft}
-        placeholder="Ask Tippy…"
-        rows={3}
-        onChange={(event) => setDraft(event.target.value)}
-      />
-      <button
-        type="button"
-        className="tippy-submit"
-        data-testid="tippy-submit"
-        disabled={isSending || draft.trim().length === 0}
-        onClick={() => {
-          void submit();
-        }}
-      >
-        Ask Tippy
-      </button>
-      <p className="tippy-reply" data-testid="tippy-reply">
-        {reply}
-      </p>
-    </div>
   );
 }
 
@@ -218,7 +155,7 @@ export function ProjectList({
   return (
     <div className="project-list">
       <div className="recent-head">
-        <p className="section-label">Today</p>
+        <p className="section-label">Projects</p>
         <span className="recent-count">
           {projects.length === 0
             ? "0 projects"
@@ -226,7 +163,7 @@ export function ProjectList({
         </span>
       </div>
       {projects.length === 0 ? (
-        <p className="empty">No projects yet. Start one when you are ready.</p>
+        <p className="empty">No projects yet.</p>
       ) : (
         <ul className="recent-list">
           {projects.map((project) => (

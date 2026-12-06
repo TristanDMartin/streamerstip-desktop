@@ -64,6 +64,7 @@ import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import { interpretAskTippyCommand, messageForAskTippyCommand } from "./lib/askTippyCommands";
 import type { IntelligenceMode } from "./obs/intelligenceMode";
+import streamersTipMark from "./assets/streamerstip-mark.png";
 
 const ONBOARDING_KEY = "tippy-onboarding-done";
 
@@ -484,7 +485,13 @@ export function App() {
   const accountLabel =
     meta?.account.label ?? "Waiting for the shared StreamersTip identity contract";
 
-  const projectTitle = project?.name ?? "Untitled Project";
+  const projectTitle = project?.name ?? null;
+  const showProjectHeader =
+    Boolean(projectTitle) &&
+    route.name !== "home" &&
+    route.name !== "tippy" &&
+    route.name !== "projects" &&
+    route.name !== "settings";
 
   return (
     <>
@@ -492,16 +499,30 @@ export function App() {
       <div className={navCollapsed ? "app-shell tippy-studio-shell nav-collapsed" : "app-shell tippy-studio-shell"}>
         <header className="topbar studio-topbar">
           <div className="brand-lockup">
-            <span className="brand-mark" aria-hidden="true">S</span>
+            <img
+              className="brand-mark"
+              src={streamersTipMark}
+              alt=""
+              width={28}
+              height={28}
+              aria-hidden="true"
+            />
             <div className="brand-copy">
-              <span className="wordmark">Tippy Studio <em>BETA</em></span>
-              <span className="product-name">Create · Edit · Repurpose · Publish</span>
+              <span className="wordmark">
+                StreamersTip <span className="wordmark-product">Tippy Studio</span>
+                <em>BETA</em>
+              </span>
+              <span className="product-name">Local creator workspace</span>
             </div>
           </div>
-          <div className="topbar-project">
-            <strong>{projectTitle}</strong>
-            <span>Saved locally</span>
-          </div>
+          {showProjectHeader ? (
+            <div className="topbar-project">
+              <strong>{projectTitle}</strong>
+              <span>Saved locally</span>
+            </div>
+          ) : (
+            <div className="topbar-project topbar-project-idle" aria-hidden="true" />
+          )}
           <div className="topbar-actions">
             <button
               type="button"
@@ -516,8 +537,6 @@ export function App() {
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
               {theme === "dark" ? "Light" : "Dark"}
             </button>
-            <button type="button" className="ghost">Export</button>
-            <button type="button" className="primary share-cta">Share</button>
             <div className="avatar" title={accountLabel} aria-label={accountLabel}>
               <IconUser />
             </div>
@@ -526,7 +545,7 @@ export function App() {
         <nav className="nav studio-nav" aria-label="Primary">
           <div className="nav-brand">
             <strong className="nav-label">Tippy Studio</strong>
-            <span className="nav-label nav-powered">Powered by StreamersTip</span>
+            <span className="nav-label nav-powered">StreamersTip</span>
           </div>
           <button
             type="button"
@@ -626,6 +645,10 @@ export function App() {
               accountLabel={accountLabel}
               onCreate={handleCreate}
               onOpen={(id) => void handleOpen(id)}
+              onOpenProjects={() => setRoute({ name: "projects" })}
+              onOpenApprovals={() => setRoute({ name: "review" })}
+              onOpenStreamReady={() => setRoute({ name: "capture" })}
+              onOpenHighlights={() => setRoute({ name: "highlights" })}
               onAskTippy={async (text) => {
                 const command = interpretAskTippyCommand(text);
                 const guided = messageForAskTippyCommand(command);
