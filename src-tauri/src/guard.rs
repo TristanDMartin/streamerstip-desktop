@@ -9,7 +9,7 @@ use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
 use crate::jobs::JobState;
 use crate::project::{now_iso, Project};
-use crate::resources::{self, PressureBand};
+use crate::resources::PressureBand;
 use crate::runtime::{is_intensive_discovery, settle_interrupted};
 use crate::sidecar::{self, ProcessKillResult};
 
@@ -555,6 +555,28 @@ mod tests {
         assert_eq!(snap.level, "high");
         assert!(snap.intensive_blocked);
         assert!(!snap.crash_recovery);
+    }
+
+    #[test]
+    fn critical_available_memory_pressure_still_blocks_intensive() {
+        // Production admit_media_spawn classifies live avail_phys; persisted
+        // critical mirrors that band and must keep intensive work refused.
+        let state = GuardPersistedState {
+            pressure_level: "critical".into(),
+            ..GuardPersistedState::default()
+        };
+        let snap = snapshot_dto(&state);
+        assert_eq!(snap.level, "critical");
+        assert!(snap.intensive_blocked);
+        assert!(!snap.processing_allowed);
+        assert!(!snap.crash_recovery);
+        let live = crate::resources::classify_pressure(
+            Some(96.8),
+            Some(96.8),
+            Some(1_024.0),
+        );
+        assert_eq!(live, crate::resources::PressureBand::Critical);
+        assert!(snap.intensive_blocked);
     }
 
     #[test]

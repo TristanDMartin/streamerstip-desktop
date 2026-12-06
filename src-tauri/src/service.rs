@@ -877,11 +877,10 @@ fn execute(
             let mut original = built.original;
             let mut tippy = built.tippy;
             let original_output = folder.join(format!("short-{}.mp4", original.sequence_id));
-            render_current(state, claimed, &original, &original_output, &mut report)?;
-            original.preview_path = Some(original_output.display().to_string());
-            report(0.5);
             let tippy_output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
-            render_current(state, claimed, &tippy, &tippy_output, &mut report)?;
+            // Shared editorial clips: join once, then H.264 + captions per aspect.
+            render_short_pair(state, claimed, &original, &tippy, &original_output, &tippy_output, &mut report)?;
+            original.preview_path = Some(original_output.display().to_string());
             tippy.preview_path = Some(tippy_output.display().to_string());
             report(1.0);
             Ok(Execution::Shorts(vec![original, tippy]))
@@ -2278,13 +2277,7 @@ fn load_sequence(
         .ok_or_else(|| "that Short is not in the project".to_string())
 }
 
-fn render_current(
-    state: &AppState,
-    claimed: &Claimed,
-    sequence: &Sequence,
-    output: &Path,
-    report: &mut dyn FnMut(f64),
-) -> Result<(), String> {
+fn short_segments(claimed: &Claimed, sequence: &Sequence) -> Result<Vec<crate::media::RenderSegment>, String> {
     let segments: Vec<crate::media::RenderSegment> = sequence
         .clips
         .iter()
@@ -2298,7 +2291,11 @@ fn render_current(
     if segments.is_empty() {
         return Err("this Short has no picture yet".into());
     }
-    let captions: Vec<crate::media::ShortCaption> = sequence
+    Ok(segments)
+}
+
+fn short_captions(sequence: &Sequence) -> Vec<crate::media::ShortCaption> {
+    sequence
         .captions
         .iter()
         .map(|caption| crate::media::ShortCaption {
@@ -2306,7 +2303,18 @@ fn render_current(
             end_ms: caption.end_ms,
             text: caption.text.clone(),
         })
-        .collect();
+        .collect()
+}
+
+fn render_current(
+    state: &AppState,
+    claimed: &Claimed,
+    sequence: &Sequence,
+    output: &Path,
+    report: &mut dyn FnMut(f64),
+) -> Result<(), String> {
+    let segments = short_segments(claimed, sequence)?;
+    let captions = short_captions(sequence);
     let vertical = sequence.aspect_ratio == crate::shorts::ASPECT_VERTICAL;
     state
         .engine
@@ -2315,6 +2323,41 @@ fn render_current(
             &captions,
             vertical,
             output,
+            claimed.has_audio,
+            report,
+        )
+        .map_err(|err| err.to_string())
+}
+
+fn render_short_pair(
+    state: &AppState,
+    claimed: &Claimed,
+    original: &Sequence,
+    tippy: &Sequence,
+    horizontal: &Path,
+    vertical: &Path,
+    report: &mut dyn FnMut(f64),
+) -> Result<(), String> {
+    let segments = short_segments(claimed, original)?;
+    let tippy_segments = short_segments(claimed, tippy)?;
+    let same_editorial = segments.len() == tippy_segments.len()
+        && segments
+            .iter()
+            .zip(tippy_segments.iter())
+            .all(|(left, right)| left.start_ms == right.start_ms && left.end_ms == right.end_ms);
+    if !same_editorial {
+        render_current(state, claimed, original, horizontal, report)?;
+        report(0.5);
+        return render_current(state, claimed, tippy, vertical, report);
+    }
+    let captions = short_captions(original);
+    state
+        .engine
+        .render_short_pair(
+            &segments,
+            &captions,
+            horizontal,
+            vertical,
             claimed.has_audio,
             report,
         )

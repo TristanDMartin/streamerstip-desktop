@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OfflinePayload,
     [Parameter(Mandatory)][string]$OutputDir,
@@ -106,31 +106,10 @@ foreach ($entry in 'bin', 'python', 'models') {
     & robocopy.exe (Join-Path $payload $entry) (Join-Path $runtime $entry) /E /XJ /R:1 /W:1 /NP /NFL /NDL /NJH /NJS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Could not stage $entry from the offline payload." }
 }
-# Scout/Shorts whisper.cpp path (optional in older payloads; preferred when present).
-$whisperCli = Join-Path $runtime 'bin\whisper-cli.exe'
-$whisperModel = Join-Path $runtime 'models\whisper\ggml-tiny.en.bin'
-if (-not (Test-Path -LiteralPath $whisperCli -PathType Leaf)) {
-    $hostCli = Join-Path $env:USERPROFILE '.local\bin\whisper-cli.exe'
-    if (Test-Path -LiteralPath $hostCli -PathType Leaf) {
-        Copy-Item -LiteralPath $hostCli -Destination $whisperCli -Force
-        Get-ChildItem -LiteralPath (Split-Path $hostCli) -Filter 'whisper*.dll' -ErrorAction SilentlyContinue |
-            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $runtime 'bin' $_.Name) -Force }
-        Get-ChildItem -LiteralPath (Split-Path $hostCli) -Filter 'ggml*.dll' -ErrorAction SilentlyContinue |
-            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $runtime 'bin' $_.Name) -Force }
-    }
-}
-if (-not (Test-Path -LiteralPath $whisperModel -PathType Leaf)) {
-    $hostModel = Join-Path $env:USERPROFILE '.local\share\tippy\ggml-tiny.en.bin'
-    if (Test-Path -LiteralPath $hostModel -PathType Leaf) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $whisperModel) | Out-Null
-        Copy-Item -LiteralPath $hostModel -Destination $whisperModel -Force
-    }
-}
-if ((Test-Path -LiteralPath $whisperCli -PathType Leaf) -and (Test-Path -LiteralPath $whisperModel -PathType Leaf)) {
-    Write-Host "Staged Scout whisper-cli + ggml-tiny.en.bin into tippy-runtime."
-} else {
-    Write-Warning "tippy-runtime is missing whisper-cli/ggml model. Scout transcription will fail closed until setup-dev.ps1 -Install (or payload) provides them."
-}
+# Scout/Shorts whisper.cpp — required in tippy-runtime (payload, host copy, or download).
+& (Join-Path $PSScriptRoot 'provision-whisper-runtime.ps1') -RuntimeRoot $runtime
+if ($LASTEXITCODE) { throw "Could not provision whisper.cpp into tippy-runtime (exit $LASTEXITCODE)." }
+Write-Host "Staged Scout whisper-cli + ggml-tiny.en.bin into tippy-runtime."
 $node = Join-Path $runtime 'bin/node.exe'
 if (Test-Path -LiteralPath (Join-Path $payload 'THIRD_PARTY_NOTICES.txt')) {
     Copy-Item -LiteralPath (Join-Path $payload 'THIRD_PARTY_NOTICES.txt') -Destination $runtime

@@ -24,5 +24,10 @@ $previewDir = Join-Path $desktop "src-tauri\target\preview"
 New-Item -ItemType Directory -Force -Path $previewDir | Out-Null
 $dst = Join-Path $previewDir $OutputName
 Copy-Item -LiteralPath $src -Destination $dst -Force
+# Automatic Whisper via tippy-runtime next to Preview (no ~/.local dependence).
+$runtime = Join-Path $previewDir "tippy-runtime"
+& (Join-Path $PSScriptRoot "provision-whisper-runtime.ps1") -RuntimeRoot $runtime
+if ($LASTEXITCODE) { throw "Preview whisper runtime provision failed: $LASTEXITCODE" }
 Write-Host "Preview build ready: $dst"
+Write-Host "Whisper runtime: $(Join-Path $runtime 'bin\whisper-cli.exe')"
 Write-Host "Founder app untouched. Launch with launch-preview-idle.ps1 only after Codex safety readiness."

@@ -138,6 +138,33 @@ pub trait MediaEngine: Send + Sync {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError>;
+    /// Shared-editorial H+V pair: default encodes twice; FFmpeg joins once.
+    fn render_short_pair(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
+        self.render_short(
+            segments,
+            captions,
+            false,
+            horizontal,
+            has_audio,
+            &mut |value| progress(value * 0.5),
+        )?;
+        self.render_short(
+            segments,
+            captions,
+            true,
+            vertical,
+            has_audio,
+            &mut |value| progress(0.5 + value * 0.5),
+        )
+    }
     fn create_thumbnail(&self, input: &Path, output: &Path, at_ms: u64) -> Result<(), MediaError>;
     fn detect_scenes(&self, input: &Path, duration_ms: u64) -> Result<Vec<SceneSpan>, MediaError>;
     fn detect_silence(
@@ -387,52 +414,69 @@ impl MediaEngine for FfmpegMediaEngine {
         let scratch = output.with_extension("shortparts");
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).map_err(|err| MediaError::Message(err.to_string()))?;
-        let intermediate = scratch.join("joined.mp4");
-        let joined = self.join_segments(segments, &intermediate, has_audio, progress);
-        if let Err(err) = joined {
+        let result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            vertical,
+            output,
+            has_audio,
+            &scratch,
+            None,
+            progress,
+        );
+        let _ = fs::remove_dir_all(&scratch);
+        result
+    }
+
+    fn render_short_pair(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
+        if segments.is_empty() {
+            return Err(MediaError::Message(
+                "a Short needs at least one segment".into(),
+            ));
+        }
+        ensure_parent(horizontal)?;
+        ensure_parent(vertical)?;
+        let scratch = horizontal.with_extension("shortpair");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).map_err(|err| MediaError::Message(err.to_string()))?;
+        let shared = prepare_short_source(self, segments, has_audio, &scratch, progress)?;
+        let horizontal_result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            false,
+            horizontal,
+            has_audio,
+            &scratch,
+            Some(&shared),
+            &mut |value| progress(0.55 + value * 0.2),
+        );
+        if let Err(err) = horizontal_result {
             let _ = fs::remove_dir_all(&scratch);
             return Err(err);
         }
-        let font = caption_font();
-        let mut filters = Vec::new();
-        if vertical {
-            filters.push(
-                "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280".to_string(),
-            );
-        }
-        if let Some(font) = font.as_ref() {
-            for (index, caption) in captions.iter().enumerate() {
-                if caption.end_ms <= caption.start_ms || caption.text.trim().is_empty() {
-                    continue;
-                }
-                let text_path = scratch.join(format!("cap-{index}.txt"));
-                fs::write(&text_path, caption.text.trim())
-                    .map_err(|err| MediaError::Message(err.to_string()))?;
-                let start = caption.start_ms as f64 / 1000.0;
-                let end = caption.end_ms as f64 / 1000.0;
-                filters.push(format!(
-                    "drawtext=fontfile={}:textfile={}:expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-text_h-200:enable='between(t\\,{start:.3}\\,{end:.3})'",
-                    escape_filter_path(font),
-                    escape_filter_path(&text_path),
-                ));
-            }
-        }
-        // Always re-encode through the Director playback path so finished shorts
-        // open without a separate Prepare Playback click.
-        let duration_ms = segments
-            .iter()
-            .map(|segment| segment.end_ms.saturating_sub(segment.start_ms))
-            .sum();
-        let mut args = base_args(&intermediate);
-        if !filters.is_empty() {
-            args.push("-vf".into());
-            args.push(filters.join(","));
-        }
-        args.extend(playback_encode_args(has_audio));
-        args.push(output.display().to_string());
-        let result = run_ffmpeg(&args, duration_ms, progress);
+        let vertical_result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            true,
+            vertical,
+            has_audio,
+            &scratch,
+            Some(&shared),
+            &mut |value| progress(0.75 + value * 0.25),
+        );
         let _ = fs::remove_dir_all(&scratch);
-        result
+        vertical_result
     }
 
     fn create_thumbnail(&self, input: &Path, output: &Path, at_ms: u64) -> Result<(), MediaError> {
@@ -720,6 +764,124 @@ fn encode_args(has_audio: bool, quality: u8) -> Vec<String> {
         args.push("-an".into());
     }
     args
+}
+
+enum ShortSource {
+    /// Multi-segment join already materialised to playback-ready intermediate.
+    Joined(PathBuf),
+    /// Single segment: final encode seeks the source (skips mpeg4 join pass).
+    Direct {
+        path: PathBuf,
+        start_ms: u64,
+        end_ms: u64,
+    },
+}
+
+fn prepare_short_source(
+    engine: &FfmpegMediaEngine,
+    segments: &[RenderSegment],
+    has_audio: bool,
+    scratch: &Path,
+    progress: &mut dyn FnMut(f64),
+) -> Result<ShortSource, MediaError> {
+    if segments.len() == 1 {
+        let segment = &segments[0];
+        progress(0.5);
+        return Ok(ShortSource::Direct {
+            path: segment.path.clone(),
+            start_ms: segment.start_ms,
+            end_ms: segment.end_ms,
+        });
+    }
+    let intermediate = scratch.join("joined.mp4");
+    engine.join_segments(segments, &intermediate, has_audio, progress)?;
+    Ok(ShortSource::Joined(intermediate))
+}
+
+fn short_input_args(source: &ShortSource) -> Vec<String> {
+    match source {
+        ShortSource::Joined(path) => base_args(path),
+        ShortSource::Direct {
+            path,
+            start_ms,
+            end_ms,
+        } => vec![
+            "-y".into(),
+            "-ss".into(),
+            ms_to_seconds(*start_ms),
+            "-to".into(),
+            ms_to_seconds(*end_ms),
+            "-i".into(),
+            path.display().to_string(),
+        ],
+    }
+}
+
+fn short_duration_ms(segments: &[RenderSegment]) -> u64 {
+    segments
+        .iter()
+        .map(|segment| segment.end_ms.saturating_sub(segment.start_ms))
+        .sum()
+}
+
+fn build_short_filters(
+    captions: &[ShortCaption],
+    vertical: bool,
+    scratch: &Path,
+) -> Result<Vec<String>, MediaError> {
+    let mut filters = Vec::new();
+    if vertical {
+        filters.push(
+            "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280".to_string(),
+        );
+    }
+    if let Some(font) = caption_font() {
+        for (index, caption) in captions.iter().enumerate() {
+            if caption.end_ms <= caption.start_ms || caption.text.trim().is_empty() {
+                continue;
+            }
+            let text_path = scratch.join(format!("cap-{index}-{}.txt", if vertical { "v" } else { "h" }));
+            fs::write(&text_path, caption.text.trim())
+                .map_err(|err| MediaError::Message(err.to_string()))?;
+            let start = caption.start_ms as f64 / 1000.0;
+            let end = caption.end_ms as f64 / 1000.0;
+            filters.push(format!(
+                "drawtext=fontfile={}:textfile={}:expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-text_h-200:enable='between(t\\,{start:.3}\\,{end:.3})'",
+                escape_filter_path(&font),
+                escape_filter_path(&text_path),
+            ));
+        }
+    }
+    Ok(filters)
+}
+
+fn encode_short_variant(
+    engine: &FfmpegMediaEngine,
+    segments: &[RenderSegment],
+    captions: &[ShortCaption],
+    vertical: bool,
+    output: &Path,
+    has_audio: bool,
+    scratch: &Path,
+    shared: Option<&ShortSource>,
+    progress: &mut dyn FnMut(f64),
+) -> Result<(), MediaError> {
+    let owned = match shared {
+        Some(_) => None,
+        None => Some(prepare_short_source(engine, segments, has_audio, scratch, progress)?),
+    };
+    let source = shared.or(owned.as_ref()).expect("short source");
+    let filters = build_short_filters(captions, vertical, scratch)?;
+    // Always re-encode through the Director playback path so finished shorts
+    // open without a separate Prepare Playback click.
+    let mut args = short_input_args(source);
+    if !filters.is_empty() {
+        args.push("-vf".into());
+        args.push(filters.join(","));
+    }
+    args.extend(playback_encode_args(has_audio));
+    args.push(output.display().to_string());
+    run_ffmpeg(&args, short_duration_ms(segments), progress)
 }
 
 /// Playback-compatible encode shared with Director proxies.

@@ -35,37 +35,58 @@ pub struct WhisperCli {
 
 impl WhisperCli {
     pub fn discover() -> Self {
-        let model = std::env::var("TIPPY_WHISPER_MODEL")
-            .ok()
+        Self::discover_with(
+            std::env::var_os("TIPPY_WHISPER_MODEL"),
+            std::env::var_os("TIPPY_PACKAGED_RUNTIME"),
+            ["HOME", "USERPROFILE"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key))
+                .collect(),
+            which_first(&["whisper-cli", "whisper-cpp"]),
+        )
+    }
+
+    fn discover_with(
+        model_env: Option<std::ffi::OsString>,
+        packaged_runtime: Option<std::ffi::OsString>,
+        homes: Vec<std::ffi::OsString>,
+        binary: Option<PathBuf>,
+    ) -> Self {
+        let model = model_env
             .map(PathBuf::from)
             .filter(|path| path.is_file())
             .or_else(|| {
                 let mut candidates = Vec::new();
-                if let Some(runtime) = std::env::var_os("TIPPY_PACKAGED_RUNTIME") {
+                if let Some(runtime) = packaged_runtime {
                     candidates.push(
                         PathBuf::from(runtime).join("models/whisper/ggml-tiny.en.bin"),
                     );
                 }
-                for key in ["HOME", "USERPROFILE"] {
-                    if let Some(home) = std::env::var_os(key) {
-                        candidates.push(
-                            PathBuf::from(home).join(".local/share/tippy/ggml-tiny.en.bin"),
-                        );
-                    }
+                for home in homes {
+                    candidates.push(
+                        PathBuf::from(home).join(".local/share/tippy/ggml-tiny.en.bin"),
+                    );
                 }
                 candidates.push(PathBuf::from("/usr/local/share/tippy/ggml-tiny.en.bin"));
                 candidates.push(PathBuf::from("/usr/share/tippy/ggml-tiny.en.bin"));
                 candidates.into_iter().find(|path| path.is_file())
             });
-        Self {
-            binary: which_first(&["whisper-cli", "whisper-cpp"]),
-            model,
-        }
+        Self { binary, model }
     }
 
     #[cfg(test)]
     pub fn is_ready(&self) -> bool {
         self.binary.is_some() && self.model.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn binary_path(&self) -> Option<&Path> {
+        self.binary.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn model_path(&self) -> Option<&Path> {
+        self.model.as_deref()
     }
 }
 
@@ -512,6 +533,37 @@ mod tests {
         .unwrap();
         assert_eq!(parsed[0].start_ms, 12_000);
         assert_eq!(parsed[0].text, "GTA VI");
+    }
+
+    #[test]
+    fn packaged_runtime_whisper_without_home_local() {
+        let root = std::env::temp_dir().join(format!("tippy-whisper-packaged-{}", uuid_tail()));
+        let runtime = root.join("tippy-runtime");
+        let bin = runtime.join("bin");
+        let model_dir = runtime.join("models/whisper");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let cli = if cfg!(windows) {
+            bin.join("whisper-cli.exe")
+        } else {
+            bin.join("whisper-cli")
+        };
+        let model = model_dir.join("ggml-tiny.en.bin");
+        std::fs::write(&cli, b"fake").unwrap();
+        std::fs::write(&model, b"fake-model").unwrap();
+        let empty_home = root.join("empty-home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+        // No TIPPY_WHISPER_MODEL, empty home (no ~/.local), packaged runtime only.
+        let engine = WhisperCli::discover_with(
+            None,
+            Some(runtime.as_os_str().to_os_string()),
+            vec![empty_home.as_os_str().to_os_string()],
+            Some(cli.clone()),
+        );
+        assert!(engine.is_ready(), "{}", engine.status());
+        assert_eq!(engine.binary_path(), Some(cli.as_path()));
+        assert_eq!(engine.model_path(), Some(model.as_path()));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

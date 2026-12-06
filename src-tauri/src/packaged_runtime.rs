@@ -94,10 +94,17 @@ pub fn configure() {
     env::set_var("HF_HUB_OFFLINE", "1");
     env::set_var("TRANSFORMERS_OFFLINE", "1");
     // Scout / Shorts local transcription (whisper.cpp), same stack as speech.rs.
+    // tippy-runtime/bin is already first on PATH; prefer packaged model automatically.
     let whisper_model = runtime.join("models/whisper/ggml-tiny.en.bin");
     if whisper_model.is_file() && env::var_os("TIPPY_WHISPER_MODEL").is_none() {
         env::set_var("TIPPY_WHISPER_MODEL", &whisper_model);
     }
+}
+
+#[cfg(test)]
+pub fn whisper_model_from_runtime(runtime: &Path) -> Option<PathBuf> {
+    let model = runtime.join("models/whisper/ggml-tiny.en.bin");
+    model.is_file().then_some(model)
 }
 
 #[cfg(test)]
@@ -126,7 +133,11 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        assert_eq!(runtime_root(&executable), Some(runtime));
+        assert_eq!(runtime_root(&executable), Some(runtime.clone()));
+        let model = runtime.join("models/whisper/ggml-tiny.en.bin");
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(&model, b"model").unwrap();
+        assert_eq!(whisper_model_from_runtime(&runtime), Some(model));
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
