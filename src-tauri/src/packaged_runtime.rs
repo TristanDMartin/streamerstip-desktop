@@ -178,11 +178,18 @@ mod tests {
             std::fs::write(path, "").unwrap();
         }
         for directory_name in ["speech", "ocr", "vision"] {
+            #[cfg(windows)]
             let path = runtime
                 .join("python")
                 .join(directory_name)
                 .join("Scripts")
                 .join("python.exe");
+            #[cfg(not(windows))]
+            let path = runtime
+                .join("python")
+                .join(directory_name)
+                .join("bin")
+                .join("python");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "").unwrap();
         }
