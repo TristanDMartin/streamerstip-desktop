@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
 
-pub const IDENTITY_LABEL: &str = "Waiting for the shared StreamersTip identity contract";
+pub const IDENTITY_LABEL: &str = "Signed in on this PC";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

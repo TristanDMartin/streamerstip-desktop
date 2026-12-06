@@ -286,17 +286,31 @@ export function NewProjectView({
   }
 
   return (
-    <section className="workspace new-project-view" data-testid="new-project-setup">
+    <section className="workspace new-project-view new-project-premium" data-testid="new-project-setup">
       <header className="new-project-head">
+        <TippyMascot mood="idle" size="lg" />
         <p className="eyebrow">New Project</p>
-        <h1>Let&apos;s create something great.</h1>
-        <p className="lede">Give Tippy your content and let AI find your best moments.</p>
+        <h1>Start your next video</h1>
+        <p className="lede">
+          Import a recording or connect OBS. Tippy keeps original files on this PC.
+        </p>
       </header>
-      {(localError || error) ? <p className="banner">{localError ?? error}</p> : null}
+      {(localError || error) ? (
+        <p className="banner" role="alert">
+          {localError ?? error}
+        </p>
+      ) : null}
       <div className="new-project-grid">
-        <article className="panel new-project-card">
-          <p className="section-label">Import Video</p>
-          <h2>Upload or drag and drop a recording from your computer.</h2>
+        <article className="panel new-project-card tone-import">
+          <div className="new-project-card-head">
+            <span className="new-project-icon" aria-hidden="true">
+              ▶
+            </span>
+            <div>
+              <p className="section-label">Import Video</p>
+              <h2>Bring in a recording from this computer</h2>
+            </div>
+          </div>
           <div
             className={dragOver ? "new-project-drop on" : "new-project-drop"}
             data-testid="new-project-drop"
@@ -314,36 +328,46 @@ export function NewProjectView({
               if (path) {
                 void startImport(path);
               } else {
-                setLocalError("Drag files from Finder/Explorer into Tippy, or use Browse Files.");
+                setLocalError("Drop a video file from Explorer, or choose Browse Files.");
               }
             }}
           >
-            <strong>Drop video here</strong>
-            <span>MP4, MOV, MKV and supported formats</span>
+            <TippyMascot mood="thinking" size="md" />
+            <strong>Drag and drop a video</strong>
+            <span>MP4, MOV, MKV, and other supported formats</span>
           </div>
           <button type="button" className="primary" disabled={busy} onClick={() => void browseFiles()}>
             Browse Files
           </button>
           <label className="new-project-mode">
-            Intelligence mode
+            How Tippy should work
             <select
-              aria-label="Intelligence mode"
+              aria-label="How Tippy should work"
               value={mode}
               onChange={(event) => setMode(event.target.value as IntelligenceMode)}
             >
-              <option value="tippy-local">Tippy Local — Private, on-device processing</option>
-              <option value="tippy-ai-enhanced">AI Enhanced — Advanced AI with consent and credits</option>
+              <option value="tippy-local">On this PC — private, local processing</option>
+              <option value="tippy-ai-enhanced">AI Enhanced — uses consent and credits when enabled</option>
             </select>
           </label>
-          <p className="notice">{intelligenceModeLabel(mode)}. Local import does not upload original recordings.</p>
+          <p className="notice">
+            {intelligenceModeLabel(mode)}. Imports stay on this machine unless you choose otherwise later.
+          </p>
         </article>
-        <article className="panel new-project-card">
-          <p className="section-label">OBS Stream / Recording</p>
-          <h2>Automatically create content from your streams and recordings.</h2>
+        <article className="panel new-project-card tone-obs">
+          <div className="new-project-card-head">
+            <span className="new-project-icon" aria-hidden="true">
+              ●
+            </span>
+            <div>
+              <p className="section-label">OBS</p>
+              <h2>Create from streams and OBS recordings</h2>
+            </div>
+          </div>
           <ul className="new-project-obs-list">
-            <li>Live stream capture</li>
-            <li>Automatic recording import</li>
-            <li>Real-time highlight detection</li>
+            <li>Connect OBS for live readiness</li>
+            <li>Import finished recordings when you choose</li>
+            <li>Watch live captures as they appear</li>
           </ul>
           <label className="snap-toggle">
             <input
@@ -351,18 +375,22 @@ export function NewProjectView({
               checked={autoImport}
               onChange={(event) => setAutoImport(event.target.checked)}
             />
-            Auto-import completed OBS recordings when enabled
+            Prefer auto-import when OBS recordings finish
           </label>
           <div className="new-project-actions">
-            <button type="button" className="primary" onClick={onConnectObs}>Connect OBS</button>
-            <button type="button" className="ghost" onClick={onConnectObs}>Live stream monitoring</button>
+            <button type="button" className="primary" onClick={onConnectObs}>
+              Connect OBS
+            </button>
+            <button type="button" className="ghost" onClick={onConnectObs}>
+              Open StreamReady
+            </button>
             <button type="button" className="ghost" disabled={busy} onClick={() => void browseFiles()}>
-              Manual OBS recording import
+              Import an OBS recording
             </button>
           </div>
           <p className="notice">
-            Live sessions show monitoring status and captured-moment counts in StreamReady — not a fake completion percent.
-            {autoImport ? " Auto-import preference is saved; Codex owns automatic ingestion contracts." : ""}
+            StreamReady shows live readiness and captured moments. Progress appears after Tippy starts processing.
+            {autoImport ? " Auto-import preference is saved on this PC." : ""}
           </p>
         </article>
       </div>

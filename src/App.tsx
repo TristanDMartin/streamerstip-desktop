@@ -22,12 +22,10 @@ import {
   openProject,
   projectFromHighlight,
   pickVideo,
-  submitTippy,
   undoShortChange,
 } from "./api";
 import { isVideoFile } from "./lib/library";
 import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
-import { JobBar } from "./components/JobBar";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
 import {
   IconAnalytics,
@@ -42,7 +40,6 @@ import {
   IconSettings,
   IconUser,
 } from "./components/Icons";
-import { TIPPY_NOT_CONNECTED } from "./components/TippyRail";
 import type { AppMeta, JobListItem, Project, ProjectCard, TimelineEdit } from "./types";
 import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
 import { SHELL_NAV, SHELL_SETTINGS_NAV } from "./lib/nav";
@@ -62,7 +59,6 @@ import { PlannerView } from "./views/PlannerView";
 import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
-import { interpretAskTippyCommand, messageForAskTippyCommand } from "./lib/askTippyCommands";
 import type { IntelligenceMode } from "./obs/intelligenceMode";
 import streamersTipMark from "./assets/streamerstip-mark.png";
 
@@ -318,6 +314,7 @@ export function App() {
     let unlistenNav: (() => void) | undefined;
     let unlistenTheme: (() => void) | undefined;
     let unlistenSim: (() => void) | undefined;
+    let unlistenSidebar: (() => void) | undefined;
     void listen<string>("tippy://t1/navigate", (event) => {
       applyNavigate(String(event.payload ?? ""));
     }).then((fn) => {
@@ -329,6 +326,18 @@ export function App() {
     }).then((fn) => {
       unlistenTheme = fn;
     });
+    void listen<string>("tippy://t1/sidebar", (event) => {
+      const next = String(event.payload ?? "").trim();
+      if (next === "collapse") {
+        setNavCollapsed(true);
+        localStorage.setItem("tippy-nav-collapsed", "1");
+      } else if (next === "expand") {
+        setNavCollapsed(false);
+        localStorage.setItem("tippy-nav-collapsed", "0");
+      }
+    }).then((fn) => {
+      unlistenSidebar = fn;
+    });
     void listen("tippy://t1/simulate-emergency", () => {
       void guardSimulateEmergency();
     }).then((fn) => {
@@ -339,13 +348,12 @@ export function App() {
       unlistenNav?.();
       unlistenTheme?.();
       unlistenSim?.();
+      unlistenSidebar?.();
     };
   }, []);
 
   useEffect(() => {
     if (!meta?.t1Automation) return;
-    setNavCollapsed(false);
-    localStorage.setItem("tippy-nav-collapsed", "0");
     localStorage.setItem(ONBOARDING_KEY, "1");
     setShowOnboarding(false);
   }, [meta?.t1Automation]);
@@ -470,28 +478,24 @@ export function App() {
     await refreshWorkspace();
   }
 
-  async function handleCancel(job: JobListItem) {
-    const next = await cancelJob(job.projectId, job.jobId);
-    if (project?.projectId === job.projectId) {
-      setProject(next);
-    }
-    await refreshWorkspace();
-  }
-
   function requestSeek(ms: number) {
     setSeek({ ms, token: Date.now() });
   }
 
+  const rawAccountLabel = meta?.account.label?.trim() ?? "";
   const accountLabel =
-    meta?.account.label ?? "Waiting for the shared StreamersTip identity contract";
+    !rawAccountLabel ||
+    /identity contract|waiting for the shared/i.test(rawAccountLabel)
+      ? "Signed in on this PC"
+      : rawAccountLabel;
 
   const projectTitle = project?.name ?? null;
   const showProjectHeader =
     Boolean(projectTitle) &&
-    route.name !== "home" &&
-    route.name !== "tippy" &&
-    route.name !== "projects" &&
-    route.name !== "settings";
+    (route.name === "project" ||
+      route.name === "edit-clip" ||
+      route.name === "new-project" ||
+      route.name === "library");
 
   return (
     <>
@@ -503,22 +507,22 @@ export function App() {
               className="brand-mark"
               src={streamersTipMark}
               alt=""
-              width={28}
-              height={28}
+              width={36}
+              height={36}
               aria-hidden="true"
             />
             <div className="brand-copy">
               <span className="wordmark">
-                StreamersTip <span className="wordmark-product">Tippy Studio</span>
+                <span className="wordmark-product">Tippy Studio</span>
                 <em>BETA</em>
               </span>
-              <span className="product-name">Local creator workspace</span>
+              <span className="product-name">StreamersTip</span>
             </div>
           </div>
           {showProjectHeader ? (
             <div className="topbar-project">
               <strong>{projectTitle}</strong>
-              <span>Saved locally</span>
+              <span>Saved on this PC</span>
             </div>
           ) : (
             <div className="topbar-project topbar-project-idle" aria-hidden="true" />
@@ -526,27 +530,27 @@ export function App() {
           <div className="topbar-actions">
             <button
               type="button"
-              className="ghost"
-              aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              aria-pressed={navCollapsed}
-              onClick={() => setNavCollapsed((value) => !value)}
+              className="ghost icon-button"
+              aria-label="Notifications"
+              title="Notifications"
             >
-              {navCollapsed ? "Expand" : "Collapse"}
+              ●
             </button>
             <button type="button" className="ghost" aria-label="Theme" aria-pressed={theme === "light"}
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
               {theme === "dark" ? "Light" : "Dark"}
             </button>
-            <div className="avatar" title={accountLabel} aria-label={accountLabel}>
+            <button
+              type="button"
+              className="avatar"
+              title={accountLabel}
+              aria-label={`Account: ${accountLabel}`}
+            >
               <IconUser />
-            </div>
+            </button>
           </div>
         </header>
         <nav className="nav studio-nav" aria-label="Primary">
-          <div className="nav-brand">
-            <strong className="nav-label">Tippy Studio</strong>
-            <span className="nav-label nav-powered">StreamersTip</span>
-          </div>
           <button
             type="button"
             className="nav-item nav-create"
@@ -642,33 +646,21 @@ export function App() {
           {route.name === "home" || route.name === "tippy" ? (
             <HomeView
               projects={projects}
-              accountLabel={accountLabel}
-              onCreate={handleCreate}
+              jobs={jobs}
+              guard={tippyGuard.snapshot}
               onOpen={(id) => void handleOpen(id)}
               onOpenProjects={() => setRoute({ name: "projects" })}
               onOpenApprovals={() => setRoute({ name: "review" })}
               onOpenStreamReady={() => setRoute({ name: "capture" })}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
-              onAskTippy={async (text) => {
-                const command = interpretAskTippyCommand(text);
-                const guided = messageForAskTippyCommand(command);
-                if (command.kind === "prepare_planner") setRoute({ name: "planner" });
-                if (command.kind === "find_highlights") setRoute({ name: "highlights" });
-                if (command.kind === "improve_clip") setRoute({ name: "edit-clip" });
-                if (guided && command.kind !== "unknown") return guided;
-                const reply = await submitTippy(text, project?.projectId);
-                if (reply.hits[0]) {
-                  requestSeek(reply.hits[0].startMs);
-                }
-                if (project) {
-                  await refreshOpenProject(project.projectId);
-                  await refreshWorkspace();
-                }
-                if (reply.handled || reply.connected) {
-                  return reply.message;
-                }
-                return TIPPY_NOT_CONNECTED;
+              onAskTippy={() => setRoute({ name: "tippy" })}
+              onNewProject={handleNewProject}
+              onImportVideo={() => {
+                handleNewProject();
               }}
+              onConnectObs={() => setRoute({ name: "capture" })}
+              onOpenGuard={() => setRoute({ name: "settings" })}
+              onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
             />
           ) : null}
           {route.name === "planner" ? <PlannerView /> : null}
@@ -867,7 +859,6 @@ export function App() {
             />
           ) : null}
         </main>
-        <JobBar jobs={jobs} onCancel={(job) => void handleCancel(job)} />
       </div>
       {tippyGuard.emergency ? (
         <EmergencyPausePopup

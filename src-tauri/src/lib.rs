@@ -895,6 +895,16 @@ pub fn run() {
                             }
                             let _ = std::fs::remove_file(&theme);
                         }
+                        let sidebar = watch_dir.join("t1-sidebar.txt");
+                        if sidebar.is_file() {
+                            if let Ok(value) = std::fs::read_to_string(&sidebar) {
+                                let value = value.trim().to_string();
+                                if value == "collapse" || value == "expand" {
+                                    let _ = handle.emit("tippy://t1/sidebar", value);
+                                }
+                            }
+                            let _ = std::fs::remove_file(&sidebar);
+                        }
                         let sim = watch_dir.join("simulate-emergency.request");
                         if sim.is_file() && guard_simulate_allowed() {
                             let _ = std::fs::remove_file(&sim);

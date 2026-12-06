@@ -1,86 +1,286 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 
-import type { ProjectCard } from "../types";
+import { TippyMascot } from "../components/TippyMascot";
+import { listLibrary } from "../api";
+import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
+import { isJobActive } from "../lib/processingStages";
+import type { TippyGuardSnapshot } from "../lib/tippyGuard";
+import type { JobListItem, LibraryItem, ProjectCard } from "../types";
 
 interface HomeViewProps {
   projects: ProjectCard[];
-  accountLabel: string;
-  onCreate: (name: string) => Promise<void>;
+  jobs: JobListItem[];
+  guard?: TippyGuardSnapshot | null;
   onOpen: (projectId: string) => void;
   onOpenProjects: () => void;
   onOpenApprovals: () => void;
   onOpenStreamReady: () => void;
   onOpenHighlights: () => void;
-  onAskTippy: (text: string) => Promise<string>;
+  onAskTippy: () => void;
+  onNewProject: () => void;
+  onImportVideo: () => void;
+  onConnectObs: () => void;
+  onOpenGuard: () => void;
+  onViewProgress: (projectId: string) => void;
+}
+
+function pendingApprovals(items: LibraryItem[]): LibraryItem[] {
+  return applyCanonicalMediaContract(
+    items.filter(
+      (item) =>
+        item.encounter &&
+        !item.trashedAt &&
+        !item.missing &&
+        !item.encounterDecision &&
+        item.encounter.outcome !== "false-positive",
+    ),
+  );
+}
+
+function highlightCount(items: LibraryItem[]): number {
+  return applyCanonicalMediaContract(
+    items.filter((item) => item.encounter && !item.trashedAt && !item.missing),
+  ).length;
 }
 
 export function HomeView({
   projects,
-  accountLabel,
-  onCreate,
+  jobs,
+  guard = null,
   onOpen,
   onOpenProjects,
   onOpenApprovals,
   onOpenStreamReady,
   onOpenHighlights,
+  onAskTippy,
+  onNewProject,
+  onImportVideo,
+  onConnectObs,
+  onOpenGuard,
+  onViewProgress,
 }: HomeViewProps) {
-  const projectCount = projects.length;
+  const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
+  const recentProjects = useMemo(
+    () =>
+      [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6),
+    [projects],
+  );
+  const awaiting = useMemo(() => pendingApprovals(libraryItems).slice(0, 6), [libraryItems]);
+  const highlightsTotal = useMemo(() => highlightCount(libraryItems), [libraryItems]);
+  const activeJobs = useMemo(
+    () => jobs.filter((job) => isJobActive(job.state) || job.state === "paused"),
+    [jobs],
+  );
+  const guardLine = !guard
+    ? "Tippy Guard status unavailable"
+    : guard.backendGuardActive
+      ? "Tippy Guard is protecting this PC"
+      : "Tippy Guard readings are limited — open Settings for details";
+
+  useEffect(() => {
+    let active = true;
+    void listLibrary()
+      .then((catalog) => {
+        if (active) setLibraryItems(catalog.items ?? []);
+      })
+      .catch(() => {
+        if (active) setLibraryItems([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
-    <section className="home-board" data-testid="home-board">
-      <header className="home-dash-head home-widget">
-        <p className="section-label">Home</p>
-        <h1>Creator dashboard</h1>
-        <p className="lede">
-          Open projects, review approvals, check StreamReady, and continue AI
-          Highlights. Local account: {accountLabel}.
-        </p>
+    <section className="home-premium" data-testid="home-board">
+      <header className="home-welcome">
+        <div>
+          <p className="section-label">Your creator workspace</p>
+          <h1>Create more. Grow smarter.</h1>
+          <p className="lede">
+            Turn your recordings into content with Tippy.
+          </p>
+        </div>
+        <div className="home-welcome-mascot" aria-hidden="true">
+          <TippyMascot mood="idle" size="hero" />
+        </div>
       </header>
-      <div className="home-dash-tiles" aria-label="Creator destinations">
-        <button
-          type="button"
-          className="home-dash-tile"
-          data-testid="dash-projects"
-          onClick={onOpenProjects}
-        >
+
+      <section className="home-creation-banner panel" aria-label="Start creating">
+        <div className="home-creation-copy">
+          <TippyMascot mood="idle" size="lg" />
+          <div>
+            <h2>Ready when you are</h2>
+            <p>Import a recording or connect OBS to start a new project.</p>
+          </div>
+        </div>
+        <div className="home-creation-actions">
+          <button type="button" className="primary" data-testid="home-import-video" onClick={onImportVideo}>
+            Import Video
+          </button>
+          <button type="button" className="secondary" data-testid="home-connect-obs" onClick={onConnectObs}>
+            Connect OBS
+          </button>
+          <button type="button" className="secondary" data-testid="home-new-project" onClick={onNewProject}>
+            New Project
+          </button>
+        </div>
+      </section>
+
+      <section className="home-count-row" aria-label="Workspace counts">
+        <button type="button" className="home-count-card" onClick={onOpenProjects}>
           <span className="section-label">Projects</span>
-          <strong>{projectCount}</strong>
-          <span>{projectCount === 1 ? "project" : "projects"}</span>
+          <strong>{projects.length}</strong>
         </button>
-        <button
-          type="button"
-          className="home-dash-tile"
-          data-testid="dash-approvals"
-          onClick={onOpenApprovals}
-        >
-          <span className="section-label">Approvals</span>
-          <strong>Review</strong>
-          <span>Clip approval queue</span>
+        <button type="button" className="home-count-card" onClick={onOpenHighlights}>
+          <span className="section-label">Highlights</span>
+          <strong>{highlightsTotal}</strong>
         </button>
-        <button
-          type="button"
-          className="home-dash-tile"
-          data-testid="dash-streamready"
-          onClick={onOpenStreamReady}
-        >
-          <span className="section-label">StreamReady</span>
-          <strong>Live</strong>
-          <span>Capture readiness</span>
+        <button type="button" className="home-count-card" onClick={onOpenApprovals}>
+          <span className="section-label">Awaiting review</span>
+          <strong>{awaiting.length}</strong>
         </button>
-        <button
-          type="button"
-          className="home-dash-tile"
-          data-testid="dash-highlights"
-          onClick={onOpenHighlights}
-        >
-          <span className="section-label">AI Highlights</span>
-          <strong>Moments</strong>
-          <span>Detected clips</span>
-        </button>
+      </section>
+
+      <div className="home-premium-grid">
+        <section className="panel home-section">
+          <div className="home-section-head">
+            <h2>Recent Projects</h2>
+            <button type="button" className="text-button" onClick={onOpenProjects}>
+              View all
+            </button>
+          </div>
+          {recentProjects.length === 0 ? (
+            <div className="home-empty" data-testid="home-empty-projects">
+              <TippyMascot mood="idle" size="md" />
+              <strong>Your next great video starts here</strong>
+              <p>Import your first recording to get started.</p>
+              <button type="button" className="primary" onClick={onNewProject}>
+                Create Project
+              </button>
+            </div>
+          ) : (
+            <ul className="home-project-grid">
+              {recentProjects.map((project) => (
+                <li key={project.projectId}>
+                  <button
+                    type="button"
+                    className="home-project-tile"
+                    onClick={() => onOpen(project.projectId)}
+                  >
+                    <span className="home-project-thumb" aria-hidden="true" />
+                    <strong>{project.name}</strong>
+                    <span>
+                      {project.error
+                        ? "Needs attention"
+                        : `${project.mediaCount} video${project.mediaCount === 1 ? "" : "s"}`}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="panel home-section">
+          <div className="home-section-head">
+            <h2>Ready for Approval</h2>
+            <button type="button" className="text-button" onClick={onOpenApprovals}>
+              Open Approvals
+            </button>
+          </div>
+          {awaiting.length === 0 ? (
+            <div className="home-empty">
+              <p>No clips waiting for review yet.</p>
+            </div>
+          ) : (
+            <ul className="home-approval-grid">
+              {awaiting.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="home-approval-tile"
+                    onClick={onOpenApprovals}
+                  >
+                    {item.thumbnailPath ? (
+                      <img
+                        src={convertFileSrc(item.thumbnailPath)}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    ) : (
+                      <span className="home-approval-fallback" aria-hidden="true" />
+                    )}
+                    <strong>{item.title || item.encounter?.title || "Highlight"}</strong>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
-      <div className="home-widget home-projects">
-        <ProjectList projects={projects} onOpen={onOpen} />
-      </div>
-      <CreateCard onCreate={onCreate} />
+
+      <section className="panel home-section">
+        <div className="home-section-head">
+          <h2>Quick actions</h2>
+        </div>
+        <div className="home-quick-actions">
+          <button type="button" className="home-quick-card tone-capture" onClick={onOpenStreamReady}>
+            <span className="section-label">Capture</span>
+            <strong>StreamReady</strong>
+            <span>Check live readiness</span>
+          </button>
+          <button type="button" className="home-quick-card tone-ai" onClick={onOpenHighlights}>
+            <span className="section-label">AI Tools</span>
+            <strong>AI Highlights</strong>
+            <span>Review detected moments</span>
+          </button>
+          <button type="button" className="home-quick-card tone-primary" onClick={onOpenApprovals}>
+            <span className="section-label">Primary Action</span>
+            <strong>Approvals</strong>
+            <span>Approve clips to publish later</span>
+          </button>
+          <button type="button" className="home-quick-card tone-ai" onClick={onAskTippy}>
+            <span className="section-label">AI Tools</span>
+            <strong>Ask Tippy</strong>
+            <span>Get help with your next edit</span>
+          </button>
+        </div>
+        {activeJobs.length > 0 ? (
+          <div className="home-active-jobs">
+            <p className="section-label">Processing now</p>
+            <ul>
+              {activeJobs.slice(0, 3).map((job) => (
+                <li key={job.jobId}>
+                  <button type="button" className="text-button" onClick={() => onViewProgress(job.projectId)}>
+                    {job.projectName}
+                    {typeof job.progress === "number"
+                      ? ` · ${Math.round(Math.min(1, Math.max(0, job.progress)) * 100)}%`
+                      : ""}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="panel home-guard-card">
+        <div>
+          <p className="section-label">Tippy Guard</p>
+          <strong>{guardLine}</strong>
+          <p className="lede">
+            {guard?.criticalPressure
+              ? "Tippy paused intensive work to protect this PC."
+              : "Resource protection stays on while you create."}
+          </p>
+        </div>
+        <button type="button" className="ghost" onClick={onOpenGuard}>
+          View Tippy Guard
+        </button>
+      </section>
     </section>
   );
 }
@@ -95,9 +295,7 @@ export function CreateCard({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (isSaving) {
-      return;
-    }
+    if (isSaving) return;
     const trimmed = name.trim();
     if (!trimmed) {
       await onCreate("");
@@ -113,14 +311,11 @@ export function CreateCard({
   }
 
   return (
-    <form
-      className="home-widget home-focus"
-      onSubmit={(event) => void submit(event)}
-    >
-      <p className="section-label">Start</p>
-      <p className="focus-title">New project</p>
+    <form className="panel home-focus" onSubmit={(event) => void submit(event)}>
+      <p className="section-label">Projects</p>
+      <p className="focus-title">New project name</p>
       <label htmlFor="project-name" className="focus-label">
-        Project name
+        Name
       </label>
       <input
         id="project-name"
@@ -132,15 +327,13 @@ export function CreateCard({
       />
       <button
         type="button"
-        className="focus-play"
+        className="primary"
         data-testid="create-project"
         disabled={isSaving}
-        aria-label="New Project"
         onClick={(event) => void submit(event)}
       >
-        <span className="focus-play-icon" aria-hidden="true" />
+        Create project
       </button>
-      <p className="focus-caption">Create a local project</p>
     </form>
   );
 }
@@ -178,9 +371,7 @@ export function ProjectList({
                 <span>
                   {project.error
                     ? project.error
-                    : `${project.mediaCount} video${
-                        project.mediaCount === 1 ? "" : "s"
-                      }`}
+                    : `${project.mediaCount} video${project.mediaCount === 1 ? "" : "s"}`}
                 </span>
               </button>
             </li>

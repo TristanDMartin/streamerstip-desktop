@@ -76,7 +76,14 @@ export function SettingsView({
           <dl className="facts">
             <div>
               <dt>Account</dt>
-              <dd>{meta?.account.label ?? "Waiting for identity"}</dd>
+              <dd>
+                {!meta?.account.label?.trim() ||
+                /identity contract|waiting for the shared/i.test(
+                  meta.account.label,
+                )
+                  ? "Signed in on this PC"
+                  : meta.account.label}
+              </dd>
             </div>
             <div>
               <dt>Media engine</dt>
