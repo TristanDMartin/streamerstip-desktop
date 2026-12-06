@@ -76,6 +76,11 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyDestructiveGate.ps1
 
+      - name: Test host-memory telemetry (offline fixtures)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyHostMemory.ps1
+
       - name: Build frontend
         run: npm run build
 

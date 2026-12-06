@@ -1,0 +1,226 @@
+﻿# Shared host-memory telemetry for Tippy verification / harness scripts.
+# Mirrors production Tippy Guard (resources.rs): use Available / GlobalMemoryStatusEx
+# ullAvailPhys — NEVER Win32 FreeVisibleMemorySize (reads ~0 / memPct~100 under cache).
+# Pressure band thresholds match Guard; do not weaken them here.
+
+Set-StrictMode -Version Latest
+
+<#
+.SYNOPSIS
+  Physical used-% from total and Available bytes (not "Free").
+#>
+function Get-TippyMemPctFromAvailable {
+  param(
+    [Parameter(Mandatory)][double]$TotalBytes,
+    [Parameter(Mandatory)][double]$AvailableBytes
+  )
+  if ($TotalBytes -le 0) { return $null }
+  if ($AvailableBytes -lt 0) { $AvailableBytes = 0 }
+  if ($AvailableBytes -gt $TotalBytes) { $AvailableBytes = $TotalBytes }
+  return [math]::Round(100.0 * (($TotalBytes - $AvailableBytes) / $TotalBytes), 1)
+}
+
+<#
+.SYNOPSIS
+  Commit % from committed bytes and commit limit (pagefile-backed).
+#>
+function Get-TippyCommitPctFromBytes {
+  param(
+    [Parameter(Mandatory)][double]$CommittedBytes,
+    [Parameter(Mandatory)][double]$CommitLimitBytes
+  )
+  if ($CommitLimitBytes -le 0) { return $null }
+  if ($CommittedBytes -lt 0) { $CommittedBytes = 0 }
+  return [math]::Round(100.0 * ($CommittedBytes / $CommitLimitBytes), 1)
+}
+
+<#
+.SYNOPSIS
+  Guard-aligned pressure band. Thresholds identical to resources.rs classify_pressure.
+#>
+function Resolve-TippyPressureBand {
+  param(
+    $MemPct = $null,
+    $CommitPct = $null,
+    $AvailableMb = $null
+  )
+  $mem = if ($null -eq $MemPct -or $MemPct -eq '') { 0.0 } else { [double]$MemPct }
+  $commit = if ($null -eq $CommitPct -or $CommitPct -eq '') { 0.0 } else { [double]$CommitPct }
+  $avail = if ($null -eq $AvailableMb -or $AvailableMb -eq '') { [double]::MaxValue } else { [double]$AvailableMb }
+  if ($mem -ge 92.0 -or $commit -ge 94.0 -or $avail -lt 1536.0) { return 'critical' }
+  if ($mem -ge 88.0 -or $commit -ge 90.0 -or $avail -lt 2560.0) { return 'high' }
+  if ($mem -ge 80.0 -or $commit -ge 85.0 -or $avail -lt 4096.0) { return 'elevated' }
+  return 'normal'
+}
+
+<#
+.SYNOPSIS
+  Offline/fixture sample builder — never reads live host.
+#>
+function New-TippyMemorySampleFromFixture {
+  param(
+    [Parameter(Mandatory)][double]$TotalPhysBytes,
+    [Parameter(Mandatory)][double]$AvailPhysBytes,
+    [double]$CommittedBytes = 0,
+    [double]$CommitLimitBytes = 0,
+    [double]$FreeVisibleBytes = -1  # if >=0, assert it is NOT used for memPct
+  )
+  $memPct = Get-TippyMemPctFromAvailable -TotalBytes $TotalPhysBytes -AvailableBytes $AvailPhysBytes
+  $commitPct = $null
+  if ($CommitLimitBytes -gt 0) {
+    $commitPct = Get-TippyCommitPctFromBytes -CommittedBytes $CommittedBytes -CommitLimitBytes $CommitLimitBytes
+  }
+  $availMb = [math]::Round($AvailPhysBytes / 1MB, 0)
+  # Detect classic bug: treating FreeVisible=0 as available → memPct 100.
+  $bogusFreeVisiblePct = $null
+  if ($FreeVisibleBytes -ge 0 -and $TotalPhysBytes -gt 0) {
+    $bogusFreeVisiblePct = Get-TippyMemPctFromAvailable -TotalBytes $TotalPhysBytes -AvailableBytes $FreeVisibleBytes
+  }
+  [pscustomobject]@{
+    memPct = $memPct
+    availableMb = $availMb
+    commitPct = $commitPct
+    commitMb = if ($CommittedBytes -gt 0) { [math]::Round($CommittedBytes / 1MB, 0) } else { $null }
+    pressureBand = (Resolve-TippyPressureBand -MemPct $memPct -CommitPct $commitPct -AvailableMb $availMb)
+    bogusFreeVisibleMemPct = $bogusFreeVisiblePct
+    usesAvailableNotFree = $true
+  }
+}
+
+function Get-TippyGlobalMemoryStatusEx {
+  if (-not ('TippyMemStatus' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TippyMemStatus {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MEMORYSTATUSEX {
+    public uint Length;
+    public uint MemoryLoad;
+    public ulong TotalPhys;
+    public ulong AvailPhys;
+    public ulong TotalPageFile;
+    public ulong AvailPageFile;
+    public ulong TotalVirtual;
+    public ulong AvailVirtual;
+    public ulong AvailExtendedVirtual;
+  }
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+  public static MEMORYSTATUSEX Query() {
+    MEMORYSTATUSEX s = new MEMORYSTATUSEX();
+    s.Length = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+    if (!GlobalMemoryStatusEx(ref s)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    return s;
+  }
+}
+'@
+  }
+  return [TippyMemStatus]::Query()
+}
+
+<#
+.SYNOPSIS
+  Live sample via GlobalMemoryStatusEx (+ optional perf counters for cross-check).
+  Never uses FreeVisibleMemorySize for memPct.
+#>
+function Get-TippyHostMemorySample {
+  $status = Get-TippyGlobalMemoryStatusEx
+  $memPct = Get-TippyMemPctFromAvailable -TotalBytes ([double]$status.TotalPhys) -AvailableBytes ([double]$status.AvailPhys)
+  $availMb = [math]::Round([double]$status.AvailPhys / 1MB, 0)
+  $commitUsed = [double]($status.TotalPageFile - $status.AvailPageFile)
+  $commitPct = Get-TippyCommitPctFromBytes -CommittedBytes $commitUsed -CommitLimitBytes ([double]$status.TotalPageFile)
+  $commitMb = [math]::Round($commitUsed / 1MB, 0)
+  # Cross-check Available MBytes counter when present (should agree within ~2%).
+  $counterAvail = $null
+  try {
+    $counterAvail = [double](Get-Counter '\Memory\Available MBytes' -ErrorAction Stop).CounterSamples[0].CookedValue
+  } catch {}
+  $crossOk = $true
+  if ($null -ne $counterAvail -and $availMb -gt 0) {
+    $deltaPct = [math]::Abs($counterAvail - $availMb) / [math]::Max($availMb, 1) * 100.0
+    if ($deltaPct -gt 5.0) { $crossOk = $false }
+  }
+  [pscustomobject]@{
+    memPct = $memPct
+    availableMb = $availMb
+    commitPct = $commitPct
+    commitMb = $commitMb
+    totalPhysMb = [math]::Round([double]$status.TotalPhys / 1MB, 0)
+    counterAvailableMb = if ($null -ne $counterAvail) { [math]::Round($counterAvail, 0) } else { $null }
+    crossCheckOk = $crossOk
+    pressureBand = (Resolve-TippyPressureBand -MemPct $memPct -CommitPct $commitPct -AvailableMb $availMb)
+    source = 'GlobalMemoryStatusEx'
+  }
+}
+
+<#
+.SYNOPSIS
+  Read-only QueryInformationJobObject for a PID (no allocation). Expected Tippy: 8GiB/10GiB.
+#>
+function Query-TippyJobObjectLimits {
+  param([Parameter(Mandatory)][int]$ProcessId)
+  if (-not ('TippyJobQuery' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TippyJobQuery {
+  const int ProcessJobInformation = 0x16;
+  const int JobObjectExtendedLimitInformation = 9;
+  [DllImport("ntdll")] static extern int NtQueryInformationProcess(IntPtr proc, int cls, out IntPtr job, int len, out int ret);
+  [DllImport("kernel32")] static extern bool QueryInformationJobObject(IntPtr job, int cls, IntPtr info, uint len, out uint ret);
+  [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [StructLayout(LayoutKind.Sequential)] struct IO_COUNTERS {
+    public ulong ReadOpCount, WriteOpCount, OtherOpCount, ReadTransferCount, WriteTransferCount, OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinWorkingSetSize, MaxWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass, SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+    public IO_COUNTERS IoInfo;
+    public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+  }
+  public static string QueryPid(int pid) {
+    IntPtr proc = OpenProcess(0x1000 | 0x0400, false, pid);
+    if (proc == IntPtr.Zero) return "open_failed:" + Marshal.GetLastWin32Error();
+    IntPtr job; int retLen;
+    int st = NtQueryInformationProcess(proc, ProcessJobInformation, out job, IntPtr.Size, out retLen);
+    CloseHandle(proc);
+    if (st != 0 || job == IntPtr.Zero) return "no_job_or_ntstatus=0x" + st.ToString("X8");
+    int size = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+    IntPtr ptr = Marshal.AllocHGlobal(size);
+    try {
+      uint got;
+      if (!QueryInformationJobObject(job, JobObjectExtendedLimitInformation, ptr, (uint)size, out got))
+        return "query_failed:" + Marshal.GetLastWin32Error();
+      var info = (JOBOBJECT_EXTENDED_LIMIT_INFORMATION)Marshal.PtrToStructure(ptr, typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+      ulong procLim = info.ProcessMemoryLimit.ToUInt64();
+      ulong jobLim = info.JobMemoryLimit.ToUInt64();
+      uint flags = info.BasicLimitInformation.LimitFlags;
+      return "pid=" + pid
+        + ";limitFlags=0x" + flags.ToString("X")
+        + ";processMemoryLimitBytes=" + procLim
+        + ";jobMemoryLimitBytes=" + jobLim
+        + ";processLimitGiB=" + (procLim / (1024.0*1024*1024)).ToString("0.###")
+        + ";jobLimitGiB=" + (jobLim / (1024.0*1024*1024)).ToString("0.###")
+        + ";hasProcessMemLimit=" + ((flags & 0x100) != 0)
+        + ";hasJobMemLimit=" + ((flags & 0x200) != 0)
+        + ";killOnClose=" + ((flags & 0x2000) != 0)
+        + ";expectProcessGiB=8;expectJobGiB=10";
+    } finally {
+      Marshal.FreeHGlobal(ptr);
+      CloseHandle(job);
+    }
+  }
+}
+'@
+  }
+  return [TippyJobQuery]::QueryPid($ProcessId)
+}
