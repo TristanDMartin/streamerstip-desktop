@@ -53,11 +53,16 @@ fn assign_to_kill_job(pid: u32) {
         ) -> i32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
-    // JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100, KILL_ON_JOB_CLOSE = 0x2000
+    // JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
+    // JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
+    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
     const LIMIT_PROCESS_MEMORY: u32 = 0x100;
+    const LIMIT_JOB_MEMORY: u32 = 0x200;
     const LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
-    /// Soft ceiling so a runaway ffmpeg/sidecar cannot commit tens of GB alone.
+    /// Per-process soft ceiling so one runaway ffmpeg/sidecar cannot commit tens of GB alone.
     const MAX_WORKER_PROCESS_BYTES: usize = 8 * 1024 * 1024 * 1024;
+    /// Aggregate ceiling across the worker job (parent + descendants).
+    const MAX_JOB_MEMORY_BYTES: usize = 10 * 1024 * 1024 * 1024;
     #[repr(C)]
     struct JobObjectExtendedLimitInformation {
         basic: [u8; 48],
@@ -77,13 +82,13 @@ fn assign_to_kill_job(pid: u32) {
             basic: [0; 48],
             io_info: [0; 32],
             max_process_memory: MAX_WORKER_PROCESS_BYTES,
-            max_job_memory: 0,
+            max_job_memory: MAX_JOB_MEMORY_BYTES,
             peak_process_memory: 0,
             peak_job_memory: 0,
         };
         // BasicLimitInformation.LimitFlags at offset 16 on x64 for JOBOBJECT_BASIC_LIMIT_INFORMATION
         let flags_offset = 16usize;
-        let flags: u32 = LIMIT_PROCESS_MEMORY | LIMIT_KILL_ON_JOB_CLOSE;
+        let flags: u32 = LIMIT_PROCESS_MEMORY | LIMIT_JOB_MEMORY | LIMIT_KILL_ON_JOB_CLOSE;
         info.basic[flags_offset..flags_offset + 4].copy_from_slice(&flags.to_le_bytes());
         // JobObjectExtendedLimitInformation = 9
         let _ = SetInformationJobObject(

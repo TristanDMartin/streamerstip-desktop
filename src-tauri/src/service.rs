@@ -548,6 +548,29 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
             "that task is not in the project".into(),
         ));
     };
+    let job_type = project.jobs[index].job_type.clone();
+    // User authorization is the resume click; Guard admission is still required.
+    // Never treat resume as an auto-restart after emergency/crash.
+    if crate::runtime::is_intensive_discovery(&job_type) {
+        let data_dir = store.root().to_path_buf();
+        let snap = crate::guard::snapshot_dto(&crate::guard::load_state(&data_dir));
+        if snap.emergency_active {
+            return Err(DesktopError::Message(
+                "Tippy Guard emergency is still active. Clear the emergency lock before resuming intensive work."
+                    .into(),
+            ));
+        }
+        if snap.restart_loop_blocked {
+            return Err(DesktopError::Message(
+                "Tippy Guard restart-loop lock is active. Intensive resume is blocked.".into(),
+            ));
+        }
+        crate::guard::admit_media_spawn(&job_type).map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused resume until resources clear: {err}"
+            ))
+        })?;
+    }
     let dependencies_met = crate::jobs::dependencies_satisfied(&project.jobs, &project.jobs[index]);
     if !crate::team::mark_resumed(&mut project.jobs[index], dependencies_met) {
         return Ok(project);
@@ -3107,6 +3130,43 @@ mod tests {
         run_pending(&relaunched, &project.project_id, &mut |_, _| {}).unwrap();
         let done = open_project(&relaunched, &project.project_id).unwrap();
         assert!(done.jobs.iter().all(|job| job.state == JobState::Completed));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn intensive_resume_refuses_while_emergency_active() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Emergency").unwrap();
+        import_video(&state, &project.project_id, &source).unwrap();
+        {
+            let store = lock(&state.store);
+            let mut saved = store.load_project(&project.project_id).unwrap();
+            for job in &mut saved.jobs {
+                if crate::runtime::is_intensive_discovery(&job.job_type) {
+                    job.state = JobState::Paused;
+                    job.message = "paused for test".into();
+                }
+            }
+            store.save_project(&saved, true).unwrap();
+        }
+        let mut guard = crate::guard::load_state(&root);
+        guard.emergency_active = true;
+        guard.crash_recovery = true;
+        guard.last_issue = Some("critical_memory".into());
+        crate::guard::save_state(&root, &guard).unwrap();
+        let intensive = open_project(&state, &project.project_id)
+            .unwrap()
+            .jobs
+            .into_iter()
+            .find(|job| crate::runtime::is_intensive_discovery(&job.job_type))
+            .expect("intensive job");
+        let err = resume_job(&state, &project.project_id, &intensive.job_id).unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("emergency"),
+            "expected emergency refusal, got {err}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
