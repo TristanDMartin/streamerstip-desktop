@@ -203,9 +203,13 @@ function Invoke-NamedButton([System.Windows.Automation.AutomationElement]$root, 
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
   while ((Get-Date) -lt $deadline) {
     $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-    if ($el) {
-      $invoke = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-      $invoke.Invoke(); Log "clicked '$name'"; return $true
+    if ($el -and $el.Current.IsEnabled -and $el.Current.IsOffscreen -eq $false) {
+      try {
+        $invoke = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $invoke.Invoke(); Log "clicked '$name'"; return $true
+      } catch {
+        Log ("click '$name' not ready: {0}" -f $_.Exception.Message)
+      }
     }
     Start-Sleep -Milliseconds 300
   }
@@ -283,6 +287,27 @@ $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $data 'webview'
 Remove-Item Env:TIPPY_GUARD_SIMULATE -ErrorAction SilentlyContinue
 Remove-Item Env:TIPPY_SCANNER_EVIDENCE_CACHE -ErrorAction SilentlyContinue
 Remove-Item Env:TIPPY_ALLOW_AUTOMATION_RESTART -ErrorAction SilentlyContinue
+
+# Clear crash-recovery popup while keeping Streaming Safe profile (Create Short path).
+$guardPath = Join-Path $data 'tippy-guard-state.json'
+if (Test-Path -LiteralPath $guardPath) {
+  try {
+    $guard = Get-Content -LiteralPath $guardPath -Raw | ConvertFrom-Json
+    $guard.crashRecovery = $false
+    $guard.emergencyActive = $false
+    $guard.uncleanExitCount = 0
+    $guard.lastIssue = $null
+    $guard.profile = 'streaming_safe'
+    $guard.updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+    ($guard | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $guardPath -Encoding utf8
+    Log 'cleared tippy-guard crashRecovery; profile=streaming_safe'
+  } catch {
+    Log ("guard state clear skipped: {0}" -f $_.Exception.Message)
+  }
+}
+
+Get-Process tippy-studio-preview -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep 2
 
 $beforeShorts = @(Get-ChildItem -Path $data -Recurse -Filter 'short-*.mp4' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 $samples = @()
