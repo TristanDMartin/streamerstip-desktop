@@ -225,6 +225,8 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
     }
     Orchestrator.enqueue(&mut project, &media_id, &plan);
+    // Hold full-file discovery until probe + Tippy Guard resource admission.
+    let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
     store.save_project(&project, true)?;
     let project_id = project.project_id.clone();
     drop(store);
@@ -583,9 +585,36 @@ pub fn run_pending(
 fn claim_batch(state: &AppState, project_id: &str) -> DesktopResult<Vec<Claimed>> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
+    let data_dir = store.root().to_path_buf();
+    let guard_snap = crate::guard::snapshot_dto(&crate::guard::load_state(&data_dir));
     let stalled = crate::guard::pause_stalled_jobs(&mut project);
-    let changed = refresh_dependency_states(&mut project.jobs) || stalled > 0;
+    let mut changed = refresh_dependency_states(&mut project.jobs) || stalled > 0;
+    if guard_snap.intensive_blocked || !guard_snap.processing_allowed {
+        for job in &mut project.jobs {
+            if crate::runtime::is_intensive_discovery(&job.job_type)
+                && !job.state.is_terminal()
+                && job.state != JobState::Paused
+            {
+                job.state = JobState::Paused;
+                job.message =
+                    "Tippy Guard blocked intensive work until manual resume.".into();
+                changed = true;
+            }
+        }
+    }
     let indexes = crate::runtime::runnable_batch(&project.jobs, crate::runtime::parallel_limit());
+    let indexes: Vec<usize> = indexes
+        .into_iter()
+        .filter(|index| {
+            let job_type = project.jobs[*index].job_type.as_str();
+            if crate::runtime::is_intensive_discovery(job_type)
+                && (guard_snap.intensive_blocked || !guard_snap.processing_allowed)
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
     if indexes.is_empty() {
         if changed {
             project.touch();
@@ -727,7 +756,12 @@ fn execute(
             }
             state
                 .engine
-                .extract_audio(&claimed.input, &output)
+                .extract_audio_with_progress(
+                    &claimed.input,
+                    &output,
+                    claimed.duration_ms,
+                    &mut report,
+                )
                 .map_err(|err| err.to_string())?;
             let peaks = waveform_peaks(&output, 96).map_err(|err| err.to_string())?;
             report(1.0);
@@ -1050,6 +1084,10 @@ fn finalize(
     } else {
         match outcome {
             Ok(execution) => {
+                let probed_duration = match &execution {
+                    Execution::Probe(probe) => Some(probe.duration_ms),
+                    _ => None,
+                };
                 apply_execution(&mut project, &claimed.media_id, execution);
                 project.jobs[index].state = JobState::Completed;
                 project.jobs[index].progress = 1.0;
@@ -1060,6 +1098,25 @@ fn finalize(
                 };
                 project.jobs[index].error = None;
                 project.jobs[index].completed_at = Some(now_iso());
+                if let Some(duration_ms) = probed_duration {
+                    let guard = crate::guard::snapshot_dto(&crate::guard::load_state(store.root()));
+                    let memory = crate::resources::read_host_metrics().memory_percent;
+                    let profile = guard.profile.clone();
+                    let admitted = crate::runtime::admit_discovery_after_probe(
+                        &mut project,
+                        duration_ms,
+                        memory,
+                        guard.intensive_blocked || !guard.processing_allowed,
+                        &profile,
+                    );
+                    log_line(
+                        &state.log_path,
+                        "info",
+                        &format!(
+                            "{project_id} discovery admission after probe duration_ms={duration_ms} memory={memory:?} admitted={admitted}"
+                        ),
+                    );
+                }
                 record_action(
                     &mut project,
                     &claimed.job_type,
@@ -1783,6 +1840,34 @@ pub fn prepare_playback(state: &AppState, source_path: &str) -> DesktopResult<Pa
             return Ok(proxy);
         }
     }
+    if copy.is_file() {
+        if state.engine.probe(&copy).is_ok_and(|info| {
+            info.video_codec == "h264"
+                && info.width > 0
+                && info.height > 0
+                && info.duration_ms.abs_diff(probe.duration_ms) <= 250
+        }) {
+            return Ok(copy);
+        }
+    }
+    // Never auto full-length proxy long/large sources from the UI repair path —
+    // that path previously froze the host by transcoding entire multi-hour VODs.
+    let long_form = probe.duration_ms > crate::runtime::AUTO_DISCOVERY_MAX_DURATION_MS;
+    let heavy_bytes = metadata.len() >= 8_000_000_000;
+    if long_form || heavy_bytes {
+        return Err(DesktopError::Message(
+            "Tippy Guard blocked automatic full-length playback transcode. Resume a Guard-admitted proxy job when the PC has headroom."
+                .into(),
+        ));
+    }
+    let data_dir = root.clone();
+    let guard = crate::guard::snapshot_dto(&crate::guard::load_state(&data_dir));
+    if guard.intensive_blocked || !guard.processing_allowed {
+        return Err(DesktopError::Message(
+            "Tippy Guard blocked playback preparation until intensive work is manually resumed."
+                .into(),
+        ));
+    }
     state.engine.create_proxy(&full, &copy, probe.duration_ms, probe.has_audio(), &mut |_| {})
         .map_err(|err| DesktopError::Message(err.to_string()))?;
     Ok(copy)
@@ -2352,6 +2437,7 @@ mod tests {
         let created = create_project(&state, "Evening stream").unwrap();
         let imported = import_video(&state, &created.project_id, &source).unwrap();
         // Lightweight import: 7 discovery jobs; full proxy is on-demand only.
+        // Intensive stages stay paused until post-probe Guard admission.
         assert_eq!(imported.jobs.len(), 7);
         assert!(!imported
             .jobs
@@ -2360,11 +2446,12 @@ mod tests {
         assert!(imported
             .jobs
             .iter()
-            .any(|job| job.state == JobState::Queued));
+            .any(|job| job.job_type == "probe_media" && job.state == JobState::Queued));
         assert!(imported
             .jobs
             .iter()
-            .any(|job| job.state == JobState::WaitingForDependency));
+            .filter(|job| crate::runtime::is_intensive_discovery(&job.job_type))
+            .all(|job| job.state == JobState::Paused));
         run_pending(&state, &created.project_id, &mut |_project, event| {
             assert!(crate::runtime::event_is_small(event));
         })

@@ -145,7 +145,8 @@ fn read_memory_percent() -> Option<f64> {
     }
     #[cfg(target_os = "windows")]
     {
-        return powershell_number("$o=Get-CimInstance Win32_OperatingSystem; [math]::Round((($o.TotalVisibleMemorySize-$o.FreePhysicalMemory)/$o.TotalVisibleMemorySize)*100,1)");
+        // Native Win32 — never spawn PowerShell under memory pressure.
+        return windows_memory_percent();
     }
     #[cfg(target_os = "macos")]
     {
@@ -155,6 +156,76 @@ fn read_memory_percent() -> Option<f64> {
     {
         None
     }
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct MemoryStatusEx {
+    length: u32,
+    memory_load: u32,
+    total_phys: u64,
+    avail_phys: u64,
+    total_page_file: u64,
+    avail_page_file: u64,
+    total_virtual: u64,
+    avail_virtual: u64,
+    avail_extended_virtual: u64,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn windows_memory_percent() -> Option<f64> {
+    unsafe {
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        if GlobalMemoryStatusEx(&mut status) == 0 || status.total_phys == 0 {
+            return None;
+        }
+        let used = status.total_phys.saturating_sub(status.avail_phys) as f64;
+        Some((used / status.total_phys as f64) * 100.0)
+    }
+}
+
+/// Commit-charge pressure (page file) — catches thrash before physical RAM alone does.
+#[cfg(target_os = "windows")]
+pub fn windows_commit_percent() -> Option<f64> {
+    unsafe {
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        if GlobalMemoryStatusEx(&mut status) == 0 || status.total_page_file == 0 {
+            return None;
+        }
+        let used = status.total_page_file.saturating_sub(status.avail_page_file) as f64;
+        Some((used / status.total_page_file as f64) * 100.0)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn windows_commit_percent() -> Option<f64> {
+    None
 }
 
 fn read_cpu_percent() -> Option<f64> {

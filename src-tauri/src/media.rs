@@ -100,6 +100,21 @@ pub trait MediaEngine: Send + Sync {
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError>;
     fn extract_audio(&self, input: &Path, output: &Path) -> Result<(), MediaError>;
+    fn extract_audio_with_progress(
+        &self,
+        input: &Path,
+        output: &Path,
+        duration_ms: u64,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
+        let _ = duration_ms;
+        progress(0.01);
+        let result = self.extract_audio(input, output);
+        if result.is_ok() {
+            progress(1.0);
+        }
+        result
+    }
     fn trim(
         &self,
         input: &Path,
@@ -243,6 +258,16 @@ impl MediaEngine for FfmpegMediaEngine {
     }
 
     fn extract_audio(&self, input: &Path, output: &Path) -> Result<(), MediaError> {
+        self.extract_audio_with_progress(input, output, 0, &mut |_| {})
+    }
+
+    fn extract_audio_with_progress(
+        &self,
+        input: &Path,
+        output: &Path,
+        duration_ms: u64,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
         let args = vec![
             "-y".into(),
             "-i".into(),
@@ -257,7 +282,7 @@ impl MediaEngine for FfmpegMediaEngine {
             output.display().to_string(),
         ];
         ensure_parent(output)?;
-        run_ffmpeg(&args, 0, &mut |_| {})
+        run_ffmpeg(&args, duration_ms, progress)
     }
 
     fn trim(
@@ -427,11 +452,12 @@ impl MediaEngine for FfmpegMediaEngine {
     }
 
     fn detect_scenes(&self, input: &Path, duration_ms: u64) -> Result<Vec<SceneSpan>, MediaError> {
+        // Bound decode cost: 1 fps sample instead of full native frame rate (e.g. 60fps VODs).
         let stderr = ffmpeg_stderr(&[
             "-i".into(),
             input.display().to_string(),
             "-filter:v".into(),
-            "select=gt(scene\\,0.30),showinfo".into(),
+            "fps=1,select=gt(scene\\,0.30),showinfo".into(),
             "-an".into(),
             "-f".into(),
             "null".into(),
@@ -734,6 +760,7 @@ fn run_ffmpeg(
         .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     let pid = child.id();
+    crate::sidecar::register_external_worker(pid);
     let stdout = child
         .stdout
         .take()
@@ -775,6 +802,7 @@ fn run_ffmpeg(
     let status = child
         .wait()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
+    crate::sidecar::unregister_external_worker(pid);
     let err_text = err_handle.join().unwrap_or_default();
     if cancel_requested() {
         return Err(MediaError::Message("cancelled".into()));
@@ -892,17 +920,40 @@ fn ensure_parent(path: &Path) -> Result<(), MediaError> {
 fn ffmpeg_stderr(args: &[String]) -> Result<String, MediaError> {
     require_binary("ffmpeg")?;
     assert_lgpl_args(args)?;
-    let mut command_args = vec!["-hide_banner".to_string(), "-y".into()];
+    let mut command_args = vec![
+        "-hide_banner".to_string(),
+        "-y".into(),
+        "-threads".into(),
+        ffmpeg_thread_limit().to_string(),
+    ];
     command_args.extend(args.iter().cloned());
-    let output = Command::new("ffmpeg")
+    let mut child = Command::new("ffmpeg")
         .args(&command_args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
-    if !output.status.success() {
-        return Err(MediaError::Ffmpeg(tail(&output.stderr)));
+    let pid = child.id();
+    crate::sidecar::register_external_worker(pid);
+    let stderr = child.stderr.take();
+    let status = child.wait().map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
+    crate::sidecar::unregister_external_worker(pid);
+    if cancel_requested() {
+        terminate_ffmpeg(pid);
+        return Err(MediaError::Message("cancelled".into()));
     }
-    Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+    let err_text = stderr
+        .map(|pipe| {
+            let mut text = String::new();
+            let _ = BufReader::new(pipe).read_to_string(&mut text);
+            text
+        })
+        .unwrap_or_default();
+    if !status.success() {
+        return Err(MediaError::Ffmpeg(tail(err_text.as_bytes())));
+    }
+    Ok(err_text)
 }
 
 pub fn parse_scene_times_ms(stderr: &str) -> Vec<u64> {

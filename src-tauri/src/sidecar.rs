@@ -13,9 +13,55 @@ struct Running {
 }
 
 static JOBS: OnceLock<Mutex<HashMap<String, Running>>> = OnceLock::new();
+static EXTERNAL_PIDS: OnceLock<Mutex<HashMap<u32, ()>>> = OnceLock::new();
 
 fn jobs() -> &'static Mutex<HashMap<String, Running>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn external_pids() -> &'static Mutex<HashMap<u32, ()>> {
+    EXTERNAL_PIDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Track FFmpeg (and similar) children that are not sidecar.js workers so Guard can kill them.
+pub fn register_external_worker(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    if let Ok(mut map) = external_pids().lock() {
+        map.insert(pid, ());
+    }
+}
+
+pub fn unregister_external_worker(pid: u32) {
+    if let Ok(mut map) = external_pids().lock() {
+        map.remove(&pid);
+    }
+}
+
+fn terminate_pid_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
+        let _ = Command::new(taskkill)
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 pub fn start(program: &str, args: &[String]) -> Result<String, String> {
@@ -79,17 +125,7 @@ pub fn cancel(id: &str) -> Result<(), String> {
 
 pub(crate) fn terminate_tree(child: &mut Child) {
     let pid = child.id();
-    #[cfg(windows)]
-    if let Ok(root) = std::env::var("SystemRoot") {
-        let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
-        let _ = Command::new(taskkill).args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill").args(["-KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
+    terminate_pid_tree(pid);
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -172,17 +208,28 @@ pub fn spawn_harmless_dummy() -> Result<(String, u32), String> {
     Ok((id, pid))
 }
 
-/// Emergency stop all sidecar workers; returns verified kill results.
+/// Emergency stop all sidecar workers and registered FFmpeg trees; returns verified kill results.
 pub fn emergency_stop_all() -> Vec<ProcessKillResult> {
-    let Ok(mut map) = jobs().lock() else {
-        return Vec::new();
-    };
     let mut results = Vec::new();
-    let ids: Vec<String> = map.keys().cloned().collect();
-    for id in ids {
-        if let Some(mut running) = map.remove(&id) {
-            let pid = running.child.id();
-            terminate_tree(&mut running.child);
+    if let Ok(mut map) = jobs().lock() {
+        let ids: Vec<String> = map.keys().cloned().collect();
+        for id in ids {
+            if let Some(mut running) = map.remove(&id) {
+                let pid = running.child.id();
+                terminate_tree(&mut running.child);
+                results.push(ProcessKillResult {
+                    pid,
+                    requested: true,
+                    verified_dead: !process_is_alive(pid),
+                });
+            }
+        }
+    }
+    if let Ok(mut externals) = external_pids().lock() {
+        let pids: Vec<u32> = externals.keys().copied().collect();
+        for pid in pids {
+            terminate_pid_tree(pid);
+            externals.remove(&pid);
             results.push(ProcessKillResult {
                 pid,
                 requested: true,

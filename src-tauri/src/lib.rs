@@ -213,6 +213,12 @@ fn guard_emergency_stop(
             projects.push(project);
         }
     }
+    // Flip in-flight media cancel flags so FFmpeg loops exit without waiting on UI.
+    if let Ok(cancels) = state.cancels.lock() {
+        for flag in cancels.values() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let (persisted, kills) =
         guard::emergency_stop(&data_dir, &mut projects, &issue).map_err(|err| err.to_string())?;
     {
@@ -865,6 +871,74 @@ pub fn run() {
                 );
             }
             let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
+            // Backend watchdog — independent of React/WebView. Uses native memory counters.
+            {
+                let handle = app.handle().clone();
+                let data_dir = data_dir.clone();
+                let log_path = state.log_path.clone();
+                std::thread::spawn(move || {
+                    let mut tripped = false;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        let memory = resources::read_host_metrics().memory_percent;
+                        let commit = resources::windows_commit_percent();
+                        let critical = memory.map(|value| value >= 92.0).unwrap_or(false)
+                            || commit.map(|value| value >= 94.0).unwrap_or(false);
+                        if !critical {
+                            tripped = false;
+                            continue;
+                        }
+                        if tripped {
+                            continue;
+                        }
+                        tripped = true;
+                        let issue = format!(
+                            "Tippy Guard emergency stop — host memory {:.0}% / commit {:.0}%. Intensive workers stopped.",
+                            memory.unwrap_or(0.0),
+                            commit.unwrap_or(0.0)
+                        );
+                        log::log_line(&log_path, "warn", &issue);
+                        let state = handle.state::<AppState>();
+                        if let Ok(cancels) = state.cancels.lock() {
+                            for flag in cancels.values() {
+                                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                        let Ok(ids) = state
+                            .store
+                            .lock()
+                            .map_err(|_| ())
+                            .and_then(|store| store.list_ids().map_err(|_| ()))
+                        else {
+                            continue;
+                        };
+                        let mut projects = Vec::new();
+                        for id in &ids {
+                            if let Ok(project) = state
+                                .store
+                                .lock()
+                                .map_err(|_| ())
+                                .and_then(|store| store.load_project(id).map_err(|_| ()))
+                            {
+                                projects.push(project);
+                            }
+                        }
+                        if let Ok((persisted, kills)) =
+                            guard::emergency_stop(&data_dir, &mut projects, &issue)
+                        {
+                            if let Ok(store) = state.store.lock() {
+                                for project in &projects {
+                                    let _ = store.save_project(project, true);
+                                }
+                            }
+                            let snap = guard::snapshot_dto(&persisted);
+                            let _ = handle.emit("tippy://guard/emergency", &snap);
+                            let _ = handle.emit("tippy://guard/snapshot", &snap);
+                            let _ = handle.emit("tippy://guard/kills", &kills);
+                        }
+                    }
+                });
+            }
             let t1_automation = matches!(
                 std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
                 Ok("1") | Ok("true") | Ok("TRUE")
