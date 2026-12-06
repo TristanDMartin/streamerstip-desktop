@@ -150,7 +150,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     playhead < (sequence?.editor.overlayEndMs ?? 0);
   const heavySource =
     (media?.probe?.durationMs ?? 0) > 30 * 60 * 1000 ||
-    (media?.probe?.sizeBytes ?? 0) >= 8_000_000_000;
+    (media?.probe?.sizeBytes ?? media?.sourceBytes ?? 0) >= 8_000_000_000;
   const hasProxy = Boolean(media?.proxyPath);
   const preview = media
     ? hasProxy

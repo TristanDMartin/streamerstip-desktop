@@ -928,6 +928,7 @@ mod tests {
             waveform: Vec::new(),
             probe: None,
             imported_at: now_iso(),
+            source_bytes: fs::metadata(original).map(|meta| meta.len()).unwrap_or(0),
             scenes: Vec::new(),
             silences: Vec::new(),
         });

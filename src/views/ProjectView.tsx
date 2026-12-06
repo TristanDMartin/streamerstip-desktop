@@ -243,7 +243,16 @@ function MediaStage({
     }
     videoRef.current.currentTime = seekMs / 1000;
   }, [seekMs, seekToken]);
-  const preview = convertFileSrc(media.originalPath);
+  const heavySource =
+    (media.probe?.durationMs ?? 0) > 30 * 60 * 1000 ||
+    (media.probe?.sizeBytes ?? media.sourceBytes ?? 0) >= 8_000_000_000;
+  const hasProxy = Boolean(media.proxyPath);
+  const preview = hasProxy
+    ? convertFileSrc(media.proxyPath!)
+    : heavySource
+      ? ""
+      : convertFileSrc(media.originalPath);
+  const previewSourcePath = hasProxy ? media.proxyPath! : media.originalPath;
   const thumb = media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : "";
   const probe = media.probe;
 
@@ -252,7 +261,7 @@ function MediaStage({
       <div className="preview-frame">
         {preview ? (
           <CompatibleVideo
-            sourcePath={media.originalPath}
+            sourcePath={previewSourcePath}
             ref={videoRef}
             key={preview}
             data-testid="preview"
@@ -260,7 +269,8 @@ function MediaStage({
             poster={thumb || undefined}
             controls
             muted
-            autoPlay
+            autoPlay={!heavySource}
+            preload="none"
             onTimeUpdate={(event) => {
               const element = event.currentTarget;
               if (element.duration > 0) {
@@ -268,6 +278,11 @@ function MediaStage({
               }
             }}
           />
+        ) : heavySource ? (
+          <p className="empty">
+            Large recording kept offline until a Guard-admitted playback copy exists.
+            {thumb ? <img src={thumb} alt="" className="thumb" /> : null}
+          </p>
         ) : (
           <p className="empty">The recording is unavailable.</p>
         )}

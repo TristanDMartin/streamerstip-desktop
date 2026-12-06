@@ -151,6 +151,21 @@ pub fn pause_discovery_pending_admission(project: &mut Project) -> bool {
     changed
 }
 
+/// Pause every non-terminal import job (including probe) when commit headroom is insufficient.
+pub fn pause_all_jobs_for_commit_headroom(project: &mut Project, reason: &str) -> bool {
+    let mut changed = false;
+    for job in &mut project.jobs {
+        if job.state.is_terminal() || job.state == JobState::Paused {
+            continue;
+        }
+        job.state = JobState::Paused;
+        job.error = None;
+        job.message = reason.to_string();
+        changed = true;
+    }
+    changed
+}
+
 /// Decide whether automatic discovery may start. Duration is a complexity signal;
 /// memory headroom and Guard state are the real gates. File size alone never bans.
 pub fn admit_discovery_after_probe(
@@ -815,6 +830,21 @@ mod tests {
         assert!(plan.iter().any(|n| n.action_id == "extract_audio"));
         assert!(plan.iter().any(|n| n.action_id == "detect_scenes"));
         assert!(import_includes_full_proxy(&plan_proxy_on_demand()));
+    }
+
+    #[test]
+    fn commit_headroom_pauses_probe_too() {
+        let mut project = Project::create("Huge", "owner_1");
+        Orchestrator.enqueue(&mut project, "media_1", &plan_import());
+        assert!(pause_all_jobs_for_commit_headroom(
+            &mut project,
+            "Tippy Guard deferred media work — need commit headroom",
+        ));
+        assert!(project.jobs.iter().all(|job| job.state == JobState::Paused));
+        assert!(project
+            .jobs
+            .iter()
+            .any(|job| job.job_type == "probe_media" && job.message.contains("commit headroom")));
     }
 
     #[test]

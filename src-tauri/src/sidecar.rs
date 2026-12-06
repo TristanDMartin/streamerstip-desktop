@@ -53,7 +53,11 @@ fn assign_to_kill_job(pid: u32) {
         ) -> i32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
-    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    // JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100, KILL_ON_JOB_CLOSE = 0x2000
+    const LIMIT_PROCESS_MEMORY: u32 = 0x100;
+    const LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    /// Soft ceiling so a runaway ffmpeg/sidecar cannot commit tens of GB alone.
+    const MAX_WORKER_PROCESS_BYTES: usize = 8 * 1024 * 1024 * 1024;
     #[repr(C)]
     struct JobObjectExtendedLimitInformation {
         basic: [u8; 48],
@@ -72,16 +76,14 @@ fn assign_to_kill_job(pid: u32) {
         let mut info = JobObjectExtendedLimitInformation {
             basic: [0; 48],
             io_info: [0; 32],
-            max_process_memory: 0,
+            max_process_memory: MAX_WORKER_PROCESS_BYTES,
             max_job_memory: 0,
             peak_process_memory: 0,
             peak_job_memory: 0,
         };
         // BasicLimitInformation.LimitFlags at offset 16 on x64 for JOBOBJECT_BASIC_LIMIT_INFORMATION
-        // We set LimitFlags via the first u32 after two usize fields in BASIC_LIMIT — use raw bytes.
-        // Simpler portable approach: store LimitFlags at byte offset 16.
         let flags_offset = 16usize;
-        let flags: u32 = 0x2000; // KILL_ON_JOB_CLOSE
+        let flags: u32 = LIMIT_PROCESS_MEMORY | LIMIT_KILL_ON_JOB_CLOSE;
         info.basic[flags_offset..flags_offset + 4].copy_from_slice(&flags.to_le_bytes());
         // JobObjectExtendedLimitInformation = 9
         let _ = SetInformationJobObject(

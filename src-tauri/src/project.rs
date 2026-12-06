@@ -25,6 +25,9 @@ pub struct MediaAsset {
     pub waveform: Vec<f32>,
     pub probe: Option<ProbeInfo>,
     pub imported_at: String,
+    /// Source file size at import (metadata only; not a decoded buffer).
+    #[serde(default)]
+    pub source_bytes: u64,
     #[serde(default)]
     pub scenes: Vec<crate::media::SceneSpan>,
     #[serde(default)]

@@ -18,6 +18,7 @@ export interface MediaAsset {
   waveform: number[];
   probe: ProbeInfo | null;
   importedAt: string;
+  sourceBytes?: number;
   scenes: SceneSpan[];
   silences: SilenceSpan[];
 }

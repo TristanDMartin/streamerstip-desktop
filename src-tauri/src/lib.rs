@@ -1172,6 +1172,9 @@ pub fn run() {
                                     host.commit_percent.unwrap_or(0.0)
                                 );
                                 log::log_line(&log_path, "warn", &issue);
+                                // Best-effort offender attribution (was missing on the 37GB incident).
+                                let snapshot = resources::top_process_memory_snapshot(8);
+                                log::log_line(&log_path, "warn", &snapshot);
                                 if let Ok(cancels) = state.cancels.lock() {
                                     for flag in cancels.values() {
                                         flag.store(true, std::sync::atomic::Ordering::Relaxed);

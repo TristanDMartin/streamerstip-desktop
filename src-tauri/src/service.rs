@@ -223,9 +223,19 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
             source.display()
         )));
     }
+    let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
+    let host = crate::resources::read_host_metrics();
+    let commit_gate = crate::resources::commit_headroom_allows(source_bytes, &host);
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
     let media_id = append_video(&mut project, source);
+    if let Some(media) = project
+        .media
+        .iter_mut()
+        .find(|media| media.media_id == media_id)
+    {
+        media.source_bytes = source_bytes;
+    }
     record_version(&mut project, "Imported video");
     // One pipeline only: canonical scanner job XOR Rust Scout — never both.
     // If canonical was requested/authorized but blocked, fail closed (no silent Scout).
@@ -234,7 +244,10 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
             "Canonical intelligence blocked (no Scout fallback): {reason}"
         )));
     }
-    let plan = if crate::canonical::uses_canonical_import(&state.flags) {
+    let plan = if commit_gate.is_err() {
+        // Metadata-only: enqueue Scout plan structure but every job stays paused.
+        crate::runtime::plan_import()
+    } else if crate::canonical::uses_canonical_import(&state.flags) {
         let ready = crate::canonical::readiness(&state.flags);
         if !ready.can_run {
             return Err(DesktopError::Message(format!(
@@ -258,6 +271,11 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     Orchestrator.enqueue(&mut project, &media_id, &plan);
     // Hold full-file discovery until probe + Tippy Guard resource admission.
     let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
+    if let Err(reason) = &commit_gate {
+        // Metadata-only import: do not touch the media bytes / spawn workers.
+        let _ = crate::runtime::pause_all_jobs_for_commit_headroom(&mut project, reason);
+        log_line(&state.log_path, "warn", reason);
+    }
     store.save_project(&project, true)?;
     let project_id = project.project_id.clone();
     drop(store);
@@ -265,7 +283,12 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     log_line(
         &state.log_path,
         "info",
-        &format!("imported {} into {}", source.display(), project.project_id),
+        &format!(
+            "imported {} into {} source_bytes={source_bytes} commit_gate={}",
+            source.display(),
+            project.project_id,
+            if commit_gate.is_ok() { "ok" } else { "deferred" }
+        ),
     );
     Ok(project)
 }
@@ -276,6 +299,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "video.mp4".into());
+    let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
     project.media.push(MediaAsset {
         media_id: media_id.clone(),
         original_path: source.display().to_string(),
@@ -286,6 +310,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         waveform: Vec::new(),
         probe: None,
         imported_at: now_iso(),
+        source_bytes,
         scenes: Vec::new(),
         silences: Vec::new(),
     });

@@ -73,6 +73,64 @@ pub fn classify_pressure(
     PressureBand::Normal
 }
 
+/// Files at/above this size must not auto-bind into `<video>` / auto-proxy.
+pub const HEAVY_MEDIA_BYTES: u64 = 8_000_000_000;
+/// Keep this much commit free above the source size (Windows + Tippy + OBS).
+pub const COMMIT_RESERVE_BYTES: u64 = 8_000_000_000;
+
+/// Available commit charge bytes (pagefile total − used), when measurable.
+pub fn available_commit_bytes(sample: &HostResources) -> Option<u64> {
+    let commit_percent = sample.commit_percent?;
+    if !(0.0..=100.0).contains(&commit_percent) {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return windows_available_commit_bytes();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = commit_percent;
+        None
+    }
+}
+
+/// Pure commit-headroom decision (testable). `None` available → fail open.
+pub fn commit_headroom_decision(file_bytes: u64, available_commit: Option<u64>) -> Result<(), String> {
+    let Some(available) = available_commit else {
+        return Ok(());
+    };
+    let need = file_bytes.saturating_add(COMMIT_RESERVE_BYTES);
+    if available >= need {
+        return Ok(());
+    }
+    Err(format!(
+        "Tippy Guard deferred media work — need ~{:.1} GB commit headroom for this file + reserve, only {:.1} GB available (file {:.1} GB).",
+        need as f64 / (1024.0 * 1024.0 * 1024.0),
+        available as f64 / (1024.0 * 1024.0 * 1024.0),
+        file_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+    ))
+}
+
+/// True when opening/processing `file_bytes` is unlikely to exhaust commit charge.
+/// Does **not** change Guard critical thresholds — only pre-admission deferral.
+pub fn commit_headroom_allows(file_bytes: u64, sample: &HostResources) -> Result<(), String> {
+    commit_headroom_decision(file_bytes, available_commit_bytes(sample))
+}
+
+/// Compact top-process working-set sample for emergency diagnostics (best-effort).
+pub fn top_process_memory_snapshot(limit: usize) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        return windows_top_process_snapshot(limit);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = limit;
+        "process_snapshot=unavailable".into()
+    }
+}
+
 pub fn read_host_metrics() -> HostResources {
     let mut sample = read_nvidia();
     #[cfg(target_os = "windows")]
@@ -234,6 +292,26 @@ struct WindowsMemorySample {
 
 #[cfg(target_os = "windows")]
 fn windows_memory_sample() -> Option<WindowsMemorySample> {
+    let status = windows_memory_status()?;
+    // ullAvailPhys matches Performance Counter "Available MBytes" (not Free).
+    let memory_percent =
+        memory_percent_from_available_bytes(status.total_phys, status.avail_phys)?;
+    let avail_phys_mb = status.avail_phys as f64 / (1024.0 * 1024.0);
+    let commit_percent = if status.total_page_file > 0 {
+        let commit_used = status.total_page_file.saturating_sub(status.avail_page_file) as f64;
+        (commit_used / status.total_page_file as f64) * 100.0
+    } else {
+        memory_percent
+    };
+    Some(WindowsMemorySample {
+        memory_percent,
+        avail_phys_mb,
+        commit_percent,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn windows_memory_status() -> Option<MemoryStatusEx> {
     unsafe {
         let mut status = MemoryStatusEx {
             length: std::mem::size_of::<MemoryStatusEx>() as u32,
@@ -249,21 +327,43 @@ fn windows_memory_sample() -> Option<WindowsMemorySample> {
         if GlobalMemoryStatusEx(&mut status) == 0 || status.total_phys == 0 {
             return None;
         }
-        // ullAvailPhys matches Performance Counter "Available MBytes" (not Free).
-        let memory_percent =
-            memory_percent_from_available_bytes(status.total_phys, status.avail_phys)?;
-        let avail_phys_mb = status.avail_phys as f64 / (1024.0 * 1024.0);
-        let commit_percent = if status.total_page_file > 0 {
-            let commit_used = status.total_page_file.saturating_sub(status.avail_page_file) as f64;
-            (commit_used / status.total_page_file as f64) * 100.0
-        } else {
-            memory_percent
-        };
-        Some(WindowsMemorySample {
-            memory_percent,
-            avail_phys_mb,
-            commit_percent,
-        })
+        Some(status)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_available_commit_bytes() -> Option<u64> {
+    let status = windows_memory_status()?;
+    if status.total_page_file == 0 {
+        return Some(status.avail_phys);
+    }
+    Some(status.avail_page_file)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_top_process_snapshot(limit: usize) -> String {
+    let cap = limit.clamp(1, 12);
+    // Concatenate so PowerShell braces are not interpreted by Rust format!.
+    let script = [
+        "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First ",
+        &cap.to_string(),
+        " | ForEach-Object { [pscustomobject]@{Name=$_.Name;Id=$_.Id;WS_MB=[math]::Round($_.WorkingSet64/1MB,1);PM_MB=[math]::Round($_.PagedMemorySize64/1MB,1)} } | ConvertTo-Json -Compress",
+    ]
+    .concat();
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                "process_snapshot=[]".into()
+            } else {
+                format!("process_snapshot={trimmed}")
+            }
+        }
+        _ => "process_snapshot=unavailable".into(),
     }
 }
 
@@ -626,5 +726,17 @@ mod tests {
             classify_pressure(Some(50.0), Some(50.0), Some(1000.0)),
             PressureBand::Critical
         );
+    }
+
+    #[test]
+    fn commit_headroom_gate_uses_file_plus_reserve() {
+        use super::{commit_headroom_decision, COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES};
+        assert!(HEAVY_MEDIA_BYTES >= 8_000_000_000);
+        assert!(COMMIT_RESERVE_BYTES >= 8_000_000_000);
+        assert!(commit_headroom_decision(37_000_000_000, None).is_ok());
+        assert!(commit_headroom_decision(1_000, Some(COMMIT_RESERVE_BYTES + 2_000)).is_ok());
+        let err = commit_headroom_decision(37_000_000_000, Some(10_000_000_000)).unwrap_err();
+        assert!(err.contains("commit headroom"));
+        assert!(err.contains("GB"));
     }
 }
