@@ -44,11 +44,13 @@ impl WhisperCli {
                     PathBuf::from("/usr/local/share/tippy/ggml-tiny.en.bin"),
                     PathBuf::from("/usr/share/tippy/ggml-tiny.en.bin"),
                 ];
-                if let Some(home) = std::env::var_os("HOME") {
-                    candidates.insert(
-                        0,
-                        PathBuf::from(home).join(".local/share/tippy/ggml-tiny.en.bin"),
-                    );
+                for key in ["HOME", "USERPROFILE"] {
+                    if let Some(home) = std::env::var_os(key) {
+                        candidates.insert(
+                            0,
+                            PathBuf::from(home).join(".local/share/tippy/ggml-tiny.en.bin"),
+                        );
+                    }
                 }
                 candidates.into_iter().find(|path| path.is_file())
             });
@@ -401,8 +403,10 @@ fn which_first(names: &[&str]) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/bin"));
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(key) {
+            dirs.push(PathBuf::from(home).join(".local/bin"));
+        }
     }
     dirs.push(PathBuf::from("/usr/local/bin"));
     #[cfg(target_os = "macos")]
