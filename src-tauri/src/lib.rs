@@ -3,6 +3,7 @@ mod actions;
 mod ai;
 mod atomic;
 mod canonical;
+pub mod packaged_runtime;
 mod editor;
 mod error;
 mod flags;

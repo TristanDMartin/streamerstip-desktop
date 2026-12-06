@@ -37,6 +37,12 @@ pub struct CanonicalReadiness {
     pub vision_python: Option<String>,
     pub director_worker: Option<String>,
     pub free_vram_mb: Option<f64>,
+    /// Resolved faster-whisper model id (HF / CT2), never a ggml path.
+    pub faster_whisper_model: Option<String>,
+    pub faster_whisper_model_ready: bool,
+    pub rapid_ocr_ready: bool,
+    pub siglip_ready: bool,
+    pub qwen_model_ready: bool,
     pub degraded: Vec<String>,
     pub reasons: Vec<String>,
     pub blocked_reason: Option<String>,
@@ -77,14 +83,37 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
     let speech_ready = speech_python.is_some();
     let ocr_ready = ocr_python.is_some();
     let vision_ready = vision_python.is_some();
+    let (faster_whisper_model, faster_whisper_model_ready) = resolve_faster_whisper_model();
+    let rapid_ocr_ready = ocr_ready;
+    let siglip_ready = vision_ready && hf_hub_model_present("models--google--siglip-base-patch16-224");
+    let qwen_model_ready = vision_ready && hf_hub_model_present("models--Qwen--Qwen3-VL-2B-Instruct");
     if !speech_ready {
-        reasons.push("TIPPY_FASTER_WHISPER_PYTHON missing or not a file (faster-whisper speech)".into());
+        reasons.push(
+            "blocked:component=faster-whisper-python TIPPY_FASTER_WHISPER_PYTHON missing or not a file"
+                .into(),
+        );
+    }
+    if !faster_whisper_model_ready {
+        reasons.push(format!(
+            "blocked:component=faster-whisper-model TIPPY_WHISPER_MODEL must be HF/CT2 id (got {:?}); ggml is for TIPPY_WHISPER_CPP_MODEL only",
+            std::env::var("TIPPY_WHISPER_MODEL").ok()
+        ));
     }
     if !ocr_ready {
         degraded.push("RapidOCR unavailable — OCR stage will degrade".into());
     }
     if !vision_ready {
         degraded.push("Vision Python unavailable — SigLIP/Qwen will degrade to histogram nomination".into());
+    }
+    if vision_ready && !siglip_ready {
+        reasons.push(
+            "blocked:component=siglip HF cache models--google--siglip-base-patch16-224 missing".into(),
+        );
+    }
+    if vision_ready && !qwen_model_ready {
+        reasons.push(
+            "blocked:component=qwen3-vl HF cache models--Qwen--Qwen3-VL-2B-Instruct missing".into(),
+        );
     }
     let director_worker = root.as_ref().and_then(|value| {
         let path = Path::new(value).join("services/tippy-vod-scanner/src/desktopDirector.ts");
@@ -112,15 +141,18 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
             _ => {}
         }
     }
-    // Minimum to start the canonical job: effective enable + CLI + speech + Director.
-    // OCR/vision gaps degrade stages; they do not unlock Rust Scout.
+    // Minimum to start the canonical job: effective enable + CLI + speech model + Director.
+    // OCR/vision gaps degrade stages; they do not unlock Rust Scout — unless SigLIP/Qwen
+    // caches are required for this Preview canonical retest path (can_run stays strict).
     let scout_fallback_forbidden =
         flag_enabled || crate::guard::canonical_scout_fallback_forbidden();
     let effective_enabled = flag_enabled && blocked_reason.is_none();
     let can_run = effective_enabled
         && scanner_cli.is_some()
         && speech_ready
-        && director_worker.is_some();
+        && faster_whisper_model_ready
+        && director_worker.is_some()
+        && (!vision_ready || (siglip_ready && qwen_model_ready));
     let selected_engine = if scout_fallback_forbidden && !can_run {
         "blocked".into()
     } else if can_run || effective_enabled {
@@ -139,17 +171,53 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
         speech_ready,
         ocr_ready,
         vision_ready,
-        qwen_ready,
+        qwen_ready: qwen_ready && qwen_model_ready,
         scanner_cli,
         speech_python,
         ocr_python,
         vision_python,
         director_worker,
         free_vram_mb,
+        faster_whisper_model,
+        faster_whisper_model_ready,
+        rapid_ocr_ready,
+        siglip_ready,
+        qwen_model_ready,
         degraded,
         reasons,
         blocked_reason,
     }
+}
+
+fn resolve_faster_whisper_model() -> (Option<String>, bool) {
+    let raw = std::env::var("TIPPY_WHISPER_MODEL").unwrap_or_else(|_| {
+        crate::packaged_runtime::FASTER_WHISPER_HF_MODEL.to_string()
+    });
+    if raw.is_empty() {
+        return (None, false);
+    }
+    let path = Path::new(&raw);
+    if path.extension().is_some_and(|ext| ext == "bin") || raw.contains("ggml") {
+        return (Some(raw), false);
+    }
+    let hub_ok = hf_hub_model_present("models--Systran--faster-whisper-small.en")
+        || raw == "small.en"
+        || raw.contains("faster-whisper");
+    (Some(raw), hub_ok)
+}
+
+fn hf_hub_model_present(folder: &str) -> bool {
+    let mut roots = Vec::new();
+    if let Ok(hub) = std::env::var("HUGGINGFACE_HUB_CACHE") {
+        roots.push(PathBuf::from(hub));
+    }
+    if let Ok(home) = std::env::var("HF_HOME") {
+        roots.push(PathBuf::from(home).join("hub"));
+    }
+    if let Ok(runtime) = std::env::var("TIPPY_PACKAGED_RUNTIME") {
+        roots.push(PathBuf::from(runtime).join("models/huggingface/hub"));
+    }
+    roots.into_iter().any(|root| root.join(folder).is_dir())
 }
 
 fn free_vram_mb() -> Option<f64> {

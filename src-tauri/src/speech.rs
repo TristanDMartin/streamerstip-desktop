@@ -36,7 +36,8 @@ pub struct WhisperCli {
 impl WhisperCli {
     pub fn discover() -> Self {
         Self::discover_with(
-            std::env::var_os("TIPPY_WHISPER_MODEL"),
+            std::env::var_os("TIPPY_WHISPER_CPP_MODEL")
+                .or_else(|| std::env::var_os("TIPPY_WHISPER_MODEL")),
             std::env::var_os("TIPPY_PACKAGED_RUNTIME"),
             ["HOME", "USERPROFILE"]
                 .into_iter()
@@ -52,6 +53,7 @@ impl WhisperCli {
         homes: Vec<std::ffi::OsString>,
         binary: Option<PathBuf>,
     ) -> Self {
+        // Scout uses whisper.cpp ggml files only. Ignore HF ids (faster-whisper).
         let model = model_env
             .map(PathBuf::from)
             .filter(|path| path.is_file())

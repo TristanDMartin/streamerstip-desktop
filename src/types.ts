@@ -328,6 +328,11 @@ export interface CanonicalIntelligenceReadiness {
   visionPython?: string | null;
   directorWorker?: string | null;
   freeVramMb?: number | null;
+  fasterWhisperModel?: string | null;
+  fasterWhisperModelReady?: boolean;
+  rapidOcrReady?: boolean;
+  siglipReady?: boolean;
+  qwenModelReady?: boolean;
   degraded?: string[];
   reasons: string[];
   blockedReason?: string | null;

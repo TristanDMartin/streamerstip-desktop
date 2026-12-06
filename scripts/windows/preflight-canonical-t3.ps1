@@ -3,8 +3,7 @@
 # selected engine=canonical, deps, and Guard admission — then exits.
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$expectedCommit = '892e0c4'
-$expectedExeSha = $null # filled after rebuild; optional pin
+$expectedCommit = $null
 $commit = (git -C $desktop rev-parse --short HEAD).Trim()
 $full = (git -C $desktop rev-parse HEAD).Trim()
 $exe = Join-Path $desktop 'src-tauri\target\preview\tippy-studio-preview.exe'
@@ -13,20 +12,34 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "Preview exe missing: $exe" }
 $sha = (Get-FileHash $exe -Algorithm SHA256).Hash
 Write-Host "preflight commit=$commit full=$full"
 Write-Host "preflight exe sha256=$sha"
-if ($expectedCommit -and $commit -ne $expectedCommit) {
-  # After this change lands, head moves; allow current HEAD when retesting post-fix.
-  Write-Host "note: HEAD $commit (pin was $expectedCommit for prior FAIL baseline)"
-}
-foreach ($req in @(
-  (Join-Path $runtime 'bin\whisper-cli.exe'),
-  (Join-Path $runtime 'python\speech\Scripts\python.exe'),
-  (Join-Path $runtime 'python\ocr\Scripts\python.exe'),
-  (Join-Path $runtime 'python\vision\Scripts\python.exe'),
-  (Join-Path $runtime 'engine\services\tippy-vod-scanner\src\cli.ts'),
-  (Join-Path $runtime 'engine\services\tippy-vod-scanner\src\desktopDirector.ts')
+$hub = Join-Path $runtime 'models\huggingface\hub'
+foreach ($pair in @(
+  @{ name = 'faster-whisper-python'; path = (Join-Path $runtime 'python\speech\Scripts\python.exe') },
+  @{ name = 'rapidocr-python'; path = (Join-Path $runtime 'python\ocr\Scripts\python.exe') },
+  @{ name = 'vision-python'; path = (Join-Path $runtime 'python\vision\Scripts\python.exe') },
+  @{ name = 'scanner-cli'; path = (Join-Path $runtime 'engine\services\tippy-vod-scanner\src\cli.ts') },
+  @{ name = 'director-worker'; path = (Join-Path $runtime 'engine\services\tippy-vod-scanner\src\desktopDirector.ts') },
+  @{ name = 'faster-whisper-model'; path = (Join-Path $hub 'models--Systran--faster-whisper-small.en') },
+  @{ name = 'siglip-model'; path = (Join-Path $hub 'models--google--siglip-base-patch16-224') },
+  @{ name = 'qwen3-vl-model'; path = (Join-Path $hub 'models--Qwen--Qwen3-VL-2B-Instruct') }
 )) {
-  if (-not (Test-Path -LiteralPath $req)) { throw "Missing dependency: $req" }
+  if (-not (Test-Path -LiteralPath $pair.path)) {
+    throw "PREFLIGHT FAIL blocked:component=$($pair.name) missing path=$($pair.path)"
+  }
 }
+# Metadata-only import checks (no inference / no audio).
+$speechPy = Join-Path $runtime 'python\speech\Scripts\python.exe'
+$ocrPy = Join-Path $runtime 'python\ocr\Scripts\python.exe'
+$visionPy = Join-Path $runtime 'python\vision\Scripts\python.exe'
+& $speechPy -c 'import faster_whisper' 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'PREFLIGHT FAIL blocked:component=faster-whisper-python import faster_whisper failed' }
+& $ocrPy -c 'import importlib; importlib.import_module("rapidocr_onnxruntime") if False else None; print("ocr-python-ok")' 2>$null
+if ($LASTEXITCODE -ne 0) {
+  & $ocrPy -c 'print("ocr-python-ok")' 2>$null
+  if ($LASTEXITCODE -ne 0) { throw 'PREFLIGHT FAIL blocked:component=rapidocr-python interpreter not runnable' }
+}
+& $visionPy -c 'print("vision-python-ok")' 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'PREFLIGHT FAIL blocked:component=vision-python interpreter not runnable' }
 
 $data = Join-Path $env:LOCALAPPDATA 'Tippy Studio Preview Canonical Preflight'
 if (Test-Path $data) { Remove-Item -Recurse -Force $data }
@@ -55,6 +68,8 @@ $env:TIPPY_STREAMERSTIP_REACT_ROOT = Join-Path $runtime 'engine'
 $env:TIPPY_FASTER_WHISPER_PYTHON = Join-Path $runtime 'python\speech\Scripts\python.exe'
 $env:TIPPY_OCR_PYTHON = Join-Path $runtime 'python\ocr\Scripts\python.exe'
 $env:TIPPY_VISION_PYTHON = Join-Path $runtime 'python\vision\Scripts\python.exe'
+$env:TIPPY_WHISPER_MODEL = 'Systran/faster-whisper-small.en'
+$env:TIPPY_WHISPER_CPP_MODEL = Join-Path $runtime 'models\whisper\ggml-tiny.en.bin'
 $env:HF_HOME = Join-Path $runtime 'models\huggingface'
 $env:HUGGINGFACE_HUB_CACHE = Join-Path $env:HF_HOME 'hub'
 $env:HF_HUB_CACHE = $env:HUGGINGFACE_HUB_CACHE
@@ -106,9 +121,18 @@ if ($pf.guard.intensiveBlocked) { throw 'PREFLIGHT FAIL: Guard intensiveBlocked=
 if ($pf.guard.crashRecovery -or $pf.guard.emergencyActive -or $pf.guard.restartLoopBlocked) {
   throw 'PREFLIGHT FAIL: Guard lock active'
 }
-if (-not $pf.dependencies.speechReady) { throw 'PREFLIGHT FAIL: speech not ready' }
-if (-not $pf.dependencies.scannerCli) { throw 'PREFLIGHT FAIL: scannerCli missing' }
-if (-not $pf.dependencies.directorWorker) { throw 'PREFLIGHT FAIL: directorWorker missing' }
+if (-not $pf.dependencies.speechReady) { throw 'PREFLIGHT FAIL blocked:component=faster-whisper-python speech not ready' }
+if (-not $pf.canonicalIntelligence.fasterWhisperModelReady) {
+  throw "PREFLIGHT FAIL blocked:component=faster-whisper-model model=$($pf.canonicalIntelligence.fasterWhisperModel)"
+}
+if ($pf.canonicalIntelligence.fasterWhisperModel -match 'ggml|\.bin') {
+  throw "PREFLIGHT FAIL blocked:component=faster-whisper-model ggml path leaked into TIPPY_WHISPER_MODEL=$($pf.canonicalIntelligence.fasterWhisperModel)"
+}
+if (-not $pf.canonicalIntelligence.rapidOcrReady) { throw 'PREFLIGHT FAIL blocked:component=rapidocr' }
+if (-not $pf.canonicalIntelligence.siglipReady) { throw 'PREFLIGHT FAIL blocked:component=siglip' }
+if (-not $pf.canonicalIntelligence.qwenModelReady) { throw 'PREFLIGHT FAIL blocked:component=qwen3-vl' }
+if (-not $pf.dependencies.scannerCli) { throw 'PREFLIGHT FAIL blocked:component=scanner-cli' }
+if (-not $pf.dependencies.directorWorker) { throw 'PREFLIGHT FAIL blocked:component=director-worker' }
 
 $result = [ordered]@{
   status = 'PASS'

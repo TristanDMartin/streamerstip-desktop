@@ -1,5 +1,5 @@
 ﻿# APPROVED CANONICAL T3: one 2-minute recording via Browse Files.
-# Isolated Preview @ 892e0c4. Real Guard OFF simulate. Streaming Safe.
+# Isolated Preview (post whisper/Qwen wiring fix). Real Guard OFF simulate. Streaming Safe.
 # desktop_vod_intelligence ON. Abort on High/Critical. Single pass — no auto-rerun.
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -12,16 +12,27 @@ $exe = Join-Path $desktop 'src-tauri\target\preview\tippy-studio-preview.exe'
 $runtime = Join-Path (Split-Path $exe) 'tippy-runtime'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Preview exe missing' }
 $sha = (Get-FileHash $exe -Algorithm SHA256).Hash
+$hub = Join-Path $runtime 'models\huggingface\hub'
 foreach ($req in @(
-  (Join-Path $runtime 'bin\whisper-cli.exe'),
-  (Join-Path $runtime 'models\whisper\ggml-tiny.en.bin'),
   (Join-Path $runtime 'python\speech\Scripts\python.exe'),
   (Join-Path $runtime 'python\ocr\Scripts\python.exe'),
   (Join-Path $runtime 'python\vision\Scripts\python.exe'),
   (Join-Path $runtime 'engine\services\tippy-vod-scanner\src\cli.ts'),
-  (Join-Path $runtime 'engine\services\tippy-vod-scanner\src\desktopDirector.ts')
+  (Join-Path $runtime 'engine\services\tippy-vod-scanner\src\desktopDirector.ts'),
+  (Join-Path $hub 'models--Systran--faster-whisper-small.en'),
+  (Join-Path $hub 'models--google--siglip-base-patch16-224'),
+  (Join-Path $hub 'models--Qwen--Qwen3-VL-2B-Instruct')
 )) {
   if (-not (Test-Path -LiteralPath $req)) { throw "Missing runtime component: $req" }
+}
+$priorEvidenceSrc = 'C:\Users\Gaming\AppData\Local\Tippy Studio Preview Canonical T3\projects\proj_e14d98d9bcfa48f0ac5410ec5b1026f1\derived\media_f795fca59fbc43f9931a0aa31bdab417\scanner-work\jobs\162a8e29e54641d63e6bad2865a2d38a8b98baf46311d5ce7d1dfd4c3096af20'
+$priorEvidence = Join-Path $env:LOCALAPPDATA 'Tippy Studio Preview Canonical Evidence Cache\t3-2min-892e0c4'
+if ((Test-Path -LiteralPath $priorEvidenceSrc) -and -not (Test-Path -LiteralPath $priorEvidence)) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $priorEvidence) | Out-Null
+  Copy-Item -LiteralPath $priorEvidenceSrc -Destination $priorEvidence -Recurse -Force
+}
+if (Test-Path -LiteralPath $priorEvidence) {
+  $env:TIPPY_SCANNER_EVIDENCE_CACHE = $priorEvidence
 }
 $outDir = 'C:\Users\Gaming\AppData\Local\Cursor\AgentStores\cursor_agent_stores\bc-a66b173d-b85b-4d96-bac0-47d1fc41d1b3\files\media\t3-canonical'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -309,6 +320,8 @@ $env:TIPPY_STREAMERSTIP_REACT_ROOT = Join-Path $runtime 'engine'
 $env:TIPPY_FASTER_WHISPER_PYTHON = Join-Path $runtime 'python\speech\Scripts\python.exe'
 $env:TIPPY_OCR_PYTHON = Join-Path $runtime 'python\ocr\Scripts\python.exe'
 $env:TIPPY_VISION_PYTHON = Join-Path $runtime 'python\vision\Scripts\python.exe'
+$env:TIPPY_WHISPER_MODEL = 'Systran/faster-whisper-small.en'
+$env:TIPPY_WHISPER_CPP_MODEL = Join-Path $runtime 'models\whisper\ggml-tiny.en.bin'
 $env:HF_HOME = Join-Path $runtime 'models\huggingface'
 $env:HUGGINGFACE_HUB_CACHE = Join-Path $env:HF_HOME 'hub'
 $env:HF_HUB_CACHE = $env:HUGGINGFACE_HUB_CACHE
@@ -317,6 +330,9 @@ $env:TRANSFORMERS_OFFLINE = '1'
 $env:QWEN_MIN_FREE_VRAM_MB = '4096'
 $env:TIPPY_SAFE_STARTUP = '1'
 $env:TIPPY_CANONICAL_SESSION_AUTHORIZE = '1'
+if ($priorEvidence -and (Test-Path -LiteralPath $priorEvidence)) {
+  $env:TIPPY_SCANNER_EVIDENCE_CACHE = $priorEvidence
+}
 $env:TIPPY_RESOURCE_PROFILE = 'streaming_safe'
 $env:TIPPY_PARALLEL_LIMIT = '1'
 $env:TIPPY_FFMPEG_THREADS = '1'

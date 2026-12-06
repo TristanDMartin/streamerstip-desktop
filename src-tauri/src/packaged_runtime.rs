@@ -96,11 +96,41 @@ pub fn configure() {
     env::set_var("HUGGINGFACE_HUB_CACHE", runtime.join("models/huggingface/hub"));
     env::set_var("HF_HUB_OFFLINE", "1");
     env::set_var("TRANSFORMERS_OFFLINE", "1");
-    // Scout / Shorts local transcription (whisper.cpp), same stack as speech.rs.
-    // tippy-runtime/bin is already first on PATH; prefer packaged model automatically.
-    let whisper_model = runtime.join("models/whisper/ggml-tiny.en.bin");
-    if whisper_model.is_file() && env::var_os("TIPPY_WHISPER_MODEL").is_none() {
-        env::set_var("TIPPY_WHISPER_MODEL", &whisper_model);
+    configure_whisper_models(&runtime);
+}
+
+/// faster-whisper uses TIPPY_WHISPER_MODEL as an HF id / CT2 name.
+/// whisper.cpp (Scout) uses TIPPY_WHISPER_CPP_MODEL as a ggml file path.
+/// Never point TIPPY_WHISPER_MODEL at ggml-*.bin (HFValidationError).
+pub const FASTER_WHISPER_HF_MODEL: &str = "Systran/faster-whisper-small.en";
+
+fn is_ggml_model_env(value: &std::ffi::OsStr) -> bool {
+    let text = value.to_string_lossy();
+    text.contains("ggml") || Path::new(value).extension().is_some_and(|ext| ext == "bin")
+}
+
+fn configure_whisper_models(runtime: &Path) {
+    let ggml = runtime.join("models/whisper/ggml-tiny.en.bin");
+    if ggml.is_file() && env::var_os("TIPPY_WHISPER_CPP_MODEL").is_none() {
+        env::set_var("TIPPY_WHISPER_CPP_MODEL", &ggml);
+    }
+    if let Some(current) = env::var_os("TIPPY_WHISPER_MODEL") {
+        if is_ggml_model_env(&current) {
+            if env::var_os("TIPPY_WHISPER_CPP_MODEL").is_none() {
+                let path = PathBuf::from(&current);
+                if path.is_file() {
+                    env::set_var("TIPPY_WHISPER_CPP_MODEL", &path);
+                }
+            }
+            env::set_var("TIPPY_WHISPER_MODEL", FASTER_WHISPER_HF_MODEL);
+            return;
+        }
+        return;
+    }
+    let ct2 = runtime
+        .join("models/huggingface/hub/models--Systran--faster-whisper-small.en");
+    if ct2.is_dir() || ggml.is_file() {
+        env::set_var("TIPPY_WHISPER_MODEL", FASTER_WHISPER_HF_MODEL);
     }
 }
 
@@ -108,6 +138,17 @@ pub fn configure() {
 pub fn whisper_model_from_runtime(runtime: &Path) -> Option<PathBuf> {
     let model = runtime.join("models/whisper/ggml-tiny.en.bin");
     model.is_file().then_some(model)
+}
+
+#[cfg(test)]
+pub fn faster_whisper_model_env_after_configure(runtime: &Path) -> Option<String> {
+    let ggml = runtime.join("models/whisper/ggml-tiny.en.bin");
+    let ct2 = runtime
+        .join("models/huggingface/hub/models--Systran--faster-whisper-small.en");
+    if !ggml.is_file() && !ct2.is_dir() {
+        return None;
+    }
+    Some(FASTER_WHISPER_HF_MODEL.into())
 }
 
 #[cfg(test)]
@@ -149,7 +190,25 @@ mod tests {
         let model = runtime.join("models/whisper/ggml-tiny.en.bin");
         std::fs::create_dir_all(model.parent().unwrap()).unwrap();
         std::fs::write(&model, b"model").unwrap();
-        assert_eq!(whisper_model_from_runtime(&runtime), Some(model));
+        assert_eq!(whisper_model_from_runtime(&runtime), Some(model.clone()));
+        assert_eq!(
+            faster_whisper_model_env_after_configure(&runtime).as_deref(),
+            Some(FASTER_WHISPER_HF_MODEL)
+        );
+        // ggml path must never be the faster-whisper model env.
+        env::set_var("TIPPY_WHISPER_MODEL", &model);
+        env::remove_var("TIPPY_WHISPER_CPP_MODEL");
+        configure_whisper_models(&runtime);
+        assert_eq!(
+            env::var("TIPPY_WHISPER_MODEL").ok().as_deref(),
+            Some(FASTER_WHISPER_HF_MODEL)
+        );
+        assert_eq!(
+            env::var_os("TIPPY_WHISPER_CPP_MODEL").map(PathBuf::from),
+            Some(model)
+        );
+        env::remove_var("TIPPY_WHISPER_MODEL");
+        env::remove_var("TIPPY_WHISPER_CPP_MODEL");
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
