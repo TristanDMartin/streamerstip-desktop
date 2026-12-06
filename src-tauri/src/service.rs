@@ -222,7 +222,26 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     let media_id = append_video(&mut project, source);
     record_version(&mut project, "Imported video");
     // One pipeline only: canonical scanner job XOR Rust Scout — never both.
+    // If canonical was requested/authorized but blocked, fail closed (no silent Scout).
+    if let Some(reason) = crate::canonical::refuse_scout_fallback(&state.flags) {
+        return Err(DesktopError::Message(format!(
+            "Canonical intelligence blocked (no Scout fallback): {reason}"
+        )));
+    }
     let plan = if crate::canonical::uses_canonical_import(&state.flags) {
+        let ready = crate::canonical::readiness(&state.flags);
+        if !ready.can_run {
+            return Err(DesktopError::Message(format!(
+                "Canonical intelligence is not runnable: {}",
+                ready.reasons.join("; ")
+            )));
+        }
+        // Guard admission is required before enqueuing intensive canonical work.
+        crate::guard::admit_media_spawn("canonical_vod_job").map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused canonical import (no Scout fallback): {err}"
+            ))
+        })?;
         crate::runtime::plan_import_canonical()
     } else {
         crate::runtime::plan_import()
@@ -853,9 +872,11 @@ fn execute(
             )))
         }
         "scout_moments" => {
-            if crate::canonical::uses_canonical_import(&state.flags) {
+            if crate::canonical::uses_canonical_import(&state.flags)
+                || crate::guard::canonical_scout_fallback_forbidden()
+            {
                 return Err(
-                    "Rust Moment Scout is disabled while desktop_vod_intelligence is on; use the canonical scanner job."
+                    "Rust Moment Scout is disabled while canonical intelligence is required for this session; use the canonical scanner job."
                         .into(),
                 );
             }

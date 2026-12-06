@@ -312,8 +312,12 @@ export interface FeatureFlags {
 
 export interface CanonicalIntelligenceReadiness {
   flagEnabled: boolean;
+  sessionAuthorized?: boolean;
+  effectiveEnabled?: boolean;
+  selectedEngine?: 'canonical' | 'scout' | 'blocked' | string;
   canRun: boolean;
   scoutFallbackForbidden?: boolean;
+  safeStartupActive?: boolean;
   speechReady?: boolean;
   ocrReady?: boolean;
   visionReady?: boolean;
@@ -326,6 +330,7 @@ export interface CanonicalIntelligenceReadiness {
   freeVramMb?: number | null;
   degraded?: string[];
   reasons: string[];
+  blockedReason?: string | null;
 }
 
 export interface AppMeta {

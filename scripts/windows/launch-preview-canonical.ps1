@@ -12,6 +12,8 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 if ($LASTEXITCODE) { throw "Canonical enable failed: $LASTEXITCODE" }
 
 $env:TIPPY_SAFE_STARTUP = '1'
+# Session-scoped Guard admission for canonical (does not rewrite production flags).
+$env:TIPPY_CANONICAL_SESSION_AUTHORIZE = '1'
 $env:TIPPY_RESOURCE_PROFILE = 'streaming_safe'
 $env:TIPPY_PARALLEL_LIMIT = '1'
 $env:TIPPY_FFMPEG_THREADS = '1'

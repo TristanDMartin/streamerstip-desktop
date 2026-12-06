@@ -17,9 +17,16 @@ pub const QWEN_MIN_FREE_VRAM_MB: f64 = 4096.0;
 #[serde(rename_all = "camelCase")]
 pub struct CanonicalReadiness {
     pub flag_enabled: bool,
-    /// Full canonical job may start (never falls back to Rust Scout while flag is on).
+    /// True when Guard admitted a process-local canonical session (SAFE_STARTUP may still be on).
+    pub session_authorized: bool,
+    /// Effective post-override enablement used for Browse/import planning.
+    pub effective_enabled: bool,
+    /// Selected Browse engine: "canonical" | "scout" | "blocked".
+    pub selected_engine: String,
+    /// Full canonical job may start (never falls back to Rust Scout while effective).
     pub can_run: bool,
     pub scout_fallback_forbidden: bool,
+    pub safe_startup_active: bool,
     pub speech_ready: bool,
     pub ocr_ready: bool,
     pub vision_ready: bool,
@@ -32,14 +39,24 @@ pub struct CanonicalReadiness {
     pub free_vram_mb: Option<f64>,
     pub degraded: Vec<String>,
     pub reasons: Vec<String>,
+    pub blocked_reason: Option<String>,
 }
 
 pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
-    let flag_enabled = feature_flags.desktop_vod_intelligence;
+    let session_authorized = crate::guard::is_canonical_session_authorized();
+    let flag_enabled = feature_flags.desktop_vod_intelligence || session_authorized;
+    let safe_startup_active = matches!(
+        std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    );
     let mut reasons = Vec::new();
     let mut degraded = Vec::new();
+    let blocked_reason = crate::guard::canonical_session_block_reason();
+    if let Some(reason) = blocked_reason.as_ref() {
+        reasons.push(format!("canonical session blocked: {reason}"));
+    }
     if !flag_enabled {
-        reasons.push("desktop_vod_intelligence is off".into());
+        reasons.push("desktop_vod_intelligence is off (no Guard session authorization)".into());
     }
     let root = flags::resolved_streamerstip_react_root(feature_flags);
     let scanner_cli = root.as_ref().and_then(|value| {
@@ -90,16 +107,30 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
             _ => {}
         }
     }
-    // Minimum to start the canonical job: flag + CLI + speech + Director.
+    // Minimum to start the canonical job: effective enable + CLI + speech + Director.
     // OCR/vision gaps degrade stages; they do not unlock Rust Scout.
-    let can_run = flag_enabled
+    let effective_enabled = flag_enabled && blocked_reason.is_none();
+    let can_run = effective_enabled
         && scanner_cli.is_some()
         && speech_ready
         && director_worker.is_some();
+    let scout_fallback_forbidden =
+        effective_enabled || crate::guard::canonical_scout_fallback_forbidden();
+    let selected_engine = if scout_fallback_forbidden && !can_run {
+        "blocked".into()
+    } else if can_run || effective_enabled {
+        "canonical".into()
+    } else {
+        "scout".into()
+    };
     CanonicalReadiness {
         flag_enabled,
+        session_authorized,
+        effective_enabled,
+        selected_engine,
         can_run,
-        scout_fallback_forbidden: flag_enabled,
+        scout_fallback_forbidden,
+        safe_startup_active,
         speech_ready,
         ocr_ready,
         vision_ready,
@@ -112,6 +143,7 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
         free_vram_mb,
         degraded,
         reasons,
+        blocked_reason,
     }
 }
 
@@ -132,7 +164,25 @@ fn env_python(key: &str) -> Option<String> {
 
 /// True when Browse/import must use the canonical scanner job (not Rust Scout).
 pub fn uses_canonical_import(feature_flags: &FeatureFlags) -> bool {
-    feature_flags.desktop_vod_intelligence
+    feature_flags.desktop_vod_intelligence || crate::guard::is_canonical_session_authorized()
+}
+
+/// When canonical was requested/authorized but cannot run, Browse must fail closed
+/// (never silently plan Rust Scout).
+pub fn refuse_scout_fallback(feature_flags: &FeatureFlags) -> Option<String> {
+    let ready = readiness(feature_flags);
+    if ready.selected_engine == "blocked" || (ready.scout_fallback_forbidden && !ready.can_run) {
+        return Some(
+            ready
+                .blocked_reason
+                .or_else(|| ready.reasons.first().cloned())
+                .unwrap_or_else(|| {
+                    "Canonical intelligence is required for this session but is not runnable."
+                        .into()
+                }),
+        );
+    }
+    None
 }
 
 pub fn scanner_work_dir(project_root: &Path, project_id: &str, media_id: &str) -> PathBuf {
@@ -296,6 +346,7 @@ mod tests {
 
     #[test]
     fn import_plan_gate_follows_flag_not_scout_by_default() {
+        crate::guard::reset_canonical_session_for_test();
         let mut flags = FeatureFlags::default();
         assert!(!uses_canonical_import(&flags));
         flags.desktop_vod_intelligence = true;
@@ -303,6 +354,8 @@ mod tests {
         let ready = readiness(&flags);
         assert!(ready.scout_fallback_forbidden);
         assert!(!ready.can_run); // missing CLI/python in unit env is expected
+        assert_eq!(ready.selected_engine, "blocked");
+        assert!(refuse_scout_fallback(&flags).is_some());
     }
 
     #[test]
@@ -313,6 +366,18 @@ mod tests {
         assert!(!crate::runtime::plan_has_scout(
             &crate::runtime::plan_import_canonical()
         ));
+    }
+
+    #[test]
+    fn blocked_canonical_never_falls_back_to_scout_plan() {
+        crate::guard::mark_canonical_session_blocked("unit blocked");
+        let flags = FeatureFlags::default();
+        assert!(!uses_canonical_import(&flags));
+        assert!(refuse_scout_fallback(&flags).is_some());
+        assert!(!crate::runtime::plan_has_scout(
+            &crate::runtime::plan_import_canonical()
+        ));
+        assert!(crate::guard::canonical_scout_fallback_forbidden());
     }
 
     #[test]

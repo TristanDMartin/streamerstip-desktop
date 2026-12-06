@@ -65,6 +65,8 @@ Point `TIPPY_STREAMERSTIP_REACT_ROOT` (or `streamerstipReactRoot`) at a scanner 
 
 **Preview tippy-runtime provision (no new package manager):** `scripts/windows/provision-canonical-runtime.ps1` junctions approved `tippy-vod-tools` speech/OCR/vision venvs, Hugging Face hub caches, and the scanner engine into `tippy-runtime` (plus whisper via `provision-whisper-runtime.ps1`). Verify with `verify-canonical-clean-install.ps1` (import-only). Isolated Preview flag: `enable-preview-canonical-flag.ps1` / `launch-preview-canonical.ps1` writes `desktopVodIntelligence=true` only under `%LOCALAPPDATA%\Tippy Studio Preview Canonical`. Production flag default remains false.
 
+**SAFE_STARTUP + session auth:** Keep `TIPPY_SAFE_STARTUP=1`. Canonical Browse requires process-local `TIPPY_CANONICAL_SESSION_AUTHORIZE=1`, which asks Tippy Guard to admit `canonical_session` (still subject to crash/emergency/High/Critical/resource limits). This never rewrites production `flags.json`. If authorization fails, Browse fails closed with the blocked reason — no silent Scout fallback. Preflight: `scripts/windows/preflight-canonical-t3.ps1` reads `canonical-preflight.json` (effective flags + selected engine) before any recording import.
+
 This is a bridge to the existing engine. Scanner job reports remain in the chosen work folder. The Tauri bridge indexes completed manifests when the source identity, owner and audio track match. Library exports use the existing Director renderer and are indexed with probed orientation. Windows runtime acceptance is pending. No PowerShell shell code or additional model was copied into the product.
 
 
