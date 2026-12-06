@@ -22,6 +22,10 @@
 
 Destructive scripts **must** call `scripts/windows/Require-TippyTestEnvironment.ps1` → `Assert-TippyDestructiveTestAllowed` (fail-closed). Bypass env vars are ignored.
 
+Destructive gate requires **all** of: non-Gaming identity, verified hypervisor attestation, short-lived **host-written** auth token under the sandbox (`TIPPY_ISOLATED_AUTH_PATH`), and sandbox-path checks (`TIPPY_ISOLATED_SANDBOX` + `TIPPY_DATA_DIR`). Env-only confirms are not sufficient. Unit tests: `scripts/windows/Test-TippyDestructiveGate.ps1`.
+
+**Host inventory (Dec 6, 2026):** no suitable non-Gaming Windows Hyper-V host is available in Cursor self-hosted workers (Gaming + MacBook Pro only). Do not provision a destructive guest on Gaming.
+
 ## Workspace separation (paths)
 
 | Purpose | Path (proposal) |

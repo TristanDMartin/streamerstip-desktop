@@ -1,100 +1,117 @@
 ﻿# Fail-closed environment gate for Tippy destructive / resource tests.
-# Dot-source or call Assert-TippyDestructiveTestAllowed before any allocator,
-# Job Object stress, crash injection, or intentional exhaustion work.
+# Dot-source, then call Assert-TippyDestructiveTestAllowed.
+# Unit-testable predicates: Test-Tippy* (return bool). Assert-* exits 2 on refuse.
 #
-# Environments:
-#   founder_acceptance — Gaming PC normal use / authorized UI processing only
-#   isolated_vm        — memory ceilings, crash recovery, worker kill, simulated exhaustion
-#   ci                 — unit/integration/security (non-destructive by default)
-#
-# Destructive scripts MUST call Assert-TippyDestructiveTestAllowed and will exit 2
-# unless TIPPY_TEST_ENV=isolated_vm AND no Gaming-PC markers are present.
+# Destructive runs require ALL of:
+#   1) Not Gaming-PC identity
+#   2) Verified virtualization (hypervisor present)
+#   3) Short-lived host-written auth token file (not inventable by the test via env alone)
+#   4) Sandbox-path check on TIPPY_DATA_DIR / TIPPY_ISOLATED_SANDBOX
+# Missing any => refuse.
 
 Set-StrictMode -Version Latest
 
-function Get-TippyHostRole {
-  $explicit = [string]$env:TIPPY_HOST_ROLE
-  if ($explicit) { return $explicit.Trim().ToLowerInvariant() }
+function Test-TippyIsGamingIdentity {
   $cn = [string]$env:COMPUTERNAME
-  # Founder Gaming PC hostname is GAMING (case-insensitive).
-  if ($cn -match 'gaming|founder-pc') { return 'gaming_pc' }
-  if ($env:USERNAME -match '^(Gaming)$') { return 'gaming_pc' }
-  if ($env:TIPPY_TEST_ENV -eq 'ci' -or $env:CI -eq 'true' -or $env:GITHUB_ACTIONS -eq 'true') { return 'ci' }
-  if ($env:TIPPY_TEST_ENV -eq 'isolated_vm') { return 'isolated_vm' }
-  return 'unknown'
-}
-
-function Test-TippyFounderWorkspaceMarker {
-  $markers = @(
-    $env:TIPPY_DATA_DIR,
-    $env:WEBVIEW2_USER_DATA_FOLDER,
-    $env:LOCALAPPDATA + '\Tippy Studio Founder',
-    $env:LOCALAPPDATA + '\Tippy Studio Founder Fidelity'
-  ) | Where-Object { $_ }
-  foreach ($m in $markers) {
-    if ($m -match 'Tippy Studio Founder') { return $true }
-  }
-  # Active Preview data dirs used for founder-facing work on this machine
-  if ($env:TIPPY_DATA_DIR -and ($env:TIPPY_DATA_DIR -notmatch 'TippyTestIsolated|tippy-test-sandbox|isolated_vm')) {
-    if ($env:TIPPY_DATA_DIR -match 'Tippy Studio (Preview|Founder)') { return $true }
-  }
+  if ($cn -match 'gaming|founder-pc') { return $true }
+  if ([string]$env:USERNAME -match '^(Gaming)$') { return $true }
+  if ([string]$env:TIPPY_HOST_ROLE -match '^(gaming_pc|gaming)$') { return $true }
   return $false
 }
 
-function Get-TippyTestEnvironment {
-  $raw = [string]$env:TIPPY_TEST_ENV
-  if (-not $raw) { return $null }
-  return $raw.Trim().ToLowerInvariant()
+function Test-TippyHypervisorPresent {
+  # Prefer explicit host attestation file written outside the guest (Hyper-V host).
+  $attest = [string]$env:TIPPY_HYPERVISOR_ATTESTATION
+  if ($attest -and (Test-Path -LiteralPath $attest)) {
+    try {
+      $txt = (Get-Content -LiteralPath $attest -Raw -ErrorAction Stop).Trim()
+      if ($txt -match '(?i)^hypervisor=(present|hyper-v|isolated_vm)\b') { return $true }
+    } catch {}
+  }
+  try {
+    $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+    if ($cs.HypervisorPresent -eq $true) { return $true }
+  } catch {}
+  # Nested virtualization / some guests expose this registry value.
+  try {
+    $v = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Virtual Machine\Guest\Parameters' -ErrorAction Stop
+    if ($v.VirtualMachineName -or $v.HostName) { return $true }
+  } catch {}
+  return $false
 }
 
-<#
-.SYNOPSIS
-  Refuse destructive Tippy tests on the founder's Gaming PC (fail-closed).
-#>
+function Test-TippyIsolatedAuthTokenValid {
+  param([datetime]$Now = $(Get-Date).ToUniversalTime())
+  $path = [string]$env:TIPPY_ISOLATED_AUTH_PATH
+  if (-not $path) { return $false }
+  if (-not (Test-Path -LiteralPath $path)) { return $false }
+  # Token must live under the sandbox root (host-placed), not an arbitrary writable path.
+  $sandbox = [string]$env:TIPPY_ISOLATED_SANDBOX
+  if (-not $sandbox) { return $false }
+  $fullToken = [IO.Path]::GetFullPath($path)
+  $fullSandbox = [IO.Path]::GetFullPath($sandbox).TrimEnd('\') + '\'
+  if (-not $fullToken.StartsWith($fullSandbox, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  try {
+    $raw = (Get-Content -LiteralPath $path -Raw -ErrorAction Stop).Trim()
+  } catch { return $false }
+  # Format: tippy-isolated-auth|v1|<unixExpires>|<nonce>
+  # Host writes this file; tests must not mint it (unit tests pass a fixture path).
+  if ($raw -notmatch '^tippy-isolated-auth\|v1\|(\d+)\|([A-Za-z0-9_-]{8,})$') { return $false }
+  $expires = [int64]$Matches[1]
+  $nowUnix = [int64][DateTimeOffset]::new($Now).ToUnixTimeSeconds()
+  if ($nowUnix -gt $expires) { return $false }
+  # Reject absurdly long-lived tokens (>2h) even if clock skew.
+  if (($expires - $nowUnix) -gt 7200) { return $false }
+  return $true
+}
+
+function Test-TippySandboxPathOk {
+  $sandbox = [string]$env:TIPPY_ISOLATED_SANDBOX
+  if (-not $sandbox) { return $false }
+  if ($sandbox -notmatch '(?i)tippy-test-sandbox|TippyTestIsolated') { return $false }
+  if ($sandbox -match 'Tippy Studio Founder|Tippy Studio Preview') { return $false }
+  $data = [string]$env:TIPPY_DATA_DIR
+  if (-not $data) { return $false }
+  try {
+    $fullData = [IO.Path]::GetFullPath($data)
+    $fullSandbox = [IO.Path]::GetFullPath($sandbox).TrimEnd('\') + '\'
+    if (-not $fullData.StartsWith($fullSandbox, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  } catch { return $false }
+  if ($data -match 'Tippy Studio Founder|Tippy Studio Preview') { return $false }
+  return $true
+}
+
+function Get-TippyDestructiveGateDenialReason {
+  param([datetime]$Now = $(Get-Date).ToUniversalTime())
+  if ([string]$env:TIPPY_ALLOW_DESTRUCTIVE_ON_GAMING -match '^(1|true)$') {
+    return 'bypass_env_ignored'
+  }
+  if (Test-TippyIsGamingIdentity) { return 'gaming_identity' }
+  if (-not (Test-TippyHypervisorPresent)) { return 'hypervisor_not_verified' }
+  if (-not (Test-TippySandboxPathOk)) { return 'sandbox_path_invalid' }
+  if (-not (Test-TippyIsolatedAuthTokenValid -Now $Now)) { return 'auth_token_invalid' }
+  $envName = ([string]$env:TIPPY_TEST_ENV).Trim().ToLowerInvariant()
+  if ($envName -ne 'isolated_vm') { return 'tippy_test_env_not_isolated_vm' }
+  return $null
+}
+
 function Assert-TippyDestructiveTestAllowed {
-  param(
-    [string]$ScriptName = $MyInvocation.ScriptName
-  )
-  $envName = Get-TippyTestEnvironment
-  $role = Get-TippyHostRole
-  $founderWs = Test-TippyFounderWorkspaceMarker
-  $bypassAttempt = [string]$env:TIPPY_ALLOW_DESTRUCTIVE_ON_GAMING
-
-  if ($bypassAttempt -eq '1' -or $bypassAttempt -eq 'true') {
-    Write-Error "REFUSED: TIPPY_ALLOW_DESTRUCTIVE_ON_GAMING is ignored (fail-closed). Destructive tests require an isolated_vm host."
+  param([string]$ScriptName = $MyInvocation.ScriptName)
+  $reason = Get-TippyDestructiveGateDenialReason
+  if ($reason) {
+    Write-Error "REFUSED: destructive Tippy test blocked ($reason). Need non-Gaming host + verified hypervisor + host-written auth token + sandbox path. script=$ScriptName"
     exit 2
   }
-  if ($role -eq 'gaming_pc') {
-    Write-Error "REFUSED: host role=gaming_pc (computer=$($env:COMPUTERNAME)). Destructive Tippy tests must not run on the founder's Gaming PC."
-    exit 2
-  }
-  if ($founderWs) {
-    Write-Error "REFUSED: founder/preview workspace markers present in TIPPY_DATA_DIR or paths. Use TIPPY_DATA_DIR under an isolated sandbox only."
-    exit 2
-  }
-  if ($envName -ne 'isolated_vm') {
-    Write-Error "REFUSED: TIPPY_TEST_ENV='$envName' (need exactly 'isolated_vm' for destructive/resource tests). Founder acceptance and CI must not run allocator/JO exhaustion scripts."
-    exit 2
-  }
-  if (-not $env:TIPPY_ISOLATED_CONFIRM -or $env:TIPPY_ISOLATED_CONFIRM -ne 'I_ACCEPT_ISOLATED_RESOURCE_TESTS') {
-    Write-Error "REFUSED: set TIPPY_ISOLATED_CONFIRM=I_ACCEPT_ISOLATED_RESOURCE_TESTS on the isolated VM (explicit confirm; hard to bypass accidentally)."
-    exit 2
-  }
-  Write-Host "OK: destructive test gate passed env=isolated_vm role=$role script=$ScriptName"
+  Write-Host "OK: destructive gate passed script=$ScriptName"
 }
 
-<#
-.SYNOPSIS
-  Soft gate for founder-acceptance scripts (UI / authorized processing). Still refuses JO/alloc markers.
-#>
 function Assert-TippyFounderAcceptanceAllowed {
-  $envName = Get-TippyTestEnvironment
-  if ($envName -eq 'isolated_vm') {
-    Write-Error "REFUSED: founder-acceptance script under TIPPY_TEST_ENV=isolated_vm — use the dedicated acceptance launcher."
+  if (([string]$env:TIPPY_TEST_ENV).Trim().ToLowerInvariant() -eq 'isolated_vm') {
+    Write-Error 'REFUSED: founder-acceptance script under TIPPY_TEST_ENV=isolated_vm'
     exit 2
   }
-  if ($env:TIPPY_DESTRUCTIVE -eq '1') {
-    Write-Error "REFUSED: TIPPY_DESTRUCTIVE=1 is not allowed on founder acceptance hosts."
+  if ([string]$env:TIPPY_DESTRUCTIVE -match '^(1|true)$') {
+    Write-Error 'REFUSED: TIPPY_DESTRUCTIVE not allowed on founder acceptance hosts'
     exit 2
   }
 }

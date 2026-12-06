@@ -71,6 +71,11 @@ jobs:
         # Single-threaded: process-local Tippy Guard / canonical session atomics + FFmpeg.
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
 
+      - name: Test destructive-env gate (refusal logic only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyDestructiveGate.ps1
+
       - name: Build frontend
         run: npm run build
 
