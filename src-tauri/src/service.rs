@@ -874,12 +874,17 @@ fn execute(
         }
         "create_short" => {
             let built = build_short_sequences(state, project_id, &claimed.subject_id)?;
+            let mut original = built.original;
             let mut tippy = built.tippy;
-            let output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
-            render_current(state, claimed, &tippy, &output, &mut report)?;
-            tippy.preview_path = Some(output.display().to_string());
+            let original_output = folder.join(format!("short-{}.mp4", original.sequence_id));
+            render_current(state, claimed, &original, &original_output, &mut report)?;
+            original.preview_path = Some(original_output.display().to_string());
+            report(0.5);
+            let tippy_output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
+            render_current(state, claimed, &tippy, &tippy_output, &mut report)?;
+            tippy.preview_path = Some(tippy_output.display().to_string());
             report(1.0);
-            Ok(Execution::Shorts(vec![built.original, tippy]))
+            Ok(Execution::Shorts(vec![original, tippy]))
         }
         "refresh_short" => {
             let sequence = load_sequence(state, project_id, &claimed.subject_id)?;
