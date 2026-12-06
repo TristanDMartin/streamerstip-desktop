@@ -154,10 +154,14 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     } else {
         None
     };
-    if args.get(2).map(String::as_str) == Some("job") {
-        crate::guard::admit_media_spawn("sidecar_job")
-            .map_err(|err| format!("guard_refused:{err}"))?;
-    }
+    // Every scanner sidecar spawn is Guard-admitted (job/scan/edit are intensive;
+    // authorize/review/label stay lightweight but still refused under emergency/critical).
+    let admit_kind = match args.get(2).map(String::as_str) {
+        Some("job") | Some("scan") | Some("edit") => "sidecar_job",
+        Some("authorize") | Some("review") | Some("label") => "sidecar_meta",
+        _ => "sidecar_job",
+    };
+    crate::guard::admit_media_spawn(admit_kind).map_err(|err| format!("guard_refused:{err}"))?;
     let mut child = Command::new(program)
         .args(args)
         .env("HF_HUB_OFFLINE", "1")

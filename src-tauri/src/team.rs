@@ -12,6 +12,7 @@ pub fn explanation_for(action_id: &str) -> &'static str {
         "detect_silence" => "Finding quiet stretches that can come out of a Short.",
         "transcribe_media" => "Writing down what was said, with timestamps.",
         "scout_moments" => "Looking for moments that can stand on their own.",
+        "canonical_vod_job" => "Running canonical VOD intelligence on your recording.",
         "create_short" | "refresh_short" => "Making a vertical Short from this moment.",
         "export_short" | "create_export" => "Writing a playable file on this machine.",
         "package_content" => "Writing a title and hook from the moment. Nothing is published.",

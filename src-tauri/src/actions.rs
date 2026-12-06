@@ -231,6 +231,18 @@ const ACTIONS: &[ActionDefinition] = &[
         "restore_previous_version",
     ),
     action(
+        "canonical_vod_job",
+        "Canonical VOD intelligence",
+        "{\"type\":\"object\",\"required\":[\"mediaId\"]}",
+        "{\"type\":\"object\",\"required\":[\"moments\"]}",
+        "project_owner",
+        CostClass::FreeLocal,
+        true,
+        false,
+        false,
+        "restore_previous_version",
+    ),
+    action(
         "transcribe_media",
         "Transcribe media",
         "{\"type\":\"object\",\"required\":[\"mediaId\"]}",

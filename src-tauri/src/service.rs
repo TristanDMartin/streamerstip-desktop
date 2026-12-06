@@ -221,10 +221,15 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     let mut project = store.load_project(project_id)?;
     let media_id = append_video(&mut project, source);
     record_version(&mut project, "Imported video");
-    let mut plan = crate::runtime::plan_import();
-    if state.flags.desktop_vod_intelligence {
-        plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
-    }
+    // One pipeline only: canonical scanner job XOR Rust Scout — never both.
+    let plan = if crate::canonical::uses_canonical_import(&state.flags) {
+        crate::runtime::plan_import_canonical()
+    } else {
+        crate::runtime::plan_import()
+    };
+    debug_assert!(
+        !(crate::runtime::plan_has_scout(&plan) && crate::runtime::plan_has_canonical(&plan))
+    );
     Orchestrator.enqueue(&mut project, &media_id, &plan);
     // Hold full-file discovery until probe + Tippy Guard resource admission.
     let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
@@ -848,6 +853,12 @@ fn execute(
             )))
         }
         "scout_moments" => {
+            if crate::canonical::uses_canonical_import(&state.flags) {
+                return Err(
+                    "Rust Moment Scout is disabled while desktop_vod_intelligence is on; use the canonical scanner job."
+                        .into(),
+                );
+            }
             let material = load_scout_material(state, project_id, &claimed.media_id)?;
             let mut moments = crate::scout::rank_moments(&crate::scout::ScoutInput {
                 media_id: &claimed.media_id,
@@ -871,6 +882,9 @@ fn execute(
                 report((index as f64 + 1.0) / total as f64);
             }
             Ok(Execution::Moments(moments))
+        }
+        "canonical_vod_job" => {
+            run_canonical_vod_job(state, project_id, &claimed, folder, &mut report)
         }
         "create_short" => {
             let built = build_short_sequences(state, project_id, &claimed.subject_id)?;
@@ -1146,6 +1160,9 @@ fn finalize(
                 if claimed.job_type == "scout_moments" {
                     record_version(&mut project, "Scouted moments");
                 }
+                if claimed.job_type == "canonical_vod_job" {
+                    record_version(&mut project, "Canonical VOD intelligence");
+                }
                 if claimed.job_type == "create_short" {
                     record_version(&mut project, "Created a Short");
                 }
@@ -1414,6 +1431,7 @@ fn running_message(job_type: &str) -> &'static str {
         "detect_silence" => "Detecting silence",
         "transcribe_media" => "Transcribing",
         "scout_moments" => "Finding moments",
+        "canonical_vod_job" => "Canonical intelligence",
         "create_short" => "Making a Short",
         "refresh_short" => "Updating the Short",
         "export_short" => "Exporting a Short",
@@ -1443,6 +1461,97 @@ pub fn ingest_scanner_job(state: &AppState, job: &crate::scanner_library::Scanne
         .filter_map(|(id, path)| state.engine.probe(&path).ok()
             .map(|probe| (id, path.to_string_lossy().into_owned(), probe))).collect();
     lock(&state.library).ingest_scanner(&job.source.to_string_lossy(), rows, assets)
+}
+
+fn run_canonical_vod_job(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+    _folder: PathBuf,
+    report: &mut dyn FnMut(f64),
+) -> Result<Execution, String> {
+    let ready = crate::canonical::readiness(&state.flags);
+    if !ready.can_run {
+        return Err(format!(
+            "Canonical VOD intelligence is not ready: {}",
+            ready.reasons.join("; ")
+        ));
+    }
+    let cli = ready
+        .scanner_cli
+        .clone()
+        .ok_or_else(|| "scanner_cli_missing".to_string())?;
+    let store = lock(&state.store);
+    let project = store
+        .load_project(project_id)
+        .map_err(|err| err.to_string())?;
+    let owner = project.owner_id.clone();
+    let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, &claimed.media_id);
+    drop(store);
+    std::fs::create_dir_all(&out_dir).map_err(|err| err.to_string())?;
+    // Refuse concurrent Scout: import plan already excludes it; double-check live jobs.
+    {
+        let store = lock(&state.store);
+        let project = store
+            .load_project(project_id)
+            .map_err(|err| err.to_string())?;
+        let scout_live = project.jobs.iter().any(|job| {
+            !job.state.is_terminal()
+                && matches!(
+                    job.job_type.as_str(),
+                    "scout_moments" | "transcribe_media"
+                )
+        });
+        if scout_live {
+            return Err(
+                "Refusing canonical scanner while Rust Scout/transcription jobs are still active."
+                    .into(),
+            );
+        }
+    }
+    let args = crate::canonical::job_argv(
+        &cli,
+        Path::new(&claimed.input),
+        &out_dir,
+        &owner,
+        0,
+    );
+    // Guard admission happens inside sidecar::start for job.
+    let sidecar_id = crate::sidecar::start("node", &args)?;
+    report(0.05);
+    let cancel_key = claimed.job_id.clone();
+    let wait_id = sidecar_id.clone();
+    let wait_result = std::thread::spawn(move || crate::sidecar::wait(&wait_id));
+    while !wait_result.is_finished() {
+        if lock(&state.cancels)
+            .get(&cancel_key)
+            .map(|flag| flag.load(Ordering::Acquire))
+            .unwrap_or(false)
+        {
+            let _ = crate::sidecar::cancel(&sidecar_id);
+            let _ = wait_result.join();
+            return Err("Cancelled".into());
+        }
+        if crate::sidecar::progress(&sidecar_id).is_some() {
+            report(0.45);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    wait_result
+        .join()
+        .map_err(|_| "sidecar_failed".to_string())??;
+    report(0.85);
+    let scanner = crate::scanner_library::ScannerJob {
+        source: PathBuf::from(&claimed.input),
+        root: out_dir.clone(),
+        owner,
+        audio_track: 0,
+    };
+    ingest_scanner_job(state, &scanner).map_err(|err| err.to_string())?;
+    let rows = crate::scanner_library::load_encounters(&scanner).map_err(|err| err.to_string())?;
+    let moments = crate::canonical::moments_from_encounters(&claimed.media_id, &rows);
+    report(1.0);
+    Ok(Execution::Moments(moments))
 }
 
 #[derive(Default, serde::Deserialize)]

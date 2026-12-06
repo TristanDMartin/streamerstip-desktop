@@ -1,0 +1,330 @@
+//! Browse / import bridge onto the existing tippy-vod-scanner job path.
+//! Does not implement a second intelligence engine — only readiness, planning,
+//! Guard-gated spawn args, and encounter→moment mapping.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::flags::{self, FeatureFlags};
+use crate::project::{Moment, MomentScores};
+use crate::scanner_library::ScannerEncounter;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CanonicalReadiness {
+    pub flag_enabled: bool,
+    pub can_run: bool,
+    pub scanner_cli: Option<String>,
+    pub speech_python: Option<String>,
+    pub ocr_python: Option<String>,
+    pub vision_python: Option<String>,
+    pub director_worker: Option<String>,
+    pub reasons: Vec<String>,
+}
+
+pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
+    let flag_enabled = feature_flags.desktop_vod_intelligence;
+    let mut reasons = Vec::new();
+    if !flag_enabled {
+        reasons.push("desktop_vod_intelligence is off".into());
+    }
+    let root = flags::resolved_streamerstip_react_root(feature_flags);
+    let scanner_cli = root.as_ref().and_then(|value| {
+        let cli = Path::new(value).join("services/tippy-vod-scanner/src/cli.ts");
+        cli.is_file().then(|| cli.display().to_string())
+    });
+    if scanner_cli.is_none() {
+        reasons.push("tippy-vod-scanner cli.ts not found (set TIPPY_STREAMERSTIP_REACT_ROOT or streamerstipReactRoot)".into());
+    }
+    let speech_python = env_python("TIPPY_FASTER_WHISPER_PYTHON");
+    let ocr_python = env_python("TIPPY_OCR_PYTHON");
+    let vision_python = env_python("TIPPY_VISION_PYTHON");
+    if speech_python.is_none() {
+        reasons.push("TIPPY_FASTER_WHISPER_PYTHON missing or not a file (faster-whisper speech)".into());
+    }
+    if ocr_python.is_none() {
+        reasons.push("TIPPY_OCR_PYTHON missing or not a file (RapidOCR)".into());
+    }
+    if vision_python.is_none() {
+        reasons.push("TIPPY_VISION_PYTHON missing or not a file (SigLIP / Qwen vision)".into());
+    }
+    let director_worker = root.as_ref().and_then(|value| {
+        let path = Path::new(value).join("services/tippy-vod-scanner/src/desktopDirector.ts");
+        path.is_file().then(|| path.display().to_string())
+    });
+    if director_worker.is_none() {
+        reasons.push("desktopDirector.ts missing in scanner checkout".into());
+    }
+    let can_run = flag_enabled
+        && scanner_cli.is_some()
+        && speech_python.is_some()
+        && ocr_python.is_some()
+        && vision_python.is_some()
+        && director_worker.is_some();
+    CanonicalReadiness {
+        flag_enabled,
+        can_run,
+        scanner_cli,
+        speech_python,
+        ocr_python,
+        vision_python,
+        director_worker,
+        reasons,
+    }
+}
+
+fn env_python(key: &str) -> Option<String> {
+    std::env::var_os(key).and_then(|value| {
+        let path = PathBuf::from(value);
+        path.is_file().then(|| path.display().to_string())
+    })
+}
+
+/// True when Browse/import must use the canonical scanner job (not Rust Scout).
+pub fn uses_canonical_import(feature_flags: &FeatureFlags) -> bool {
+    feature_flags.desktop_vod_intelligence
+}
+
+pub fn scanner_work_dir(project_root: &Path, project_id: &str, media_id: &str) -> PathBuf {
+    project_root
+        .join("projects")
+        .join(project_id)
+        .join("derived")
+        .join(media_id)
+        .join("scanner-work")
+}
+
+pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_track: u32) -> Vec<String> {
+    vec![
+        "--experimental-strip-types".into(),
+        cli.into(),
+        "job".into(),
+        "--file".into(),
+        source.display().to_string(),
+        "--out".into(),
+        out_dir.display().to_string(),
+        "--owner".into(),
+        owner.into(),
+        "--desktop-local".into(),
+        "true".into(),
+        "--consent".into(),
+        "creator_authorized_local_file".into(),
+        "--audio-track".into(),
+        audio_track.to_string(),
+    ]
+}
+
+/// Map scanner library rows into project moments.
+/// Recommended and Needs Review become moments; false-positive / Rejected stay library-only.
+/// Editorial version bounds (social preferred) become the moment window when present.
+pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec<Moment> {
+    let mut moments = Vec::new();
+    for row in rows {
+        if !matches!(row.outcome.as_str(), "recommended" | "needs-review") {
+            continue;
+        }
+        let (start_sec, end_sec) = editorial_bounds(row).unwrap_or((row.start_sec, row.end_sec));
+        if !start_sec.is_finite() || !end_sec.is_finite() || end_sec <= start_sec {
+            continue;
+        }
+        let start_ms = (start_sec * 1000.0).round().max(0.0) as u64;
+        let end_ms = (end_sec * 1000.0).round().max(0.0) as u64;
+        if end_ms <= start_ms {
+            continue;
+        }
+        let confidence = row.confidence.unwrap_or(0.5).clamp(0.0, 1.0);
+        let category = if row.outcome == "needs-review" {
+            "Needs Review".into()
+        } else {
+            "Recommended".into()
+        };
+        let quote = row
+            .title
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| row.why_worth_clipping.clone())
+            .unwrap_or_else(|| row.reason.clone());
+        let explanation = row
+            .description
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| row.reason.clone());
+        moments.push(Moment {
+            moment_id: format!("enc_{}", row.id),
+            media_id: media_id.into(),
+            start_ms,
+            end_ms,
+            usable_ms: end_ms.saturating_sub(start_ms),
+            category,
+            quote,
+            explanation,
+            preview_path: row
+                .thumbnail_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            scores: MomentScores {
+                hook_strength: confidence,
+                emotion: confidence * 0.8,
+                clarity: confidence,
+                payoff: confidence * 0.85,
+                pacing: 0.55,
+                standalone_context: confidence,
+            },
+        });
+    }
+    moments
+}
+
+fn editorial_bounds(row: &ScannerEncounter) -> Option<(f64, f64)> {
+    let editorial = row.editorial.as_ref()?;
+    let versions = editorial.get("versions")?.as_array()?;
+    let prefer = ["social", "full", "quick"];
+    for id in prefer {
+        if let Some(cut) = versions.iter().find(|value| value.get("id").and_then(|v| v.as_str()) == Some(id))
+        {
+            let start = cut.get("startSec")?.as_f64()?;
+            let end = cut.get("endSec")?.as_f64()?;
+            if end > start {
+                return Some((start, end));
+            }
+        }
+    }
+    None
+}
+
+/// Component readiness labels for operator reports (no inference).
+pub fn component_status(ready: &CanonicalReadiness) -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "faster-whisper (TIPPY_FASTER_WHISPER_PYTHON)",
+            if ready.speech_python.is_some() {
+                "path present — functional only after provider import succeeds at runtime"
+            } else {
+                "not ready on this desktop (env path missing)"
+            },
+        ),
+        (
+            "RapidOCR (TIPPY_OCR_PYTHON)",
+            if ready.ocr_python.is_some() {
+                "path present — functional only after provider import succeeds at runtime"
+            } else {
+                "not ready on this desktop (env path missing)"
+            },
+        ),
+        (
+            "SigLIP / Qwen vision (TIPPY_VISION_PYTHON)",
+            if ready.vision_python.is_some() {
+                "path present — Qwen loads only when VRAM headroom check passes; may degrade"
+            } else {
+                "not ready on this desktop (env path missing)"
+            },
+        ),
+        (
+            "desktopDirector / tippy-media",
+            if ready.director_worker.is_some() {
+                "worker file present — export path exists when flag on"
+            } else {
+                "not ready (desktopDirector.ts missing)"
+            },
+        ),
+        (
+            "Rust Whisper Scout (legacy Browse)",
+            if ready.flag_enabled {
+                "bypassed when desktop_vod_intelligence is on"
+            } else {
+                "active fallback while flag is off"
+            },
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner_library::ScannerEncounter;
+    use serde_json::json;
+
+    #[test]
+    fn import_plan_gate_follows_flag_not_scout_by_default() {
+        let mut flags = FeatureFlags::default();
+        assert!(!uses_canonical_import(&flags));
+        flags.desktop_vod_intelligence = true;
+        assert!(uses_canonical_import(&flags));
+    }
+
+    #[test]
+    fn rejected_encounters_do_not_become_moments() {
+        let rows = vec![
+            encounter("a", "recommended", 10.0, 25.0, None),
+            encounter("b", "needs-review", 40.0, 55.0, None),
+            encounter("c", "false-positive", 70.0, 80.0, None),
+        ];
+        let moments = moments_from_encounters("media_1", &rows);
+        assert_eq!(moments.len(), 2);
+        assert_eq!(moments[0].category, "Recommended");
+        assert_eq!(moments[1].category, "Needs Review");
+        assert!(moments.iter().all(|moment| moment.moment_id.starts_with("enc_")));
+    }
+
+    #[test]
+    fn social_editorial_bounds_win_over_raw_window() {
+        let editorial = json!({
+            "versions": [
+                { "id": "quick", "startSec": 12.0, "endSec": 18.0 },
+                { "id": "social", "startSec": 10.0, "endSec": 28.0 },
+                { "id": "full", "startSec": 8.0, "endSec": 32.0 }
+            ]
+        });
+        let rows = vec![encounter("soc", "recommended", 8.0, 32.0, Some(editorial))];
+        let moments = moments_from_encounters("media_1", &rows);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].start_ms, 10_000);
+        assert_eq!(moments[0].end_ms, 28_000);
+        assert_eq!(moments[0].usable_ms, 18_000);
+    }
+
+    #[test]
+    fn job_argv_is_desktop_local_single_job() {
+        let args = job_argv(
+            "D:/engine/services/tippy-vod-scanner/src/cli.ts",
+            Path::new("D:/clips/game.mp4"),
+            Path::new("D:/out/scanner-work"),
+            "owner_1",
+            0,
+        );
+        assert_eq!(args[2], "job");
+        assert!(args.contains(&"--desktop-local".into()));
+        assert!(!args.iter().any(|arg| arg == "scout_moments"));
+        assert!(!args.iter().any(|arg| arg == "transcribe_media"));
+    }
+
+    fn encounter(
+        id: &str,
+        outcome: &str,
+        start: f64,
+        end: f64,
+        editorial: Option<serde_json::Value>,
+    ) -> ScannerEncounter {
+        ScannerEncounter {
+            id: id.into(),
+            start_sec: start,
+            end_sec: end,
+            outcome: outcome.into(),
+            editorial_policy_version: Some(2),
+            historical_reason: None,
+            reason: "test".into(),
+            title: Some(format!("title-{id}")),
+            description: None,
+            why_worth_clipping: None,
+            confidence: Some(0.9),
+            path: None,
+            editorial,
+            job_dir: None,
+            audio_track: Some(0),
+            thumbnail_path: None,
+            evidence_timeline: Vec::new(),
+            evidence: None,
+        }
+    }
+}

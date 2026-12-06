@@ -218,6 +218,7 @@ pub fn emergency_stop(
                     | "detect_scenes"
                     | "transcribe_media"
                     | "scout_moments"
+                    | "canonical_vod_job"
                     | "create_short"
                     | "create_export"
                     | "package_content"
@@ -380,11 +381,15 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
 }
 
 fn is_lightweight_media(kind: &str) -> bool {
-    matches!(kind, "ffprobe" | "probe" | "thumbnail" | "create_thumbnail")
+    matches!(
+        kind,
+        "ffprobe" | "probe" | "thumbnail" | "create_thumbnail" | "sidecar_meta"
+    )
 }
 
 pub fn stage_timeout_ms(job_type: &str) -> u64 {
     match job_type {
+        "canonical_vod_job" => 30 * 60 * 1000,
         "transcribe_media" | "create_proxy" | "extract_audio" => 15 * 60 * 1000,
         _ => 3 * 60 * 1000,
     }

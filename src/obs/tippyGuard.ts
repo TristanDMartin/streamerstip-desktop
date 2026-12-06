@@ -139,6 +139,7 @@ export const INTENSIVE_IMPORT_STAGES = [
   'detect_scenes',
   'transcribe_media',
   'scout_moments',
+  'canonical_vod_job',
 ] as const
 
 /** Default import plan must not include full-length proxy creation. */
@@ -150,6 +151,13 @@ export const DEFAULT_IMPORT_STAGES = [
   'detect_scenes',
   'transcribe_media',
   'scout_moments',
+] as const
+
+/** Canonical Browse import — one scanner job, no Rust Scout / duplicate ASR. */
+export const CANONICAL_IMPORT_STAGES = [
+  'probe_media',
+  'create_thumbnail',
+  'canonical_vod_job',
 ] as const
 
 /** @deprecated Size-based deferral removed — architecture uses lightweight discovery instead. */
@@ -237,6 +245,8 @@ export function stageFromJobType(jobType: string): TippyJobStage {
     case 'transcribe_media':
       return 'transcription'
     case 'scout_moments':
+      return 'visual_nomination'
+    case 'canonical_vod_job':
       return 'visual_nomination'
     case 'create_export':
     case 'create_short':

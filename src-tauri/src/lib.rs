@@ -2,6 +2,7 @@ mod account;
 mod actions;
 mod ai;
 mod atomic;
+mod canonical;
 mod editor;
 mod error;
 mod flags;
@@ -52,6 +53,7 @@ struct AppMeta {
     preview_origin: String,
     streamerstip_react_root: Option<String>,
     vod_scanner_cli: Option<String>,
+    canonical_intelligence: crate::canonical::CanonicalReadiness,
     /// True when TIPPY_GUARD_SIMULATE enables test-only emergency injection.
     guard_simulate_enabled: bool,
     /// True when TIPPY_T1_AUTOMATION enables idle Preview automation helpers.
@@ -84,6 +86,7 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         preview_origin: state.preview_origin.clone(),
         streamerstip_react_root: react_root,
         vod_scanner_cli,
+        canonical_intelligence: canonical::readiness(&state.flags),
         guard_simulate_enabled: guard_simulate_allowed(),
         t1_automation: matches!(
             std::env::var("TIPPY_T1_AUTOMATION").as_deref(),

@@ -310,6 +310,17 @@ export interface FeatureFlags {
   streamerstipReactRoot?: string | null;
 }
 
+export interface CanonicalIntelligenceReadiness {
+  flagEnabled: boolean;
+  canRun: boolean;
+  scannerCli?: string | null;
+  speechPython?: string | null;
+  ocrPython?: string | null;
+  visionPython?: string | null;
+  directorWorker?: string | null;
+  reasons: string[];
+}
+
 export interface AppMeta {
   schemaVersion: number;
   engine: EngineStatus;
@@ -319,6 +330,7 @@ export interface AppMeta {
   previewOrigin: string;
   streamerstipReactRoot?: string | null;
   vodScannerCli?: string | null;
+  canonicalIntelligence?: CanonicalIntelligenceReadiness;
   guardSimulateEnabled?: boolean;
   t1Automation?: boolean;
 }
