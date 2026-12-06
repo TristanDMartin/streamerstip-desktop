@@ -458,13 +458,17 @@ impl ProjectStore {
         self.read_best(project_id, false)
     }
 
-    pub fn recover_on_launch(&self, project_id: &str) -> DesktopResult<Project> {
+    /// Load project and settle any interrupted jobs. Returns `(project, settled)` where
+    /// `settled` is true only when in-flight work was closed — callers must not treat a
+    /// clean load as crash recovery.
+    pub fn recover_on_launch(&self, project_id: &str) -> DesktopResult<(Project, bool)> {
         let mut project = self.read_best(project_id, true)?;
-        if crate::runtime::settle_interrupted(&mut project) {
+        let settled = crate::runtime::settle_interrupted(&mut project);
+        if settled {
             project.touch();
             self.save_project(&project, true)?;
         }
-        Ok(project)
+        Ok((project, settled))
     }
 
     pub fn save_project(&self, project: &Project, snapshot: bool) -> DesktopResult<()> {
@@ -717,9 +721,10 @@ mod tests {
             .unwrap()
             .join("project.json");
         fs::write(&main, b"{\"schemaVersion\":1, \"torn\":").unwrap();
-        let loaded = store.recover_on_launch(&project.project_id).unwrap();
+        let (loaded, settled) = store.recover_on_launch(&project.project_id).unwrap();
         assert_eq!(loaded.name, "Recover me");
         assert_eq!(loaded.project_id, project.project_id);
+        assert!(!settled);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -745,7 +750,8 @@ mod tests {
             explanation: String::new(),
         });
         store.save_project(&project, true).unwrap();
-        let recovered = store.recover_on_launch(&project.project_id).unwrap();
+        let (recovered, settled) = store.recover_on_launch(&project.project_id).unwrap();
+        assert!(settled);
         assert_eq!(recovered.jobs[0].state, JobState::Paused);
         assert!(recovered.jobs[0].message.contains("Resume manually"));
         let again = store.load_project(&project.project_id).unwrap();

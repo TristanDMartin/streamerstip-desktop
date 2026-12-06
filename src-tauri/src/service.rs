@@ -130,7 +130,7 @@ pub fn recover_all(state: &AppState) -> Vec<String> {
     let mut recovered = Vec::new();
     for id in ids {
         match lock(&state.store).recover_on_launch(&id) {
-            Ok(project) => {
+            Ok((project, settled)) if settled => {
                 log_line(
                     &state.log_path,
                     "info",
@@ -138,6 +138,7 @@ pub fn recover_all(state: &AppState) -> Vec<String> {
                 );
                 recovered.push(id);
             }
+            Ok(_) => {}
             Err(err) => log_line(&state.log_path, "error", &format!("{id}: {err}")),
         }
     }
@@ -3088,10 +3089,11 @@ mod tests {
         let project = create_project(&state, "Autosave").unwrap();
         let dir = root.join("projects").join(&project.project_id);
         std::fs::write(dir.join("project.json"), b"{not-json").unwrap();
-        let recovered = lock(&state.store)
+        let (recovered, settled) = lock(&state.store)
             .recover_on_launch(&project.project_id)
             .unwrap();
         assert_eq!(recovered.name, "Autosave");
+        assert!(!settled);
         let _ = std::fs::remove_dir_all(root);
     }
 
