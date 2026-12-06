@@ -148,6 +148,28 @@ pub trait MediaEngine: Send + Sync {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError> {
+        self.render_short_pair_with_vertical_plan(
+            segments,
+            captions,
+            horizontal,
+            vertical,
+            has_audio,
+            progress,
+            &VerticalShortPlan::default(),
+        )
+    }
+    /// Same as render_short_pair but applies an Intelligent Director vertical plan.
+    fn render_short_pair_with_vertical_plan(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+        plan: &VerticalShortPlan,
+    ) -> Result<(), MediaError> {
+        let _ = plan;
         self.render_short(
             segments,
             captions,
@@ -414,6 +436,7 @@ impl MediaEngine for FfmpegMediaEngine {
         let scratch = output.with_extension("shortparts");
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).map_err(|err| MediaError::Message(err.to_string()))?;
+        let fitted = VerticalShortPlan::default();
         let result = encode_short_variant(
             self,
             segments,
@@ -424,6 +447,7 @@ impl MediaEngine for FfmpegMediaEngine {
             &scratch,
             None,
             progress,
+            if vertical { Some(&fitted) } else { None },
         );
         let _ = fs::remove_dir_all(&scratch);
         result
@@ -438,45 +462,37 @@ impl MediaEngine for FfmpegMediaEngine {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError> {
-        if segments.is_empty() {
-            return Err(MediaError::Message(
-                "a Short needs at least one segment".into(),
-            ));
-        }
-        ensure_parent(horizontal)?;
-        ensure_parent(vertical)?;
-        let scratch = horizontal.with_extension("shortpair");
-        let _ = fs::remove_dir_all(&scratch);
-        fs::create_dir_all(&scratch).map_err(|err| MediaError::Message(err.to_string()))?;
-        let shared = prepare_short_source(self, segments, has_audio, &scratch, progress)?;
-        let horizontal_result = encode_short_variant(
-            self,
+        self.render_short_pair_with_vertical_plan(
             segments,
             captions,
-            false,
             horizontal,
-            has_audio,
-            &scratch,
-            Some(&shared),
-            &mut |value| progress(0.55 + value * 0.2),
-        );
-        if let Err(err) = horizontal_result {
-            let _ = fs::remove_dir_all(&scratch);
-            return Err(err);
-        }
-        let vertical_result = encode_short_variant(
-            self,
-            segments,
-            captions,
-            true,
             vertical,
             has_audio,
-            &scratch,
-            Some(&shared),
-            &mut |value| progress(0.75 + value * 0.25),
-        );
-        let _ = fs::remove_dir_all(&scratch);
-        vertical_result
+            progress,
+            &VerticalShortPlan::default(),
+        )
+    }
+
+    fn render_short_pair_with_vertical_plan(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+        plan: &VerticalShortPlan,
+    ) -> Result<(), MediaError> {
+        FfmpegMediaEngine::render_short_pair_with_plan(
+            self,
+            segments,
+            captions,
+            horizontal,
+            vertical,
+            has_audio,
+            progress,
+            plan,
+        )
     }
 
     fn create_thumbnail(&self, input: &Path, output: &Path, at_ms: u64) -> Result<(), MediaError> {
@@ -642,6 +658,60 @@ pub fn waveform_peaks(path: &Path, buckets: usize) -> Result<Vec<f32>, MediaErro
 }
 
 impl FfmpegMediaEngine {
+    /// Shared-editorial H+V pair with an Intelligent Director vertical layout plan.
+    pub fn render_short_pair_with_plan(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+        plan: &VerticalShortPlan,
+    ) -> Result<(), MediaError> {
+        if segments.is_empty() {
+            return Err(MediaError::Message(
+                "a Short needs at least one segment".into(),
+            ));
+        }
+        ensure_parent(horizontal)?;
+        ensure_parent(vertical)?;
+        let scratch = horizontal.with_extension("shortpair");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).map_err(|err| MediaError::Message(err.to_string()))?;
+        let shared = prepare_short_source(self, segments, has_audio, &scratch, progress)?;
+        let horizontal_result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            false,
+            horizontal,
+            has_audio,
+            &scratch,
+            Some(&shared),
+            &mut |value| progress(0.55 + value * 0.2),
+            None,
+        );
+        if let Err(err) = horizontal_result {
+            let _ = fs::remove_dir_all(&scratch);
+            return Err(err);
+        }
+        let vertical_result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            true,
+            vertical,
+            has_audio,
+            &scratch,
+            Some(&shared),
+            &mut |value| progress(0.75 + value * 0.25),
+            Some(plan),
+        );
+        let _ = fs::remove_dir_all(&scratch);
+        vertical_result
+    }
+
     fn join_segments(
         &self,
         segments: &[RenderSegment],
@@ -824,35 +894,210 @@ fn short_duration_ms(segments: &[RenderSegment]) -> u64 {
         .sum()
 }
 
+/// Vertical Short framing plan. Uncertain/absent facecam → fitted (letterbox), never center-crop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VerticalShortLayout {
+    Fitted,
+    GameplayFacecam,
+    Reaction,
+    Split,
+    Blurred,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerticalShortPlan {
+    pub layout: VerticalShortLayout,
+    /// Ratio crop `x,y,w,h` in 0..1 when a reliable facecam exists.
+    pub facecam: Option<(f64, f64, f64, f64)>,
+    pub gameplay: Option<(f64, f64, f64, f64)>,
+}
+
+impl Default for VerticalShortPlan {
+    fn default() -> Self {
+        Self {
+            layout: VerticalShortLayout::Fitted,
+            facecam: None,
+            gameplay: None,
+        }
+    }
+}
+
+/// Conservative 9:16 letterbox — preserves facecam and gameplay; never center-crops.
+pub fn fitted_vertical_vf() -> String {
+    "scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        .into()
+}
+
+fn ratio_crop(rect: (f64, f64, f64, f64)) -> String {
+    format!(
+        "crop=iw*{:.6}:ih*{:.6}:iw*{:.6}:ih*{:.6}",
+        rect.2, rect.3, rect.0, rect.1
+    )
+}
+
+fn even_dim(value: f64) -> i64 {
+    let rounded = value.round().max(2.0) as i64;
+    if rounded % 2 == 0 {
+        rounded
+    } else {
+        rounded - 1
+    }
+}
+
+/// Build vertical video filters from Intelligent Director layout intelligence.
+pub fn vertical_video_filters(plan: &VerticalShortPlan) -> (bool, String) {
+    let cover = "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1";
+    let fit = fitted_vertical_vf();
+    match plan.layout {
+        VerticalShortLayout::Fitted | VerticalShortLayout::Blurred if plan.facecam.is_none() => {
+            if matches!(plan.layout, VerticalShortLayout::Blurred) {
+                return (
+                    true,
+                    format!(
+                        "[0:v]split=2[bg][fg];[bg]{cover},boxblur=20:2[blur];[fg]scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[game];[blur][game]overlay=(W-w)/2:(H-h)/2[vout]"
+                    ),
+                );
+            }
+            (false, fit)
+        }
+        VerticalShortLayout::Reaction => {
+            let Some(cam) = plan.facecam else {
+                return (false, fit);
+            };
+            (
+                true,
+                format!(
+                    "[0:v]{},split=2[bg][fg];[bg]{cover},boxblur=20:2[blur];[fg]scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[face];[blur][face]overlay=(W-w)/2:(H-h)/2[vout]",
+                    ratio_crop(cam)
+                ),
+            )
+        }
+        VerticalShortLayout::Split => {
+            let Some(cam) = plan.facecam else {
+                return (false, fit);
+            };
+            let half = even_dim(1280.0 / 2.0);
+            (
+                true,
+                format!(
+                    "[0:v]split=2[base][cam];[base]scale=720:{half}:force_original_aspect_ratio=increase,crop=720:{half},setsar=1[game];[cam]{},scale=720:{half}:force_original_aspect_ratio=increase,crop=720:{half},setsar=1[face];[face][game]vstack=inputs=2[vout]",
+                    ratio_crop(cam)
+                ),
+            )
+        }
+        VerticalShortLayout::GameplayFacecam | VerticalShortLayout::Fitted | VerticalShortLayout::Blurred => {
+            let Some(cam) = plan.facecam else {
+                return (false, fit);
+            };
+            let face_w = even_dim(720.0 * 0.34);
+            let margin = ((720.0_f64 * 0.04).round() as i64).max(0);
+            let game_prefix = plan
+                .gameplay
+                .filter(|rect| rect.2 < 0.99 || rect.3 < 0.99)
+                .map(|rect| format!("{},", ratio_crop(rect)))
+                .unwrap_or_default();
+            (
+                true,
+                format!(
+                    "[0:v]split=2[base][cam];[base]{game_prefix}{cover}[game];[cam]{},scale={face_w}:-2,setsar=1[face];[game][face]overlay=x=main_w-overlay_w-{margin}:y={margin}:format=auto[vout]",
+                    ratio_crop(cam)
+                ),
+            )
+        }
+    }
+}
+
+fn caption_drawtext(
+    font: &Path,
+    text_path: &Path,
+    start_ms: u64,
+    end_ms: u64,
+) -> String {
+    let start = start_ms as f64 / 1000.0;
+    let end = end_ms as f64 / 1000.0;
+    format!(
+        "drawtext=fontfile={}:textfile={}:expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-text_h-200:enable='between(t\\,{start:.3}\\,{end:.3})'",
+        escape_filter_path(font),
+        escape_filter_path(text_path),
+    )
+}
+
+fn write_caption_files(
+    captions: &[ShortCaption],
+    vertical: bool,
+    scratch: &Path,
+) -> Result<Vec<(usize, std::path::PathBuf)>, MediaError> {
+    let mut written = Vec::new();
+    for (index, caption) in captions.iter().enumerate() {
+        if caption.end_ms <= caption.start_ms || caption.text.trim().is_empty() {
+            continue;
+        }
+        let text_path = scratch.join(format!(
+            "cap-{index}-{}.txt",
+            if vertical { "v" } else { "h" }
+        ));
+        fs::write(&text_path, caption.text.trim())
+            .map_err(|err| MediaError::Message(err.to_string()))?;
+        written.push((index, text_path));
+    }
+    Ok(written)
+}
+
 fn build_short_filters(
     captions: &[ShortCaption],
     vertical: bool,
     scratch: &Path,
-) -> Result<Vec<String>, MediaError> {
-    let mut filters = Vec::new();
-    if vertical {
-        filters.push(
-            "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280".to_string(),
-        );
-    }
-    if let Some(font) = caption_font() {
-        for (index, caption) in captions.iter().enumerate() {
-            if caption.end_ms <= caption.start_ms || caption.text.trim().is_empty() {
-                continue;
+    plan: Option<&VerticalShortPlan>,
+) -> Result<(bool, String, Option<String>), MediaError> {
+    let font = caption_font();
+    let caption_files = if font.is_some() {
+        write_caption_files(captions, vertical, scratch)?
+    } else {
+        Vec::new()
+    };
+    if !vertical {
+        let mut parts = Vec::new();
+        if let Some(font) = font.as_ref() {
+            for (index, path) in &caption_files {
+                let caption = &captions[*index];
+                parts.push(caption_drawtext(font, path, caption.start_ms, caption.end_ms));
             }
-            let text_path = scratch.join(format!("cap-{index}-{}.txt", if vertical { "v" } else { "h" }));
-            fs::write(&text_path, caption.text.trim())
-                .map_err(|err| MediaError::Message(err.to_string()))?;
-            let start = caption.start_ms as f64 / 1000.0;
-            let end = caption.end_ms as f64 / 1000.0;
-            filters.push(format!(
-                "drawtext=fontfile={}:textfile={}:expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-text_h-200:enable='between(t\\,{start:.3}\\,{end:.3})'",
-                escape_filter_path(&font),
-                escape_filter_path(&text_path),
+        }
+        return Ok((false, parts.join(","), None));
+    }
+    let active = plan.cloned().unwrap_or_default();
+    let (complex, video) = vertical_video_filters(&active);
+    if !complex {
+        let mut parts = vec![video];
+        if let Some(font) = font.as_ref() {
+            for (index, path) in &caption_files {
+                let caption = &captions[*index];
+                parts.push(caption_drawtext(font, path, caption.start_ms, caption.end_ms));
+            }
+        }
+        return Ok((false, parts.join(","), None));
+    }
+    let mut chain = video;
+    let mut label = "vout".to_string();
+    if let Some(font) = font.as_ref() {
+        for (cap_i, (index, path)) in caption_files.iter().enumerate() {
+            let caption = &captions[*index];
+            let next = format!("vcap{cap_i}");
+            chain.push(';');
+            chain.push_str(&format!(
+                "[{label}]{}[{next}]",
+                caption_drawtext(font, path, caption.start_ms, caption.end_ms)
             ));
+            label = next;
         }
     }
-    Ok(filters)
+    let map_label = if label == "vout" {
+        "vout".to_string()
+    } else {
+        chain.push_str(&format!(";[{label}]format=yuv420p[vout]"));
+        "vout".to_string()
+    };
+    Ok((true, chain, Some(map_label)))
 }
 
 fn encode_short_variant(
@@ -865,19 +1110,32 @@ fn encode_short_variant(
     scratch: &Path,
     shared: Option<&ShortSource>,
     progress: &mut dyn FnMut(f64),
+    plan: Option<&VerticalShortPlan>,
 ) -> Result<(), MediaError> {
     let owned = match shared {
         Some(_) => None,
         None => Some(prepare_short_source(engine, segments, has_audio, scratch, progress)?),
     };
     let source = shared.or(owned.as_ref()).expect("short source");
-    let filters = build_short_filters(captions, vertical, scratch)?;
+    let (filter_complex, filters, map_label) =
+        build_short_filters(captions, vertical, scratch, plan)?;
     // Always re-encode through the Director playback path so finished shorts
     // open without a separate Prepare Playback click.
     let mut args = short_input_args(source);
     if !filters.is_empty() {
-        args.push("-vf".into());
-        args.push(filters.join(","));
+        if filter_complex {
+            args.push("-filter_complex".into());
+            args.push(filters);
+            args.push("-map".into());
+            args.push(format!("[{}]", map_label.unwrap_or_else(|| "vout".into())));
+            if has_audio {
+                args.push("-map".into());
+                args.push("0:a?".into());
+            }
+        } else {
+            args.push("-vf".into());
+            args.push(filters);
+        }
     }
     args.extend(playback_encode_args(has_audio));
     args.push(output.display().to_string());
@@ -1377,6 +1635,42 @@ pub fn write_pcm16_wav(path: &Path, samples: &[i16]) -> Result<(), MediaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_default_is_fitted_not_center_crop() {
+        let plan = VerticalShortPlan::default();
+        let (complex, filter) = vertical_video_filters(&plan);
+        assert!(!complex);
+        assert!(filter.contains("force_original_aspect_ratio=decrease"));
+        assert!(filter.contains("pad=720:1280"));
+        assert!(!filter.contains("force_original_aspect_ratio=increase"));
+    }
+
+    #[test]
+    fn vertical_facecam_layouts_keep_overlay_and_forbid_bare_center_crop() {
+        let top_right = VerticalShortPlan {
+            layout: VerticalShortLayout::Reaction,
+            facecam: Some((0.5, 0.0, 0.5, 0.5)),
+            gameplay: Some((0.0, 0.0, 0.5, 1.0)),
+        };
+        let (complex, filter) = vertical_video_filters(&top_right);
+        assert!(complex);
+        assert!(filter.contains("overlay"));
+        let top_left = VerticalShortPlan {
+            layout: VerticalShortLayout::GameplayFacecam,
+            facecam: Some((0.0, 0.0, 0.5, 0.5)),
+            gameplay: Some((0.5, 0.0, 0.5, 1.0)),
+        };
+        let (_, gameplay) = vertical_video_filters(&top_left);
+        assert!(gameplay.contains("split=2"));
+        let none = VerticalShortPlan {
+            layout: VerticalShortLayout::Fitted,
+            facecam: None,
+            gameplay: None,
+        };
+        let (_, fitted) = vertical_video_filters(&none);
+        assert_eq!(fitted, fitted_vertical_vf());
+    }
 
     #[test]
     fn encoder_args_stay_on_the_lgpl_path() {

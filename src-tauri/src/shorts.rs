@@ -229,14 +229,38 @@ pub struct DraftInput<'a> {
     pub segments: &'a [TranscriptSegment],
 }
 
+/// When the moment end cuts mid-transcript passage, extend to finish the thought.
+/// Caps extension at 3s; never invents dialogue.
+pub fn extend_end_to_complete_thought(
+    start_ms: u64,
+    end_ms: u64,
+    segments: &[TranscriptSegment],
+) -> u64 {
+    if end_ms <= start_ms {
+        return end_ms;
+    }
+    let max_end = end_ms.saturating_add(3_000);
+    let mut extended = end_ms;
+    for segment in segments {
+        if segment.end_ms <= segment.start_ms {
+            continue;
+        }
+        if segment.start_ms < end_ms && end_ms + 50 < segment.end_ms {
+            extended = extended.max(segment.end_ms.saturating_add(400).min(max_end));
+        }
+    }
+    extended.max(end_ms)
+}
+
 pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
     let moment = input.moment;
     let rank = input.rank.max(1);
-    let (pieces, removed_ms) = speech_ranges(moment.start_ms, moment.end_ms, input.silences);
+    let end_ms = extend_end_to_complete_thought(moment.start_ms, moment.end_ms, input.segments);
+    let (pieces, removed_ms) = speech_ranges(moment.start_ms, end_ms, input.silences);
     let pieces = if pieces.is_empty() {
         vec![SpeechPiece {
             start_ms: moment.start_ms,
-            end_ms: moment.end_ms,
+            end_ms,
         }]
     } else {
         pieces
@@ -258,7 +282,7 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         &format!(
             "Trimmed the moment to {}–{}",
             clock(moment.start_ms),
-            clock(moment.end_ms)
+            clock(end_ms)
         ),
     )];
     if removed_ms > 0 {
@@ -292,7 +316,10 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         change("original", "Kept source aspect with the selected Tippy edit"),
     );
     let mut tippy_changes = shared_changes;
-    tippy_changes.push(change("crop", "Cropped the frame to 9:16"));
+    tippy_changes.push(change(
+        "crop",
+        "Fitted the frame to 9:16 without center-cropping away the subject",
+    ));
     let original = Sequence {
         sequence_id: new_id("seq"),
         name: format!("Short {rank} · Original"),
@@ -306,7 +333,7 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         changes: original_changes,
         preview_path: None,
         source_start_ms: moment.start_ms,
-        source_end_ms: moment.end_ms,
+        source_end_ms: end_ms,
         editor: crate::project::EditorState::default(),
     };
     let tippy = Sequence {
@@ -322,7 +349,7 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         changes: tippy_changes,
         preview_path: None,
         source_start_ms: moment.start_ms,
-        source_end_ms: moment.end_ms,
+        source_end_ms: end_ms,
         editor: crate::project::EditorState::default(),
     };
     (original, tippy)
@@ -476,7 +503,7 @@ mod tests {
         assert!(tippy
             .changes
             .iter()
-            .any(|change| change.label == "Cropped the frame to 9:16"));
+            .any(|change| change.kind == "crop" && change.label.contains("9:16")));
         assert!(tippy
             .changes
             .iter()
@@ -688,6 +715,56 @@ mod tests {
             .join(" ");
         assert_eq!(h, v);
         assert!(h.to_lowercase().contains("crazy how dark"));
+    }
+
+    #[test]
+    fn thought_extension_finishes_straddling_passage() {
+        let start = 6_500u64;
+        let end = 16_500u64;
+        let segments = vec![
+            segment(6_180, 6_820, "Ain't no way."),
+            segment(10_800, 12_820, "This man was not capable of doing this."),
+            segment(15_560, 17_500, "Why would you like uncover me like this?"),
+        ];
+        let extended = extend_end_to_complete_thought(start, end, &segments);
+        assert!(extended >= 17_500);
+        assert!(extended <= end + 3_000);
+        let (original, tippy) = draft_variations(DraftInput {
+            rank: 1,
+            moment: &Moment {
+                moment_id: "mom_uncover".into(),
+                media_id: "media_1".into(),
+                start_ms: start,
+                end_ms: end,
+                usable_ms: 10_000,
+                category: "Recommended".into(),
+                quote: "Why would you uncover me this?".into(),
+                explanation: "test".into(),
+                preview_path: None,
+                scores: MomentScores {
+                    hook_strength: 0.8,
+                    emotion: 0.6,
+                    clarity: 0.8,
+                    payoff: 0.7,
+                    pacing: 0.5,
+                    standalone_context: 0.8,
+                },
+            },
+            silences: &[],
+            segments: &segments,
+        });
+        assert_eq!(original.source_end_ms, tippy.source_end_ms);
+        assert!(original.source_end_ms >= 17_500);
+        let joined = tippy
+            .captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.to_lowercase().contains("like this"),
+            "expected complete uncover thought, got {joined:?}"
+        );
     }
 
     #[test]

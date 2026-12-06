@@ -919,7 +919,7 @@ fn execute(
             let original_output = folder.join(format!("short-{}.mp4", original.sequence_id));
             let tippy_output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
             // Shared editorial clips: join once, then H.264 + captions per aspect.
-            render_short_pair(state, claimed, &original, &tippy, &original_output, &tippy_output, &mut report)?;
+            render_short_pair(state, project_id, claimed, &original, &tippy, &original_output, &tippy_output, &mut report)?;
             original.preview_path = Some(original_output.display().to_string());
             tippy.preview_path = Some(tippy_output.display().to_string());
             report(1.0);
@@ -2477,6 +2477,7 @@ fn render_current(
 
 fn render_short_pair(
     state: &AppState,
+    project_id: &str,
     claimed: &Claimed,
     original: &Sequence,
     tippy: &Sequence,
@@ -2497,17 +2498,121 @@ fn render_short_pair(
         return render_current(state, claimed, tippy, vertical, report);
     }
     let captions = short_captions(original);
+    let plan = vertical_plan_from_director_composition(state, project_id, claimed);
     state
         .engine
-        .render_short_pair(
+        .render_short_pair_with_vertical_plan(
             &segments,
             &captions,
             horizontal,
             vertical,
             claimed.has_audio,
             report,
+            &plan,
         )
         .map_err(|err| err.to_string())
+}
+
+/// Resolve vertical Short framing from cached Intelligent Director composition.
+/// Missing/uncertain facecam → fitted (never aggressive center crop).
+fn vertical_plan_from_director_composition(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+) -> crate::media::VerticalShortPlan {
+    use crate::media::{VerticalShortLayout, VerticalShortPlan};
+    let fitted = VerticalShortPlan::default();
+    let root = lock(&state.store).root().to_path_buf();
+    let jobs = crate::canonical::scanner_work_dir(&root, project_id, &claimed.media_id).join("jobs");
+    let Ok(entries) = std::fs::read_dir(&jobs) else {
+        return fitted;
+    };
+    for entry in entries.flatten() {
+        let composition_path = entry.path().join("director-composition.json");
+        if !composition_path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&composition_path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let layout = value
+            .get("desktopLayout")
+            .or_else(|| value.get("layout"))
+            .and_then(|item| item.as_str())
+            .unwrap_or("full");
+        let webcam = value.get("webcam").cloned().unwrap_or(serde_json::Value::Null);
+        let has_facecam = webcam
+            .get("hasFacecam")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(false);
+        let confidence = webcam
+            .get("confidence")
+            .and_then(|item| item.as_str())
+            .unwrap_or("none");
+        let reliable = has_facecam && matches!(confidence, "high" | "medium");
+        if !reliable {
+            return VerticalShortPlan {
+                layout: if layout == "blurred" {
+                    VerticalShortLayout::Blurred
+                } else {
+                    VerticalShortLayout::Fitted
+                },
+                facecam: None,
+                gameplay: None,
+            };
+        }
+        let crop = parse_ratio_rect(webcam.get("crop"));
+        let Some(facecam) = crop else {
+            return fitted;
+        };
+        let gameplay = parse_ratio_rect(value.get("gameplay")).or_else(|| {
+            let (x, y, w, h) = facecam;
+            let right = 1.0 - (x + w);
+            let left = x;
+            let bottom = 1.0 - (y + h);
+            let top = y;
+            if right.max(left) >= bottom.max(top) {
+                if right >= left {
+                    Some((x + w, 0.0, right.max(0.2), 1.0))
+                } else {
+                    Some((0.0, 0.0, left.max(0.2), 1.0))
+                }
+            } else if bottom >= top {
+                Some((0.0, y + h, 1.0, bottom.max(0.2)))
+            } else {
+                Some((0.0, 0.0, 1.0, top.max(0.2)))
+            }
+        });
+        let vertical_layout = match layout {
+            "reaction" => VerticalShortLayout::Reaction,
+            "gameplay" | "gaming" | "gameplay-heavy" => VerticalShortLayout::GameplayFacecam,
+            "balanced" => VerticalShortLayout::Split,
+            "floating" => VerticalShortLayout::GameplayFacecam,
+            "blurred" => VerticalShortLayout::Blurred,
+            _ => VerticalShortLayout::Fitted,
+        };
+        return VerticalShortPlan {
+            layout: vertical_layout,
+            facecam: Some(facecam),
+            gameplay,
+        };
+    }
+    fitted
+}
+
+fn parse_ratio_rect(value: Option<&serde_json::Value>) -> Option<(f64, f64, f64, f64)> {
+    let obj = value?;
+    let x = obj.get("x")?.as_f64()?;
+    let y = obj.get("y")?.as_f64()?;
+    let width = obj.get("width")?.as_f64()?;
+    let height = obj.get("height")?.as_f64()?;
+    if ![x, y, width, height].iter().all(|v| v.is_finite()) || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some((x, y, width, height))
 }
 
 #[cfg(test)]
