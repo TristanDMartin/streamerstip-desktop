@@ -203,8 +203,14 @@ function Invoke-NamedButton([System.Windows.Automation.AutomationElement]$root, 
   $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
   while ((Get-Date) -lt $deadline) {
     $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-    if ($el -and $el.Current.IsEnabled -and $el.Current.IsOffscreen -eq $false) {
+    if ($el -and $el.Current.IsEnabled) {
       try {
+        # Moments / Create Short often sit below the fold in Project view.
+        try {
+          $scroll = $el.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
+          $scroll.ScrollIntoView()
+        } catch {}
+        try { $el.SetFocus() } catch {}
         $invoke = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $invoke.Invoke(); Log "clicked '$name'"; return $true
       } catch {
