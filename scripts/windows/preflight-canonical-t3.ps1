@@ -3,7 +3,7 @@
 # selected engine=canonical, deps, and Guard admission — then exits.
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$expectedCommit = '2f446da'
+$expectedCommit = '892e0c4'
 $expectedExeSha = $null # filled after rebuild; optional pin
 $commit = (git -C $desktop rev-parse --short HEAD).Trim()
 $full = (git -C $desktop rev-parse HEAD).Trim()

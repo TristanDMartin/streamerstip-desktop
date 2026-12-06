@@ -1,5 +1,5 @@
 ﻿# APPROVED CANONICAL T3: one 2-minute recording via Browse Files.
-# Isolated Preview @ 2f446da. Real Guard OFF simulate. Streaming Safe.
+# Isolated Preview @ 892e0c4. Real Guard OFF simulate. Streaming Safe.
 # desktop_vod_intelligence ON. Abort on High/Critical. Single pass — no auto-rerun.
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
