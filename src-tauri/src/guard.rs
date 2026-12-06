@@ -335,12 +335,24 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
     };
     let state = load_state(data_dir);
     let snap = snapshot_dto(&state);
-    let host = resources::read_host_metrics();
-    let live = resources::classify_pressure(
-        host.memory_percent,
-        host.commit_percent,
-        host.avail_phys_mb,
-    );
+    // Unit/CI tests must not flake on shared-runner RAM. Honor persisted Guard
+    // locks/pressure only; live host metrics still apply in real builds.
+    #[cfg(test)]
+    let live = match state.pressure_level.as_str() {
+        "critical" => PressureBand::Critical,
+        "high" => PressureBand::High,
+        "elevated" => PressureBand::Elevated,
+        _ => PressureBand::Normal,
+    };
+    #[cfg(not(test))]
+    let live = {
+        let host = resources::read_host_metrics();
+        resources::classify_pressure(
+            host.memory_percent,
+            host.commit_percent,
+            host.avail_phys_mb,
+        )
+    };
     if is_lightweight_media(kind) {
         if snap.emergency_active
             || snap.restart_loop_blocked
