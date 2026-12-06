@@ -154,3 +154,29 @@ export function IconVideo(props: IconProps) {
     </Stroke>
   );
 }
+
+export function IconSparkles(props: IconProps) {
+  return (
+    <Stroke {...props}>
+      <path d="M12 3.5 13.2 8.2 18 9.5 13.2 10.8 12 15.5 10.8 10.8 6 9.5 10.8 8.2z" />
+      <path d="M18.5 14.5 19.1 16.4 21 17 19.1 17.6 18.5 19.5 17.9 17.6 16 17 17.9 16.4z" />
+    </Stroke>
+  );
+}
+
+export function IconShield(props: IconProps) {
+  return (
+    <Stroke {...props}>
+      <path d="M12 3.5 19 6.5v5.2c0 4.2-2.8 7.2-7 8.8-4.2-1.6-7-4.6-7-8.8V6.5z" />
+      <path d="m9.2 12 1.9 1.9 3.7-3.8" />
+    </Stroke>
+  );
+}
+
+export function IconChat(props: IconProps) {
+  return (
+    <Stroke {...props}>
+      <path d="M5 6.5h14a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H10l-4 3v-3H5A1.5 1.5 0 0 1 3.5 15V8A1.5 1.5 0 0 1 5 6.5z" />
+    </Stroke>
+  );
+}

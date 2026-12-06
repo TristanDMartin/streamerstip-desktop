@@ -32,6 +32,7 @@ import {
   IconBell,
   IconBrand,
   IconCapture,
+  IconChat,
   IconHome,
   IconLibrary,
   IconMoon,
@@ -40,6 +41,7 @@ import {
   IconProjects,
   IconReview,
   IconSettings,
+  IconSparkles,
   IconSun,
   IconUser,
 } from "./components/Icons";
@@ -78,7 +80,7 @@ type Route =
   | { name: "edit-clip" }
   | { name: "settings" }
   | { name: "tippy" }
-  | { name: "new-project"; phase?: NewProjectPhase; projectId?: string }
+  | { name: "new-project"; phase?: NewProjectPhase; projectId?: string; focus?: "import" | "obs" }
   | { name: "library"; filter: LibraryFilter }
   | { name: "placeholder"; id: PlaceholderDestinationId };
 
@@ -93,7 +95,8 @@ const NAV_ICONS = {
   overview: IconHome,
   projects: IconProjects,
   library: IconLibrary,
-  "tippy-ai": IconPlus,
+  "tippy-ai": IconChat,
+  "ai-highlights": IconSparkles,
   settings: IconSettings,
   capture: IconCapture,
   create: IconPlus,
@@ -101,7 +104,6 @@ const NAV_ICONS = {
   "my-folders": IconLibrary,
   favorites: IconLibrary,
   trash: IconLibrary,
-  "ai-highlights": IconReview,
   "video-editor": IconProjects,
   "processing-jobs": IconPlanner,
   recordings: IconCapture,
@@ -120,6 +122,7 @@ export function App() {
     return "light";
   });
   const [navCollapsed, setNavCollapsed] = useState(() => localStorage.getItem("tippy-nav-collapsed") === "1");
+  const [accountOpen, setAccountOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(() => localStorage.getItem(ONBOARDING_KEY) !== "1");
   const importingDrop = useRef(false);
   const [route, setRoute] = useState<Route>({ name: "home" });
@@ -247,8 +250,8 @@ export function App() {
     }
   }
 
-  function handleNewProject() {
-    setRoute({ name: "new-project", phase: "setup" });
+  function handleNewProject(focus?: "import" | "obs") {
+    setRoute({ name: "new-project", phase: "setup", focus });
   }
 
   async function handleNewProjectImport(path: string, _mode: IntelligenceMode) {
@@ -512,15 +515,17 @@ export function App() {
               className="brand-mark"
               src={streamersTipLogo}
               alt="StreamersTip"
-              width={36}
-              height={36}
+              width={32}
+              height={32}
             />
+            <span className="brand-wordmark">StreamersTip</span>
+            <span className="brand-divider" aria-hidden="true" />
             <div className="brand-copy">
               <span className="wordmark">
                 <span className="wordmark-product">Tippy Studio</span>
                 <em>BETA</em>
               </span>
-              <span className="product-name">StreamersTip</span>
+              <span className="product-name">Create · Edit · Repurpose · Publish</span>
             </div>
           </div>
           {showProjectHeader ? (
@@ -528,18 +533,8 @@ export function App() {
               <strong>{projectTitle}</strong>
               <span>Saved on this PC</span>
             </div>
-          ) : (
-            <div className="topbar-project topbar-project-idle" aria-hidden="true" />
-          )}
+          ) : null}
           <div className="topbar-actions">
-            <button
-              type="button"
-              className="ghost icon-button"
-              aria-label="Notifications"
-              title="Notifications"
-            >
-              <IconBell />
-            </button>
             <button
               type="button"
               className="ghost icon-button"
@@ -552,12 +547,50 @@ export function App() {
             </button>
             <button
               type="button"
-              className="avatar"
-              title={accountLabel}
-              aria-label={`Account: ${accountLabel}`}
+              className="ghost icon-button"
+              aria-label="Notifications"
+              title="Notifications"
             >
-              <IconUser />
+              <IconBell />
             </button>
+            <div className="account-menu">
+              <button
+                type="button"
+                className="avatar"
+                title={accountLabel}
+                aria-label={`Account: ${accountLabel}`}
+                aria-expanded={accountOpen}
+                aria-haspopup="menu"
+                onClick={() => setAccountOpen((open) => !open)}
+              >
+                <IconUser />
+              </button>
+              {accountOpen ? (
+                <div className="account-dropdown" role="menu">
+                  <p className="account-dropdown-label">{accountLabel}</p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      setRoute({ name: "settings" });
+                    }}
+                  >
+                    Settings
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      setTheme(theme === "dark" ? "light" : "dark");
+                    }}
+                  >
+                    {theme === "dark" ? "Light theme" : "Dark theme"}
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         </header>
         <nav className="nav studio-nav" aria-label="Primary">
@@ -566,7 +599,7 @@ export function App() {
             className="nav-item nav-create"
             title="New Project"
             data-testid="nav-create"
-            onClick={handleNewProject}
+            onClick={() => handleNewProject()}
           >
             <IconPlus />
             <span className="nav-label">New Project</span>
@@ -626,6 +659,8 @@ export function App() {
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
+              onAskTippy={() => setRoute({ name: "tippy" })}
+              onReviewHighlights={() => setRoute({ name: "highlights" })}
             />
             <button
               type="button"
@@ -665,9 +700,7 @@ export function App() {
               onOpenHighlights={() => setRoute({ name: "highlights" })}
               onAskTippy={() => setRoute({ name: "tippy" })}
               onNewProject={handleNewProject}
-              onImportVideo={() => {
-                handleNewProject();
-              }}
+              onImportVideo={() => handleNewProject("import")}
               onConnectObs={() => setRoute({ name: "capture" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
@@ -751,6 +784,7 @@ export function App() {
           {route.name === "new-project" ? (
             <NewProjectView
               phase={route.phase ?? "setup"}
+              focus={route.focus}
               project={
                 route.projectId && project?.projectId === route.projectId
                   ? project

@@ -25,6 +25,7 @@ export type NewProjectPhase = "setup" | "processing" | "complete" | "queue";
 
 interface NewProjectViewProps {
   phase: NewProjectPhase;
+  focus?: "import" | "obs";
   project: Project | null;
   jobs: JobListItem[];
   error: string | null;
@@ -47,6 +48,7 @@ interface NewProjectViewProps {
 
 export function NewProjectView({
   phase,
+  focus,
   project,
   jobs,
   error,
@@ -84,6 +86,13 @@ export function NewProjectView({
   useEffect(() => {
     localStorage.setItem(MODE_KEY, mode);
   }, [mode]);
+
+  useEffect(() => {
+    if (phase !== "setup" || focus !== "import") return;
+    const card = document.querySelector<HTMLElement>('[data-testid="new-project-import-card"]');
+    card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    card?.focus();
+  }, [phase, focus]);
 
   const projectJobs = useMemo(
     () => (project ? jobs.filter((job) => job.projectId === project.projectId) : jobs),
@@ -307,7 +316,13 @@ export function NewProjectView({
         </p>
       ) : null}
       <div className="new-project-grid">
-        <article className="panel new-project-card tone-import">
+        <article
+          className={["panel new-project-card tone-import", focus === "import" ? "is-focused" : ""]
+            .filter(Boolean)
+            .join(" ")}
+          data-testid="new-project-import-card"
+          tabIndex={-1}
+        >
           <div className="new-project-card-head">
             <span className="new-project-icon" aria-hidden="true">
               <IconVideo />
