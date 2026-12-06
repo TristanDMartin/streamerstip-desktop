@@ -24,4 +24,4 @@
 
 ## CI
 
-Pending after refinement tip push.
+PASS — Desktop check success @ `f6e929d` (run https://github.com/TristanDMartin/streamerstip-desktop/actions/runs/47599049628)
