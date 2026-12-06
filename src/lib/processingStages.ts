@@ -53,12 +53,12 @@ const STAGE_DEFS: ReadonlyArray<{
   {
     id: "story",
     label: "Understanding the story",
-    jobTypes: ["transcribe_media"],
+    jobTypes: ["transcribe_media", "canonical_vod_job"],
   },
   {
     id: "moments",
     label: "Finding your best moments",
-    jobTypes: ["detect_scenes", "scout_moments"],
+    jobTypes: ["detect_scenes", "scout_moments", "canonical_vod_job"],
   },
   {
     id: "editing",
@@ -210,7 +210,7 @@ export function activityStatusLabel(jobs: JobListItem[]): string {
   if (jobs.some((job) => ["create_short", "refresh_short"].includes(job.jobType) && isJobActive(job.state))) {
     return "Preparing clips and captions";
   }
-  if (jobs.some((job) => ["transcribe_media", "scout_moments", "detect_scenes"].includes(job.jobType) && isJobActive(job.state))) {
+  if (jobs.some((job) => ["transcribe_media", "scout_moments", "detect_scenes", "canonical_vod_job"].includes(job.jobType) && isJobActive(job.state))) {
     return "Tippy is finding highlights";
   }
   if (jobs.some((job) => ["probe_media", "create_proxy", "extract_audio", "create_thumbnail"].includes(job.jobType) && (job.state === "running" || job.state === "retrying"))) {

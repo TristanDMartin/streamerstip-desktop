@@ -55,6 +55,8 @@ export function jobLabel(jobType: string): string {
       return "Transcript";
     case "scout_moments":
       return "Moments";
+    case "canonical_vod_job":
+      return "Canonical intelligence";
     case "create_short":
       return "Short";
     case "refresh_short":

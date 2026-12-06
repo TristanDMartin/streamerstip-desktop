@@ -46,6 +46,11 @@ impl AppState {
         speech: Box<dyn SpeechEngine>,
     ) -> DesktopResult<Self> {
         std::fs::create_dir_all(&root)?;
+        #[cfg(test)]
+        {
+            let _lock = crate::guard::canonical_session_test_lock();
+            crate::guard::reset_canonical_session_for_test();
+        }
         crate::guard::set_runtime_data_dir(root.clone());
         let store = ProjectStore::new(root.clone())?;
         let library = LibraryStore::open(&root)?;
@@ -125,7 +130,7 @@ pub fn recover_all(state: &AppState) -> Vec<String> {
     let mut recovered = Vec::new();
     for id in ids {
         match lock(&state.store).recover_on_launch(&id) {
-            Ok(project) => {
+            Ok((project, settled)) if settled => {
                 log_line(
                     &state.log_path,
                     "info",
@@ -133,6 +138,7 @@ pub fn recover_all(state: &AppState) -> Vec<String> {
                 );
                 recovered.push(id);
             }
+            Ok(_) => {}
             Err(err) => log_line(&state.log_path, "error", &format!("{id}: {err}")),
         }
     }
@@ -221,10 +227,34 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     let mut project = store.load_project(project_id)?;
     let media_id = append_video(&mut project, source);
     record_version(&mut project, "Imported video");
-    let mut plan = crate::runtime::plan_import();
-    if state.flags.desktop_vod_intelligence {
-        plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
+    // One pipeline only: canonical scanner job XOR Rust Scout — never both.
+    // If canonical was requested/authorized but blocked, fail closed (no silent Scout).
+    if let Some(reason) = crate::canonical::refuse_scout_fallback(&state.flags) {
+        return Err(DesktopError::Message(format!(
+            "Canonical intelligence blocked (no Scout fallback): {reason}"
+        )));
     }
+    let plan = if crate::canonical::uses_canonical_import(&state.flags) {
+        let ready = crate::canonical::readiness(&state.flags);
+        if !ready.can_run {
+            return Err(DesktopError::Message(format!(
+                "Canonical intelligence is not runnable: {}",
+                ready.reasons.join("; ")
+            )));
+        }
+        // Guard admission is required before enqueuing intensive canonical work.
+        crate::guard::admit_media_spawn("canonical_vod_job").map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused canonical import (no Scout fallback): {err}"
+            ))
+        })?;
+        crate::runtime::plan_import_canonical()
+    } else {
+        crate::runtime::plan_import()
+    };
+    debug_assert!(
+        !(crate::runtime::plan_has_scout(&plan) && crate::runtime::plan_has_canonical(&plan))
+    );
     Orchestrator.enqueue(&mut project, &media_id, &plan);
     // Hold full-file discovery until probe + Tippy Guard resource admission.
     let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
@@ -848,6 +878,14 @@ fn execute(
             )))
         }
         "scout_moments" => {
+            if crate::canonical::uses_canonical_import(&state.flags)
+                || crate::guard::canonical_scout_fallback_forbidden()
+            {
+                return Err(
+                    "Rust Moment Scout is disabled while canonical intelligence is required for this session; use the canonical scanner job."
+                        .into(),
+                );
+            }
             let material = load_scout_material(state, project_id, &claimed.media_id)?;
             let mut moments = crate::scout::rank_moments(&crate::scout::ScoutInput {
                 media_id: &claimed.media_id,
@@ -872,14 +910,21 @@ fn execute(
             }
             Ok(Execution::Moments(moments))
         }
+        "canonical_vod_job" => {
+            run_canonical_vod_job(state, project_id, &claimed, folder, &mut report)
+        }
         "create_short" => {
             let built = build_short_sequences(state, project_id, &claimed.subject_id)?;
+            let mut original = built.original;
             let mut tippy = built.tippy;
-            let output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
-            render_current(state, claimed, &tippy, &output, &mut report)?;
-            tippy.preview_path = Some(output.display().to_string());
+            let original_output = folder.join(format!("short-{}.mp4", original.sequence_id));
+            let tippy_output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
+            // Shared editorial clips: join once, then H.264 + captions per aspect.
+            render_short_pair(state, project_id, claimed, &original, &tippy, &original_output, &tippy_output, &mut report)?;
+            original.preview_path = Some(original_output.display().to_string());
+            tippy.preview_path = Some(tippy_output.display().to_string());
             report(1.0);
-            Ok(Execution::Shorts(vec![built.original, tippy]))
+            Ok(Execution::Shorts(vec![original, tippy]))
         }
         "refresh_short" => {
             let sequence = load_sequence(state, project_id, &claimed.subject_id)?;
@@ -1142,6 +1187,9 @@ fn finalize(
                 if claimed.job_type == "scout_moments" {
                     record_version(&mut project, "Scouted moments");
                 }
+                if claimed.job_type == "canonical_vod_job" {
+                    record_version(&mut project, "Canonical VOD intelligence");
+                }
                 if claimed.job_type == "create_short" {
                     record_version(&mut project, "Created a Short");
                 }
@@ -1301,6 +1349,25 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                         .iter()
                         .any(|moment_id| moment_id == &sequence.moment_id)
             });
+            for sequence in &sequences {
+                let Some(path) = sequence.preview_path.as_ref() else {
+                    continue;
+                };
+                let already = project
+                    .exports
+                    .iter()
+                    .any(|export| export.path == *path);
+                if already {
+                    continue;
+                }
+                project.exports.push(ExportRecord {
+                    export_id: new_id("exp"),
+                    media_id: media_id.into(),
+                    path: path.clone(),
+                    created_at: now_iso(),
+                    sequence_id: sequence.sequence_id.clone(),
+                });
+            }
             project.sequences.extend(sequences);
         }
         Execution::Preview { sequence_id, path } => {
@@ -1391,6 +1458,7 @@ fn running_message(job_type: &str) -> &'static str {
         "detect_silence" => "Detecting silence",
         "transcribe_media" => "Transcribing",
         "scout_moments" => "Finding moments",
+        "canonical_vod_job" => "Canonical intelligence",
         "create_short" => "Making a Short",
         "refresh_short" => "Updating the Short",
         "export_short" => "Exporting a Short",
@@ -1420,6 +1488,108 @@ pub fn ingest_scanner_job(state: &AppState, job: &crate::scanner_library::Scanne
         .filter_map(|(id, path)| state.engine.probe(&path).ok()
             .map(|probe| (id, path.to_string_lossy().into_owned(), probe))).collect();
     lock(&state.library).ingest_scanner(&job.source.to_string_lossy(), rows, assets)
+}
+
+fn run_canonical_vod_job(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+    _folder: PathBuf,
+    report: &mut dyn FnMut(f64),
+) -> Result<Execution, String> {
+    let ready = crate::canonical::readiness(&state.flags);
+    if !ready.can_run {
+        return Err(format!(
+            "Canonical VOD intelligence is not ready: {}",
+            ready.reasons.join("; ")
+        ));
+    }
+    let cli = ready
+        .scanner_cli
+        .clone()
+        .ok_or_else(|| "scanner_cli_missing".to_string())?;
+    let store = lock(&state.store);
+    let project = store
+        .load_project(project_id)
+        .map_err(|err| err.to_string())?;
+    let owner = project.owner_id.clone();
+    let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, &claimed.media_id);
+    drop(store);
+    std::fs::create_dir_all(&out_dir).map_err(|err| err.to_string())?;
+    // Refuse concurrent Scout: import plan already excludes it; double-check live jobs.
+    {
+        let store = lock(&state.store);
+        let project = store
+            .load_project(project_id)
+            .map_err(|err| err.to_string())?;
+        let scout_live = project.jobs.iter().any(|job| {
+            !job.state.is_terminal()
+                && matches!(
+                    job.job_type.as_str(),
+                    "scout_moments" | "transcribe_media"
+                )
+        });
+        if scout_live {
+            return Err(
+                "Refusing canonical scanner while Rust Scout/transcription jobs are still active."
+                    .into(),
+            );
+        }
+    }
+    let args = crate::canonical::job_argv(
+        &cli,
+        Path::new(&claimed.input),
+        &out_dir,
+        &owner,
+        0,
+    );
+    // Guard admission happens inside sidecar::start for job.
+    let sidecar_id = crate::sidecar::start("node", &args)?;
+    report(0.05);
+    let cancel_key = claimed.job_id.clone();
+    let wait_id = sidecar_id.clone();
+    let wait_result = std::thread::spawn(move || crate::sidecar::wait(&wait_id));
+    while !wait_result.is_finished() {
+        if lock(&state.cancels)
+            .get(&cancel_key)
+            .map(|flag| flag.load(Ordering::Acquire))
+            .unwrap_or(false)
+        {
+            let _ = crate::sidecar::cancel(&sidecar_id);
+            let _ = wait_result.join();
+            return Err("Cancelled".into());
+        }
+        if crate::sidecar::progress(&sidecar_id).is_some() {
+            report(0.45);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    wait_result
+        .join()
+        .map_err(|_| "sidecar_failed".to_string())??;
+    report(0.85);
+    let scanner = crate::scanner_library::ScannerJob {
+        source: PathBuf::from(&claimed.input),
+        root: out_dir.clone(),
+        owner,
+        audio_track: 0,
+    };
+    ingest_scanner_job(state, &scanner).map_err(|err| err.to_string())?;
+    let rows = crate::scanner_library::load_encounters(&scanner).map_err(|err| err.to_string())?;
+    let moments = crate::canonical::moments_from_encounters(&claimed.media_id, &rows);
+    if let Some(segments) = crate::canonical::transcript_segments_from_scanner_work(&out_dir) {
+        let mut store = lock(&state.store);
+        let mut project = store
+            .load_project(project_id)
+            .map_err(|err| err.to_string())?;
+        project.transcript.media_id = claimed.media_id.clone();
+        project.transcript.segments = segments;
+        store
+            .save_project(&project, true)
+            .map_err(|err| err.to_string())?;
+    }
+    report(1.0);
+    Ok(Execution::Moments(moments))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -2001,8 +2171,34 @@ pub fn search_library(state: &AppState, query: &str) -> DesktopResult<LibrarySna
 
 pub fn index_project_media(state: &AppState, project_id: &str) -> DesktopResult<LibrarySnapshot> {
     let store = lock(&state.store);
+    let project = store.load_project(project_id)?;
     let mut library = lock(&state.library);
-    crate::library::index_project(&store, &mut library, project_id)
+    let snapshot = crate::library::index_project(&store, &mut library, project_id)?;
+    let mut changed = false;
+    let mut paths: Vec<String> = project
+        .exports
+        .iter()
+        .map(|export| export.path.clone())
+        .collect();
+    for sequence in &project.sequences {
+        if let Some(path) = &sequence.preview_path {
+            if !paths.iter().any(|existing| existing == path) {
+                paths.push(path.clone());
+            }
+        }
+    }
+    for path in paths {
+        let Ok(probe) = state.engine.probe(Path::new(&path)) else {
+            continue;
+        };
+        if library.apply_probe_metadata(&path, probe.width, probe.height, probe.duration_ms)? {
+            changed = true;
+        }
+    }
+    if changed {
+        return Ok(library.snapshot());
+    }
+    Ok(snapshot)
 }
 
 pub fn enqueue_plan(project: &mut Project, media_id: &str, nodes: &[TaskNode]) -> Vec<String> {
@@ -2228,13 +2424,7 @@ fn load_sequence(
         .ok_or_else(|| "that Short is not in the project".to_string())
 }
 
-fn render_current(
-    state: &AppState,
-    claimed: &Claimed,
-    sequence: &Sequence,
-    output: &Path,
-    report: &mut dyn FnMut(f64),
-) -> Result<(), String> {
+fn short_segments(claimed: &Claimed, sequence: &Sequence) -> Result<Vec<crate::media::RenderSegment>, String> {
     let segments: Vec<crate::media::RenderSegment> = sequence
         .clips
         .iter()
@@ -2248,7 +2438,11 @@ fn render_current(
     if segments.is_empty() {
         return Err("this Short has no picture yet".into());
     }
-    let captions: Vec<crate::media::ShortCaption> = sequence
+    Ok(segments)
+}
+
+fn short_captions(sequence: &Sequence) -> Vec<crate::media::ShortCaption> {
+    sequence
         .captions
         .iter()
         .map(|caption| crate::media::ShortCaption {
@@ -2256,7 +2450,18 @@ fn render_current(
             end_ms: caption.end_ms,
             text: caption.text.clone(),
         })
-        .collect();
+        .collect()
+}
+
+fn render_current(
+    state: &AppState,
+    claimed: &Claimed,
+    sequence: &Sequence,
+    output: &Path,
+    report: &mut dyn FnMut(f64),
+) -> Result<(), String> {
+    let segments = short_segments(claimed, sequence)?;
+    let captions = short_captions(sequence);
     let vertical = sequence.aspect_ratio == crate::shorts::ASPECT_VERTICAL;
     state
         .engine
@@ -2269,6 +2474,146 @@ fn render_current(
             report,
         )
         .map_err(|err| err.to_string())
+}
+
+fn render_short_pair(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+    original: &Sequence,
+    tippy: &Sequence,
+    horizontal: &Path,
+    vertical: &Path,
+    report: &mut dyn FnMut(f64),
+) -> Result<(), String> {
+    let segments = short_segments(claimed, original)?;
+    let tippy_segments = short_segments(claimed, tippy)?;
+    let same_editorial = segments.len() == tippy_segments.len()
+        && segments
+            .iter()
+            .zip(tippy_segments.iter())
+            .all(|(left, right)| left.start_ms == right.start_ms && left.end_ms == right.end_ms);
+    if !same_editorial {
+        render_current(state, claimed, original, horizontal, report)?;
+        report(0.5);
+        return render_current(state, claimed, tippy, vertical, report);
+    }
+    let captions = short_captions(original);
+    let plan = vertical_plan_from_director_composition(state, project_id, claimed);
+    state
+        .engine
+        .render_short_pair_with_vertical_plan(
+            &segments,
+            &captions,
+            horizontal,
+            vertical,
+            claimed.has_audio,
+            report,
+            &plan,
+        )
+        .map_err(|err| err.to_string())
+}
+
+/// Resolve vertical Short framing from cached Intelligent Director composition.
+/// Missing/uncertain facecam → fitted (never aggressive center crop).
+fn vertical_plan_from_director_composition(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+) -> crate::media::VerticalShortPlan {
+    use crate::media::{VerticalShortLayout, VerticalShortPlan};
+    let fitted = VerticalShortPlan::default();
+    let root = lock(&state.store).root().to_path_buf();
+    let jobs = crate::canonical::scanner_work_dir(&root, project_id, &claimed.media_id).join("jobs");
+    let Ok(entries) = std::fs::read_dir(&jobs) else {
+        return fitted;
+    };
+    for entry in entries.flatten() {
+        let composition_path = entry.path().join("director-composition.json");
+        if !composition_path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&composition_path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let layout = value
+            .get("desktopLayout")
+            .or_else(|| value.get("layout"))
+            .and_then(|item| item.as_str())
+            .unwrap_or("full");
+        let webcam = value.get("webcam").cloned().unwrap_or(serde_json::Value::Null);
+        let has_facecam = webcam
+            .get("hasFacecam")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(false);
+        let confidence = webcam
+            .get("confidence")
+            .and_then(|item| item.as_str())
+            .unwrap_or("none");
+        let reliable = has_facecam && matches!(confidence, "high" | "medium");
+        if !reliable {
+            return VerticalShortPlan {
+                layout: if layout == "blurred" {
+                    VerticalShortLayout::Blurred
+                } else {
+                    VerticalShortLayout::Fitted
+                },
+                facecam: None,
+                gameplay: None,
+            };
+        }
+        let crop = parse_ratio_rect(webcam.get("crop"));
+        let Some(facecam) = crop else {
+            return fitted;
+        };
+        let gameplay = parse_ratio_rect(value.get("gameplay")).or_else(|| {
+            let (x, y, w, h) = facecam;
+            let right = 1.0 - (x + w);
+            let left = x;
+            let bottom = 1.0 - (y + h);
+            let top = y;
+            if right.max(left) >= bottom.max(top) {
+                if right >= left {
+                    Some((x + w, 0.0, right.max(0.2), 1.0))
+                } else {
+                    Some((0.0, 0.0, left.max(0.2), 1.0))
+                }
+            } else if bottom >= top {
+                Some((0.0, y + h, 1.0, bottom.max(0.2)))
+            } else {
+                Some((0.0, 0.0, 1.0, top.max(0.2)))
+            }
+        });
+        let vertical_layout = match layout {
+            "reaction" => VerticalShortLayout::Reaction,
+            "gameplay" | "gaming" | "gameplay-heavy" => VerticalShortLayout::GameplayFacecam,
+            "balanced" => VerticalShortLayout::Split,
+            "floating" => VerticalShortLayout::GameplayFacecam,
+            "blurred" => VerticalShortLayout::Blurred,
+            _ => VerticalShortLayout::Fitted,
+        };
+        return VerticalShortPlan {
+            layout: vertical_layout,
+            facecam: Some(facecam),
+            gameplay,
+        };
+    }
+    fitted
+}
+
+fn parse_ratio_rect(value: Option<&serde_json::Value>) -> Option<(f64, f64, f64, f64)> {
+    let obj = value?;
+    let x = obj.get("x")?.as_f64()?;
+    let y = obj.get("y")?.as_f64()?;
+    let width = obj.get("width")?.as_f64()?;
+    let height = obj.get("height")?.as_f64()?;
+    if ![x, y, width, height].iter().all(|v| v.is_finite()) || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some((x, y, width, height))
 }
 
 #[cfg(test)]
@@ -2609,7 +2954,9 @@ mod tests {
             .find(|sequence| sequence.variation == "tippy")
             .unwrap();
         assert_ne!(original.sequence_id, tippy.sequence_id);
-        assert_eq!(original.clips.len(), 1);
+        assert_eq!(original.clips.len(), tippy.clips.len());
+        assert!(!original.captions.is_empty());
+        assert_eq!(original.captions.len(), tippy.captions.len());
         assert_eq!(tippy.aspect_ratio, "9:16");
         assert_eq!(tippy.caption_theme, "Bold");
         assert_eq!(tippy.export_preset, "Short 9:16");
@@ -2653,6 +3000,14 @@ mod tests {
             .any(|version| version.label == "Checked the Shorts"));
         let again = ask_tippy(&state, Some(&created.project_id), "Create 4 Shorts");
         assert_eq!(again.message, "Those moments already have Shorts.");
+        let undone = undo_short_change(&state, &created.project_id, &tippy.sequence_id).unwrap();
+        let tippy = undone
+            .sequences
+            .iter()
+            .find(|sequence| sequence.variation == "tippy")
+            .unwrap();
+        // Latest change is crop; first undo restores source aspect.
+        assert_eq!(tippy.aspect_ratio, "source");
         let undone = undo_short_change(&state, &created.project_id, &tippy.sequence_id).unwrap();
         let tippy = undone
             .sequences
@@ -2734,10 +3089,11 @@ mod tests {
         let project = create_project(&state, "Autosave").unwrap();
         let dir = root.join("projects").join(&project.project_id);
         std::fs::write(dir.join("project.json"), b"{not-json").unwrap();
-        let recovered = lock(&state.store)
+        let (recovered, settled) = lock(&state.store)
             .recover_on_launch(&project.project_id)
             .unwrap();
         assert_eq!(recovered.name, "Autosave");
+        assert!(!settled);
         let _ = std::fs::remove_dir_all(root);
     }
 

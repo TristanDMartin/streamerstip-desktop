@@ -310,6 +310,34 @@ export interface FeatureFlags {
   streamerstipReactRoot?: string | null;
 }
 
+export interface CanonicalIntelligenceReadiness {
+  flagEnabled: boolean;
+  sessionAuthorized?: boolean;
+  effectiveEnabled?: boolean;
+  selectedEngine?: 'canonical' | 'scout' | 'blocked' | string;
+  canRun: boolean;
+  scoutFallbackForbidden?: boolean;
+  safeStartupActive?: boolean;
+  speechReady?: boolean;
+  ocrReady?: boolean;
+  visionReady?: boolean;
+  qwenReady?: boolean;
+  scannerCli?: string | null;
+  speechPython?: string | null;
+  ocrPython?: string | null;
+  visionPython?: string | null;
+  directorWorker?: string | null;
+  freeVramMb?: number | null;
+  fasterWhisperModel?: string | null;
+  fasterWhisperModelReady?: boolean;
+  rapidOcrReady?: boolean;
+  siglipReady?: boolean;
+  qwenModelReady?: boolean;
+  degraded?: string[];
+  reasons: string[];
+  blockedReason?: string | null;
+}
+
 export interface AppMeta {
   schemaVersion: number;
   engine: EngineStatus;
@@ -319,6 +347,7 @@ export interface AppMeta {
   previewOrigin: string;
   streamerstipReactRoot?: string | null;
   vodScannerCli?: string | null;
+  canonicalIntelligence?: CanonicalIntelligenceReadiness;
   guardSimulateEnabled?: boolean;
   t1Automation?: boolean;
 }

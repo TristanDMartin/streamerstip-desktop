@@ -154,10 +154,10 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     } else {
         None
     };
-    if args.get(2).map(String::as_str) == Some("job") {
-        crate::guard::admit_media_spawn("sidecar_job")
-            .map_err(|err| format!("guard_refused:{err}"))?;
-    }
+    // Every scanner sidecar spawn is Guard-admitted (job/scan/edit are intensive;
+    // authorize/review/label stay lightweight but still refused under emergency/critical).
+    let admit_kind = sidecar_admit_kind(args.get(2).map(String::as_str));
+    crate::guard::admit_media_spawn(admit_kind).map_err(|err| format!("guard_refused:{err}"))?;
     let mut child = Command::new(program)
         .args(args)
         .env("HF_HUB_OFFLINE", "1")
@@ -362,6 +362,14 @@ pub fn wait(id: &str) -> Result<String, String> {
         }
         drop(map);
         thread::sleep(Duration::from_millis(100));
+    }
+}
+
+pub fn sidecar_admit_kind(command: Option<&str>) -> &'static str {
+    match command {
+        Some("job") | Some("scan") | Some("edit") => "sidecar_job",
+        Some("authorize") | Some("review") | Some("label") => "sidecar_meta",
+        _ => "sidecar_job",
     }
 }
 
@@ -578,5 +586,16 @@ mod tests {
         let parsed = parse_job_options(&args[3..]).unwrap();
         assert_eq!(parsed.audio_track, 0);
         assert_eq!(parsed.owner, "owner_1");
+    }
+
+    #[test]
+    fn every_scanner_command_maps_to_a_guard_admit_kind() {
+        assert_eq!(super::sidecar_admit_kind(Some("job")), "sidecar_job");
+        assert_eq!(super::sidecar_admit_kind(Some("scan")), "sidecar_job");
+        assert_eq!(super::sidecar_admit_kind(Some("edit")), "sidecar_job");
+        assert_eq!(super::sidecar_admit_kind(Some("authorize")), "sidecar_meta");
+        assert_eq!(super::sidecar_admit_kind(Some("review")), "sidecar_meta");
+        assert_eq!(super::sidecar_admit_kind(Some("label")), "sidecar_meta");
+        assert_eq!(super::sidecar_admit_kind(None), "sidecar_job");
     }
 }

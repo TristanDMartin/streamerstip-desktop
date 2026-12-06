@@ -36,6 +36,8 @@ Paths:
 
 Shorts / Moment Scout in this repo use **Rust FFmpeg + optional `whisper-cli`** (`src-tauri/src/shorts.rs`, `scout.rs`, `media.rs`), **not** tippy-media Director.
 
+**Browse Files / New Project (canonical wire):** When `desktop_vod_intelligence` is **true**, `import_video` (Browse, drag-and-drop, and any path that calls it — including OBS recording files imported into a project) uses `plan_import_canonical()` → `probe_media` + `create_thumbnail` + **`canonical_vod_job`**. That job spawns the existing scanner CLI `job` under Tippy Guard (`admit_media_spawn("sidecar_job")`, kill-job registration, emergency-stop tree kill), ingests Recommended / Needs Review / Rejected into the Clip Library, and maps Recommended + Needs Review into project moments (Rejected stay library-only). Rust `transcribe_media` / `scout_moments` are **not** enqueued — one pipeline, no duplicate ASR. When the flag is **false**, legacy `plan_import()` Scout remains. Readiness is exposed as `app_meta.canonicalIntelligence` (CLI + faster-whisper / OCR / vision Python + Director worker paths). Do not grow a second intelligence engine.
+
 **Product rule:** Phase 06 / 06A export should route through tippy-media (sidecar or shared package). Do not grow a second renderer in Rust.
 
 Rust vertical today: center crop only (`scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280` in `media.rs`).
@@ -60,6 +62,10 @@ Rust vertical today: center crop only (`scale=720:1280:force_original_aspect_rat
 ## Local scanner job integration
 
 Point `TIPPY_STREAMERSTIP_REACT_ROOT` (or `streamerstipReactRoot`) at a scanner checkout with `abe7b2ef` or a compatible descendant. Enable `desktopVodIntelligence` locally. Keep the existing scanner dependencies and cached models available. The VOD panel accepts one authorized local recording, an output folder outside the recording folder, and a zero-based audio track. Its Process or resume action uses the same scanner identity and checkpoints when the source and options are unchanged.
+
+**Preview tippy-runtime provision (no new package manager):** `scripts/windows/provision-canonical-runtime.ps1` junctions approved `tippy-vod-tools` speech/OCR/vision venvs, Hugging Face hub caches, and the scanner engine into `tippy-runtime` (plus whisper via `provision-whisper-runtime.ps1`). Verify with `verify-canonical-clean-install.ps1` (import-only). Isolated Preview flag: `enable-preview-canonical-flag.ps1` / `launch-preview-canonical.ps1` writes `desktopVodIntelligence=true` only under `%LOCALAPPDATA%\Tippy Studio Preview Canonical`. Production flag default remains false.
+
+**SAFE_STARTUP + session auth:** Keep `TIPPY_SAFE_STARTUP=1`. Canonical Browse requires process-local `TIPPY_CANONICAL_SESSION_AUTHORIZE=1`, which asks Tippy Guard to admit `canonical_session` (still subject to crash/emergency/High/Critical/resource limits). This never rewrites production `flags.json`. If authorization fails, Browse fails closed with the blocked reason — no silent Scout fallback. Preflight: `scripts/windows/preflight-canonical-t3.ps1` reads `canonical-preflight.json` (effective flags + selected engine) before any recording import.
 
 This is a bridge to the existing engine. Scanner job reports remain in the chosen work folder. The Tauri bridge indexes completed manifests when the source identity, owner and audio track match. Library exports use the existing Director renderer and are indexed with probed orientation. Windows runtime acceptance is pending. No PowerShell shell code or additional model was copied into the product.
 

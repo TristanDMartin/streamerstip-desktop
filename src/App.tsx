@@ -244,7 +244,11 @@ export function App() {
     try {
       const opened = await openProject(projectId);
       setProject(opened);
-      setRoute({ name: "home" });
+      setRoute(
+        opened.moments.length > 0
+          ? { name: "project", projectId }
+          : { name: "home" },
+      );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -898,7 +902,9 @@ export function App() {
               }}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
               onOpenProject={() => {
-                if (project) setRoute({ name: "home" });
+                if (project) {
+                  setRoute({ name: "project", projectId: project.projectId });
+                }
               }}
               onOpenLibrary={() => setRoute({ name: "library", filter: "all" })}
               onOpenApprovals={() => setRoute({ name: "review" })}

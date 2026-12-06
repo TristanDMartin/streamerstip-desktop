@@ -2,6 +2,8 @@ mod account;
 mod actions;
 mod ai;
 mod atomic;
+mod canonical;
+pub mod packaged_runtime;
 mod editor;
 mod error;
 mod flags;
@@ -26,10 +28,11 @@ mod speech;
 mod team;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
+use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -52,6 +55,7 @@ struct AppMeta {
     preview_origin: String,
     streamerstip_react_root: Option<String>,
     vod_scanner_cli: Option<String>,
+    canonical_intelligence: crate::canonical::CanonicalReadiness,
     /// True when TIPPY_GUARD_SIMULATE enables test-only emergency injection.
     guard_simulate_enabled: bool,
     /// True when TIPPY_T1_AUTOMATION enables idle Preview automation helpers.
@@ -84,6 +88,7 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         preview_origin: state.preview_origin.clone(),
         streamerstip_react_root: react_root,
         vod_scanner_cli,
+        canonical_intelligence: canonical::readiness(&state.flags),
         guard_simulate_enabled: guard_simulate_allowed(),
         t1_automation: matches!(
             std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
@@ -791,6 +796,60 @@ fn data_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(app.path().app_data_dir()?)
 }
 
+fn write_canonical_preflight(dir: &Path, state: &AppState) {
+    let ready = canonical::readiness(&state.flags);
+    let guard_state = guard::load_state(dir);
+    let snap = guard::snapshot_dto(&guard_state);
+    let payload = json!({
+        "schemaVersion": 1,
+        "at": project::now_iso(),
+        "safeStartup": matches!(
+            std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        ),
+        "sessionAuthorizeEnv": matches!(
+            std::env::var("TIPPY_CANONICAL_SESSION_AUTHORIZE").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        ),
+        "effectiveFlags": {
+            "desktopVodIntelligence": state.flags.desktop_vod_intelligence
+        },
+        "canonicalIntelligence": ready,
+        "selectedEngine": ready.selected_engine,
+        "guard": {
+            "profile": snap.profile,
+            "level": snap.level,
+            "processingAllowed": snap.processing_allowed,
+            "intensiveBlocked": snap.intensive_blocked,
+            "crashRecovery": snap.crash_recovery,
+            "emergencyActive": snap.emergency_active,
+            "restartLoopBlocked": snap.restart_loop_blocked,
+            "pressureLevel": snap.pressure_level,
+            "sessionAuthorized": guard::is_canonical_session_authorized(),
+            "admitKind": guard::CANONICAL_SESSION_ADMIT_KIND
+        },
+        "dependencies": {
+            "scannerCli": ready.scanner_cli,
+            "speechPython": ready.speech_python,
+            "ocrPython": ready.ocr_python,
+            "visionPython": ready.vision_python,
+            "directorWorker": ready.director_worker,
+            "speechReady": ready.speech_ready,
+            "ocrReady": ready.ocr_ready,
+            "visionReady": ready.vision_ready,
+            "qwenReady": ready.qwen_ready
+        }
+    });
+    let path = dir.join("canonical-preflight.json");
+    if let Err(err) = crate::atomic::write_json(&path, &payload) {
+        log::log_line(
+            &state.log_path,
+            "warn",
+            &format!("failed to write {}: {err}", path.display()),
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -807,15 +866,73 @@ pub fn run() {
                 std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
                 Ok("1") | Ok("true") | Ok("TRUE")
             );
+            let session_authorize = matches!(
+                std::env::var("TIPPY_CANONICAL_SESSION_AUTHORIZE").as_deref(),
+                Ok("1") | Ok("true") | Ok("TRUE")
+            );
             if safe_startup {
+                // Keep crash-safe defaults: never auto-enable from flags.json alone.
                 state.flags.desktop_vod_intelligence = false;
                 log::log_line(
                     &state.log_path,
                     "info",
                     "TIPPY_SAFE_STARTUP: intensive VOD intelligence disabled until manually enabled",
                 );
+                if session_authorize {
+                    match guard::authorize_canonical_session() {
+                        Ok(()) => {
+                            // Process-local only — does not rewrite flags.json / production defaults.
+                            state.flags.desktop_vod_intelligence = true;
+                            log::log_line(
+                                &state.log_path,
+                                "info",
+                                "Tippy Guard admitted canonical session authorization for this Preview process",
+                            );
+                        }
+                        Err(err) => {
+                            guard::mark_canonical_session_blocked(&err);
+                            log::log_line(
+                                &state.log_path,
+                                "warn",
+                                &format!(
+                                    "Canonical session authorization blocked (no Scout fallback while requested): {err}"
+                                ),
+                            );
+                        }
+                    }
+                }
             } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
                 state.flags.desktop_vod_intelligence = true;
+            } else if session_authorize {
+                match guard::authorize_canonical_session() {
+                    Ok(()) => {
+                        state.flags.desktop_vod_intelligence = true;
+                        log::log_line(
+                            &state.log_path,
+                            "info",
+                            "Tippy Guard admitted canonical session authorization for this process",
+                        );
+                    }
+                    Err(err) => {
+                        guard::mark_canonical_session_blocked(&err);
+                        log::log_line(
+                            &state.log_path,
+                            "warn",
+                            &format!("Canonical session authorization blocked: {err}"),
+                        );
+                    }
+                }
+            }
+            write_canonical_preflight(&dir, &state);
+            if matches!(
+                std::env::var("TIPPY_CANONICAL_PREFLIGHT").as_deref(),
+                Ok("1") | Ok("true") | Ok("TRUE")
+            ) {
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    "TIPPY_CANONICAL_PREFLIGHT: wrote canonical-preflight.json (no recording import)",
+                );
             }
             match preview::serve(dir) {
                 Ok(origin) => {

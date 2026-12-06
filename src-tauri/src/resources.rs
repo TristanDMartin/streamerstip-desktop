@@ -159,14 +159,21 @@ pub fn append_decision(path: &Path, line: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Canonical used-% from total and Available bytes (Windows Available MBytes /
+/// GlobalMemoryStatusEx.ullAvailPhys, Linux MemAvailable). Never use "Free"
+/// / FreeVisibleMemorySize — that falsely reads ~100% under cache pressure.
+pub fn memory_percent_from_available_bytes(total_bytes: u64, available_bytes: u64) -> Option<f64> {
+    if total_bytes == 0 {
+        return None;
+    }
+    let used = total_bytes.saturating_sub(available_bytes) as f64;
+    Some((used / total_bytes as f64) * 100.0)
+}
+
 pub fn memory_percent_from_meminfo(text: &str) -> Option<f64> {
     let total = meminfo_kb(text, "MemTotal:")?;
     let available = meminfo_kb(text, "MemAvailable:")?;
-    if total == 0 {
-        return None;
-    }
-    let used = total.saturating_sub(available);
-    Some((used as f64) / (total as f64) * 100.0)
+    memory_percent_from_available_bytes(total.saturating_mul(1024), available.saturating_mul(1024))
 }
 
 pub fn cpu_percent_from_stat(previous: &str, current: &str) -> Option<f64> {
@@ -234,8 +241,9 @@ fn windows_memory_sample() -> Option<WindowsMemorySample> {
         if GlobalMemoryStatusEx(&mut status) == 0 || status.total_phys == 0 {
             return None;
         }
-        let used = status.total_phys.saturating_sub(status.avail_phys) as f64;
-        let memory_percent = (used / status.total_phys as f64) * 100.0;
+        // ullAvailPhys matches Performance Counter "Available MBytes" (not Free).
+        let memory_percent =
+            memory_percent_from_available_bytes(status.total_phys, status.avail_phys)?;
         let avail_phys_mb = status.avail_phys as f64 / (1024.0 * 1024.0);
         let commit_percent = if status.total_page_file > 0 {
             let commit_used = status.total_page_file.saturating_sub(status.avail_page_file) as f64;
@@ -502,7 +510,8 @@ fn powershell_number(script: &str) -> Option<f64> {
 mod tests {
     use super::{
         append_decision, classify_pressure, cpu_percent_from_cp_time, cpu_percent_from_stat,
-        memory_percent_from_meminfo, parse_nvidia_smi, PressureBand,
+        memory_percent_from_available_bytes, memory_percent_from_meminfo, parse_nvidia_smi,
+        PressureBand,
     };
 
     #[test]
@@ -518,6 +527,47 @@ mod tests {
         let mac_after = "20 0 20 100 0";
         let mac_cpu = cpu_percent_from_cp_time(mac_before, mac_after).unwrap();
         assert!((mac_cpu - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn available_bytes_formula_matches_available_mb_not_free() {
+        // 32 GiB total with ~20 GiB Available (T2 host-like) → ~37.5% used.
+        let total = 32u64 * 1024 * 1024 * 1024;
+        let available = 20u64 * 1024 * 1024 * 1024;
+        let percent = memory_percent_from_available_bytes(total, available).unwrap();
+        assert!((percent - 37.5).abs() < 0.01);
+        assert_eq!(
+            classify_pressure(Some(percent), Some(27.0), Some(20_480.0)),
+            PressureBand::Normal
+        );
+        // "Free"/FreeVisibleMemorySize can look nearly empty while Available is healthy.
+        let freeish = 64u64 * 1024 * 1024;
+        let false_percent = memory_percent_from_available_bytes(total, freeish).unwrap();
+        assert!(false_percent > 99.0);
+        assert_eq!(
+            classify_pressure(Some(false_percent), Some(false_percent), Some(64.0)),
+            PressureBand::Critical
+        );
+    }
+
+    #[test]
+    fn genuine_low_available_memory_still_triggers_critical() {
+        let total = 32u64 * 1024 * 1024 * 1024;
+        let available = 1024u64 * 1024 * 1024; // 1 GiB Available
+        let percent = memory_percent_from_available_bytes(total, available).unwrap();
+        assert!(percent > 92.0);
+        assert_eq!(
+            classify_pressure(Some(percent), Some(percent), Some(1024.0)),
+            PressureBand::Critical
+        );
+        assert_eq!(
+            classify_pressure(Some(50.0), Some(50.0), Some(1_000.0)),
+            PressureBand::Critical
+        );
+        assert_eq!(
+            classify_pressure(Some(50.0), Some(50.0), Some(2_000.0)),
+            PressureBand::High
+        );
     }
 
     #[test]

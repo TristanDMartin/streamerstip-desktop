@@ -77,6 +77,30 @@ pub fn plan_import() -> Vec<TaskNode> {
     ]
 }
 
+/// Canonical Browse import: probe + thumb only, then one tippy-vod-scanner job.
+/// No Rust Whisper / scout_moments — avoids duplicate transcription and dual pipelines.
+pub fn plan_import_canonical() -> Vec<TaskNode> {
+    vec![
+        node("probe", "probe_media", "media_analyst", vec![]),
+        node("thumb", "create_thumbnail", "media_analyst", vec!["probe"]),
+        node(
+            "canonical",
+            "canonical_vod_job",
+            "vod_intelligence",
+            vec!["probe"],
+        ),
+    ]
+}
+
+pub fn plan_has_scout(plan: &[TaskNode]) -> bool {
+    plan.iter().any(|node| node.action_id == "scout_moments")
+}
+
+pub fn plan_has_canonical(plan: &[TaskNode]) -> bool {
+    plan.iter()
+        .any(|node| node.action_id == "canonical_vod_job")
+}
+
 /// On-demand full/compatible proxy — never part of default import for multi-hour VODs.
 pub fn plan_proxy_on_demand() -> Vec<TaskNode> {
     vec![node(
@@ -100,6 +124,7 @@ pub fn is_intensive_discovery(action_id: &str) -> bool {
             | "detect_scenes"
             | "transcribe_media"
             | "scout_moments"
+            | "canonical_vod_job"
             | "create_short"
             | "create_export"
             | "package_content"
@@ -700,6 +725,21 @@ mod tests {
         assert!(plan_goal("make shorts").is_err());
         let (scouted, _) = authorize("scout_moments", PrivacyMode::LocalFirst);
         assert_eq!(scouted, PermissionDecision::Allowed);
+    }
+
+    #[test]
+    fn canonical_import_excludes_scout_and_duplicate_asr() {
+        let plan = plan_import_canonical();
+        assert!(plan_has_canonical(&plan));
+        assert!(!plan_has_scout(&plan));
+        assert!(!plan
+            .iter()
+            .any(|node| node.action_id == "transcribe_media"));
+        assert!(!plan.iter().any(|node| node.action_id == "extract_audio"));
+        assert!(!import_includes_full_proxy(&plan));
+        let scout = plan_import();
+        assert!(plan_has_scout(&scout));
+        assert!(!plan_has_canonical(&scout));
     }
 
     #[test]

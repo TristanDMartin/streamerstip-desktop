@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ResourceSample } from './resourceMonitor'
 import {
+  CANONICAL_IMPORT_STAGES,
   DEFAULT_IMPORT_STAGES,
   acknowledgeEmergency,
   buildGuardSnapshot,
@@ -50,6 +51,16 @@ test('default import excludes full proxy; size alone does not defer', () => {
   assert.equal(isIntensiveImportJob('extract_audio'), true)
   assert.equal(isIntensiveImportJob('probe_media'), false)
   assert.equal(stageFromJobType('create_proxy'), 'proxy')
+})
+
+test('canonical import is one scanner job without scout or duplicate asr', () => {
+  assert.equal(importIncludesFullProxy(CANONICAL_IMPORT_STAGES), false)
+  const stages: string[] = [...CANONICAL_IMPORT_STAGES]
+  assert.ok(stages.includes('canonical_vod_job'))
+  assert.equal(stages.includes('scout_moments'), false)
+  assert.equal(stages.includes('transcribe_media'), false)
+  assert.equal(isIntensiveImportJob('canonical_vod_job'), true)
+  assert.equal(stageFromJobType('canonical_vod_job'), 'visual_nomination')
 })
 
 test('simulated critical telemetry triggers emergency stop without UI confirm', () => {

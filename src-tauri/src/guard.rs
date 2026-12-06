@@ -1,7 +1,8 @@
 //! Tippy Guard persistence + emergency stop (backend-owned, UI-independent).
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +17,14 @@ use crate::sidecar::{self, ProcessKillResult};
 pub const GUARD_STATE_FILE: &str = "tippy-guard-state.json";
 pub const GUARD_SCHEMA: u32 = 1;
 pub const MAX_CRASH_RESTARTS: u32 = 3;
+pub const CANONICAL_SESSION_ADMIT_KIND: &str = "canonical_session";
 
 static RUNTIME_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Process-local only: never written into flags.json / production config.
+static CANONICAL_SESSION_AUTHORIZED: AtomicBool = AtomicBool::new(false);
+static CANONICAL_SESSION_BLOCK_REASON: Mutex<Option<String>> = Mutex::new(None);
+/// When true, Browse must not silently fall back to Rust Scout.
+static CANONICAL_SCOUT_FALLBACK_FORBIDDEN: AtomicBool = AtomicBool::new(false);
 
 pub fn set_runtime_data_dir(path: PathBuf) {
     let _ = RUNTIME_DATA_DIR.set(path);
@@ -25,6 +32,104 @@ pub fn set_runtime_data_dir(path: PathBuf) {
 
 pub fn runtime_data_dir() -> Option<&'static Path> {
     RUNTIME_DATA_DIR.get().map(PathBuf::as_path)
+}
+
+pub fn is_canonical_session_authorized() -> bool {
+    CANONICAL_SESSION_AUTHORIZED.load(Ordering::SeqCst)
+}
+
+pub fn canonical_scout_fallback_forbidden() -> bool {
+    CANONICAL_SCOUT_FALLBACK_FORBIDDEN.load(Ordering::SeqCst)
+        || is_canonical_session_authorized()
+}
+
+pub fn canonical_session_block_reason() -> Option<String> {
+    CANONICAL_SESSION_BLOCK_REASON
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+pub fn clear_canonical_session(reason: &str) {
+    CANONICAL_SESSION_AUTHORIZED.store(false, Ordering::SeqCst);
+    // Keep scout_fallback_forbidden sticky: once canonical was requested this
+    // process, crash/emergency must not re-enable silent Scout fallback.
+    if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
+        *slot = Some(reason.to_string());
+    }
+}
+
+/// Explicit, session-scoped Preview authorization for canonical intelligence.
+/// Keeps TIPPY_SAFE_STARTUP intact: this never writes flags.json and still
+/// requires intensive Guard admission (pressure / crash / emergency / limits).
+pub fn authorize_canonical_session() -> Result<(), String> {
+    authorize_canonical_session_at(runtime_data_dir())
+}
+
+pub fn authorize_canonical_session_at(data_dir: Option<&Path>) -> Result<(), String> {
+    // Request is active for this process until auth succeeds or crash clears it.
+    CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(true, Ordering::SeqCst);
+    if let Some(data_dir) = data_dir {
+        let state = load_state(data_dir);
+        let snap = snapshot_dto(&state);
+        if snap.restart_loop_blocked {
+            let reason = snap
+                .last_issue
+                .unwrap_or_else(|| "Tippy Guard restart-loop lock is active.".into());
+            mark_canonical_session_blocked(&reason);
+            return Err(reason);
+        }
+        if snap.crash_recovery || snap.emergency_active {
+            let reason = snap.last_issue.unwrap_or_else(|| {
+                "Tippy Guard crash recovery / emergency lock blocks canonical session auth.".into()
+            });
+            mark_canonical_session_blocked(&reason);
+            return Err(reason);
+        }
+        // Honor persisted High/Critical before spawn admit.
+        if matches!(snap.pressure_level.as_str(), "high" | "critical") || snap.intensive_blocked {
+            let reason = format!(
+                "Tippy Guard refused canonical session auth (pressure={}, intensive_blocked={}).",
+                snap.pressure_level, snap.intensive_blocked
+            );
+            mark_canonical_session_blocked(&reason);
+            return Err(reason);
+        }
+    }
+    if let Err(err) = admit_media_spawn(CANONICAL_SESSION_ADMIT_KIND) {
+        mark_canonical_session_blocked(&err);
+        return Err(err);
+    }
+    CANONICAL_SESSION_AUTHORIZED.store(true, Ordering::SeqCst);
+    CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(true, Ordering::SeqCst);
+    if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
+        *slot = None;
+    }
+    Ok(())
+}
+
+/// Mark that canonical was requested this session but could not be authorized.
+pub fn mark_canonical_session_blocked(reason: &str) {
+    CANONICAL_SESSION_AUTHORIZED.store(false, Ordering::SeqCst);
+    CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(true, Ordering::SeqCst);
+    if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
+        *slot = Some(reason.to_string());
+    }
+}
+
+#[cfg(test)]
+pub fn reset_canonical_session_for_test() {
+    CANONICAL_SESSION_AUTHORIZED.store(false, Ordering::SeqCst);
+    CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(false, Ordering::SeqCst);
+    if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
+        *slot = None;
+    }
+}
+
+#[cfg(test)]
+pub fn canonical_session_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 fn default_pressure_level() -> String {
@@ -153,6 +258,11 @@ pub fn on_crash_safe_startup(data_dir: &Path, recovered_projects: usize) -> Guar
     let _ = apply_env_profile(&mut state);
     state.updated_at = now_iso();
     let _ = save_state(data_dir, &state);
+    if state.crash_recovery || state.restart_loop_blocked || state.emergency_active {
+        clear_canonical_session(
+            "Tippy Guard crash-safe startup cleared canonical session authorization.",
+        );
+    }
     state
 }
 
@@ -218,6 +328,7 @@ pub fn emergency_stop(
                     | "detect_scenes"
                     | "transcribe_media"
                     | "scout_moments"
+                    | "canonical_vod_job"
                     | "create_short"
                     | "create_export"
                     | "package_content"
@@ -236,6 +347,7 @@ pub fn emergency_stop(
     state.last_emergency_at = Some(now_iso());
     state.updated_at = now_iso();
     save_state(data_dir, &state)?;
+    clear_canonical_session(&format!("emergency stop: {issue}"));
     Ok((state, kills))
 }
 
@@ -380,11 +492,15 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
 }
 
 fn is_lightweight_media(kind: &str) -> bool {
-    matches!(kind, "ffprobe" | "probe" | "thumbnail" | "create_thumbnail")
+    matches!(
+        kind,
+        "ffprobe" | "probe" | "thumbnail" | "create_thumbnail" | "sidecar_meta"
+    )
 }
 
 pub fn stage_timeout_ms(job_type: &str) -> u64 {
     match job_type {
+        "canonical_vod_job" => 30 * 60 * 1000,
         "transcribe_media" | "create_proxy" | "extract_audio" => 15 * 60 * 1000,
         _ => 3 * 60 * 1000,
     }
@@ -558,6 +674,28 @@ mod tests {
     }
 
     #[test]
+    fn critical_available_memory_pressure_still_blocks_intensive() {
+        // Production admit_media_spawn classifies live avail_phys; persisted
+        // critical mirrors that band and must keep intensive work refused.
+        let state = GuardPersistedState {
+            pressure_level: "critical".into(),
+            ..GuardPersistedState::default()
+        };
+        let snap = snapshot_dto(&state);
+        assert_eq!(snap.level, "critical");
+        assert!(snap.intensive_blocked);
+        assert!(!snap.processing_allowed);
+        assert!(!snap.crash_recovery);
+        let live = crate::resources::classify_pressure(
+            Some(96.8),
+            Some(96.8),
+            Some(1_024.0),
+        );
+        assert_eq!(live, crate::resources::PressureBand::Critical);
+        assert!(snap.intensive_blocked);
+    }
+
+    #[test]
     fn env_resource_profile_overrides_default_on_startup() {
         let dir = std::env::temp_dir().join(format!(
             "tippy-guard-env-{}",
@@ -648,5 +786,43 @@ mod tests {
         assert!(snap.intensive_blocked);
         assert!(!snap.processing_allowed);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_startup_session_auth_still_requires_guard_admit() {
+        let _lock = canonical_session_test_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-session-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut state = GuardPersistedState::default();
+        state.crash_recovery = true;
+        state.emergency_active = true;
+        state.last_issue = Some("crash lock".into());
+        save_state(&dir, &state).unwrap();
+        reset_canonical_session_for_test();
+        let err = authorize_canonical_session_at(Some(dir.as_path()))
+            .expect_err("crash lock must refuse session auth");
+        assert!(err.to_lowercase().contains("crash") || err.to_lowercase().contains("emergency"));
+        assert!(!is_canonical_session_authorized());
+        assert!(canonical_scout_fallback_forbidden());
+        assert!(canonical_session_block_reason().is_some());
+        reset_canonical_session_for_test();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blocked_canonical_session_forbids_scout_fallback() {
+        let _lock = canonical_session_test_lock();
+        reset_canonical_session_for_test();
+        mark_canonical_session_blocked("deps missing");
+        assert!(!is_canonical_session_authorized());
+        assert!(canonical_scout_fallback_forbidden());
+        assert_eq!(
+            canonical_session_block_reason().as_deref(),
+            Some("deps missing")
+        );
+        reset_canonical_session_for_test();
     }
 }

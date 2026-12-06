@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OfflinePayload,
     [Parameter(Mandatory)][string]$OutputDir,
@@ -106,6 +106,10 @@ foreach ($entry in 'bin', 'python', 'models') {
     & robocopy.exe (Join-Path $payload $entry) (Join-Path $runtime $entry) /E /XJ /R:1 /W:1 /NP /NFL /NDL /NJH /NJS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Could not stage $entry from the offline payload." }
 }
+# Scout/Shorts whisper.cpp — required in tippy-runtime (payload, host copy, or download).
+& (Join-Path $PSScriptRoot 'provision-whisper-runtime.ps1') -RuntimeRoot $runtime
+if ($LASTEXITCODE) { throw "Could not provision whisper.cpp into tippy-runtime (exit $LASTEXITCODE)." }
+Write-Host "Staged Scout whisper-cli + ggml-tiny.en.bin into tippy-runtime."
 $node = Join-Path $runtime 'bin/node.exe'
 if (Test-Path -LiteralPath (Join-Path $payload 'THIRD_PARTY_NOTICES.txt')) {
     Copy-Item -LiteralPath (Join-Path $payload 'THIRD_PARTY_NOTICES.txt') -Destination $runtime
