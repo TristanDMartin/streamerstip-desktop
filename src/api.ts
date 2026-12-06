@@ -29,6 +29,9 @@ export interface HostResourcesReading {
   vramTotalMb: number | null;
   vramUsedMb: number | null;
   encoderUtilPercent: number | null;
+  availPhysMb?: number | null;
+  commitPercent?: number | null;
+  memoryMeasured?: boolean;
 }
 
 export function hostResources(): Promise<HostResourcesReading> {
@@ -45,6 +48,7 @@ export interface BackendGuardSnapshot {
   policy: string;
   profile: string;
   level: string;
+  pressureLevel?: string;
   crashRecovery: boolean;
   emergencyActive: boolean;
   processingAllowed: boolean;

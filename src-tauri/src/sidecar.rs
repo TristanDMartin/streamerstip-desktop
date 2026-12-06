@@ -28,10 +28,87 @@ pub fn register_external_worker(pid: u32) {
     if pid == 0 {
         return;
     }
+    assign_to_kill_job(pid);
     if let Ok(mut map) = external_pids().lock() {
         map.insert(pid, ());
     }
 }
+
+#[cfg(windows)]
+fn assign_to_kill_job(pid: u32) {
+    use std::ptr;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attr: *mut std::ffi::c_void, name: *const u16) -> *mut std::ffi::c_void;
+        fn SetInformationJobObject(
+            job: *mut std::ffi::c_void,
+            info_class: u32,
+            info: *mut std::ffi::c_void,
+            length: u32,
+        ) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn AssignProcessToJobObject(
+            job: *mut std::ffi::c_void,
+            process: *mut std::ffi::c_void,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic: [u8; 48],
+        io_info: [u8; 32],
+        max_process_memory: usize,
+        max_job_memory: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job_ptr = *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
+        if job.is_null() {
+            return 0;
+        }
+        let mut info = JobObjectExtendedLimitInformation {
+            basic: [0; 48],
+            io_info: [0; 32],
+            max_process_memory: 0,
+            max_job_memory: 0,
+            peak_process_memory: 0,
+            peak_job_memory: 0,
+        };
+        // BasicLimitInformation.LimitFlags at offset 16 on x64 for JOBOBJECT_BASIC_LIMIT_INFORMATION
+        // We set LimitFlags via the first u32 after two usize fields in BASIC_LIMIT — use raw bytes.
+        // Simpler portable approach: store LimitFlags at byte offset 16.
+        let flags_offset = 16usize;
+        let flags: u32 = 0x2000; // KILL_ON_JOB_CLOSE
+        info.basic[flags_offset..flags_offset + 4].copy_from_slice(&flags.to_le_bytes());
+        // JobObjectExtendedLimitInformation = 9
+        let _ = SetInformationJobObject(
+            job,
+            9,
+            &mut info as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+        );
+        job as usize
+    });
+    if job_ptr == 0 || pid == 0 {
+        return;
+    }
+    unsafe {
+        // PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_DUP_HANDLE | SYNCHRONIZE ≈ 0x1F0FFF is overkill;
+        // PROCESS_ALL_ACCESS varies — use 0x1FFFFF
+        let process = OpenProcess(0x1F0FFF, 0, pid);
+        if process.is_null() {
+            return;
+        }
+        let _ = AssignProcessToJobObject(job_ptr as *mut std::ffi::c_void, process);
+        let _ = CloseHandle(process);
+    }
+}
+
+#[cfg(not(windows))]
+fn assign_to_kill_job(_pid: u32) {}
 
 pub fn unregister_external_worker(pid: u32) {
     if let Ok(mut map) = external_pids().lock() {
@@ -77,6 +154,10 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     } else {
         None
     };
+    if args.get(2).map(String::as_str) == Some("job") {
+        crate::guard::admit_media_spawn("sidecar_job")
+            .map_err(|err| format!("guard_refused:{err}"))?;
+    }
     let mut child = Command::new(program)
         .args(args)
         .env("HF_HUB_OFFLINE", "1")
@@ -86,6 +167,9 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "sidecar_failed".to_string())?;
+    let pid = child.id();
+    assign_to_kill_job(pid);
+    register_external_worker(pid);
     let mut stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let progress = Arc::new(Mutex::new(None));

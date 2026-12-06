@@ -25,13 +25,115 @@ pub struct HostResources {
     pub vram_total_mb: Option<f64>,
     pub vram_used_mb: Option<f64>,
     pub encoder_util_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avail_phys_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_percent: Option<f64>,
+    #[serde(default)]
+    pub memory_measured: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PressureBand {
+    Normal,
+    Elevated,
+    High,
+    Critical,
+}
+
+impl PressureBand {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Elevated => "elevated",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+/// Headroom-aware bands. Leaves room for Windows + OBS before critical.
+pub fn classify_pressure(
+    memory_percent: Option<f64>,
+    commit_percent: Option<f64>,
+    avail_phys_mb: Option<f64>,
+) -> PressureBand {
+    let mem = memory_percent.unwrap_or(0.0);
+    let commit = commit_percent.unwrap_or(0.0);
+    let avail = avail_phys_mb.unwrap_or(f64::MAX);
+    if mem >= 92.0 || commit >= 94.0 || avail < 1536.0 {
+        return PressureBand::Critical;
+    }
+    if mem >= 88.0 || commit >= 90.0 || avail < 2560.0 {
+        return PressureBand::High;
+    }
+    if mem >= 80.0 || commit >= 85.0 || avail < 4096.0 {
+        return PressureBand::Elevated;
+    }
+    PressureBand::Normal
 }
 
 pub fn read_host_metrics() -> HostResources {
     let mut sample = read_nvidia();
-    sample.memory_percent = read_memory_percent();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(win) = windows_memory_sample() {
+            sample.memory_percent = Some(win.memory_percent);
+            sample.avail_phys_mb = Some(win.avail_phys_mb);
+            sample.commit_percent = Some(win.commit_percent);
+            sample.memory_measured = true;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        sample.memory_percent = read_memory_percent();
+        sample.memory_measured = sample.memory_percent.is_some();
+        sample.commit_percent = None;
+        sample.avail_phys_mb = None;
+    }
     sample.cpu_percent = read_cpu_percent();
     sample
+}
+
+/// Backend-authored native sample line for resource-monitor.jsonl (no not_measured).
+pub fn native_monitor_line(sample: &HostResources, band: PressureBand) -> String {
+    let phase = match band {
+        PressureBand::Normal | PressureBand::Elevated => "running",
+        PressureBand::High | PressureBand::Critical => "suspended",
+    };
+    let critical = band == PressureBand::Critical;
+    let suspend = matches!(band, PressureBand::High | PressureBand::Critical);
+    let reasons = match band {
+        PressureBand::Normal => "[]".to_string(),
+        PressureBand::Elevated => "[\"elevated_pressure\"]".to_string(),
+        PressureBand::High => "[\"high_pressure\"]".to_string(),
+        PressureBand::Critical => "[\"critical_memory\"]".to_string(),
+    };
+    format!(
+        "{{\"policy\":\"tippy.resource-monitor.v1\",\"phase\":\"{phase}\",\"suspendProcessing\":{suspend},\"criticalPressure\":{critical},\"reasons\":{reasons},\"atMs\":{},\"memoryPercent\":{},\"commitPercent\":{},\"availPhysMb\":{},\"memoryMeasured\":{},\"pressureBand\":\"{}\",\"obsProcessDetected\":false,\"renderLagFrames\":null,\"encodingLagFrames\":null,\"networkDroppedFrames\":null,\"networkCondition\":null}}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0),
+        sample
+            .memory_percent
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "null".into()),
+        sample
+            .commit_percent
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "null".into()),
+        sample
+            .avail_phys_mb
+            .map(|v| format!("{v:.1}"))
+            .unwrap_or_else(|| "null".into()),
+        if sample.memory_measured {
+            "true"
+        } else {
+            "false"
+        },
+        band.as_str(),
+    )
 }
 
 pub fn append_decision(path: &Path, line: &str) -> Result<(), String> {
@@ -102,6 +204,50 @@ fn empty_host() -> HostResources {
         vram_total_mb: None,
         vram_used_mb: None,
         encoder_util_percent: None,
+        avail_phys_mb: None,
+        commit_percent: None,
+        memory_measured: false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsMemorySample {
+    memory_percent: f64,
+    avail_phys_mb: f64,
+    commit_percent: f64,
+}
+
+#[cfg(target_os = "windows")]
+fn windows_memory_sample() -> Option<WindowsMemorySample> {
+    unsafe {
+        let mut status = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        if GlobalMemoryStatusEx(&mut status) == 0 || status.total_phys == 0 {
+            return None;
+        }
+        let used = status.total_phys.saturating_sub(status.avail_phys) as f64;
+        let memory_percent = (used / status.total_phys as f64) * 100.0;
+        let avail_phys_mb = status.avail_phys as f64 / (1024.0 * 1024.0);
+        let commit_percent = if status.total_page_file > 0 {
+            let commit_used = status.total_page_file.saturating_sub(status.avail_page_file) as f64;
+            (commit_used / status.total_page_file as f64) * 100.0
+        } else {
+            memory_percent
+        };
+        Some(WindowsMemorySample {
+            memory_percent,
+            avail_phys_mb,
+            commit_percent,
+        })
     }
 }
 
@@ -178,54 +324,27 @@ extern "system" {
     fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
 }
 
-#[cfg(target_os = "windows")]
 fn windows_memory_percent() -> Option<f64> {
-    unsafe {
-        let mut status = MemoryStatusEx {
-            length: std::mem::size_of::<MemoryStatusEx>() as u32,
-            memory_load: 0,
-            total_phys: 0,
-            avail_phys: 0,
-            total_page_file: 0,
-            avail_page_file: 0,
-            total_virtual: 0,
-            avail_virtual: 0,
-            avail_extended_virtual: 0,
-        };
-        if GlobalMemoryStatusEx(&mut status) == 0 || status.total_phys == 0 {
-            return None;
-        }
-        let used = status.total_phys.saturating_sub(status.avail_phys) as f64;
-        Some((used / status.total_phys as f64) * 100.0)
+    #[cfg(target_os = "windows")]
+    {
+        return windows_memory_sample().map(|sample| sample.memory_percent);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
     }
 }
 
 /// Commit-charge pressure (page file) — catches thrash before physical RAM alone does.
-#[cfg(target_os = "windows")]
 pub fn windows_commit_percent() -> Option<f64> {
-    unsafe {
-        let mut status = MemoryStatusEx {
-            length: std::mem::size_of::<MemoryStatusEx>() as u32,
-            memory_load: 0,
-            total_phys: 0,
-            avail_phys: 0,
-            total_page_file: 0,
-            avail_page_file: 0,
-            total_virtual: 0,
-            avail_virtual: 0,
-            avail_extended_virtual: 0,
-        };
-        if GlobalMemoryStatusEx(&mut status) == 0 || status.total_page_file == 0 {
-            return None;
-        }
-        let used = status.total_page_file.saturating_sub(status.avail_page_file) as f64;
-        Some((used / status.total_page_file as f64) * 100.0)
+    #[cfg(target_os = "windows")]
+    {
+        return windows_memory_sample().map(|sample| sample.commit_percent);
     }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn windows_commit_percent() -> Option<f64> {
-    None
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
 }
 
 fn read_cpu_percent() -> Option<f64> {
@@ -382,8 +501,8 @@ fn powershell_number(script: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
-        memory_percent_from_meminfo, parse_nvidia_smi,
+        append_decision, classify_pressure, cpu_percent_from_cp_time, cpu_percent_from_stat,
+        memory_percent_from_meminfo, parse_nvidia_smi, PressureBand,
     };
 
     #[test]
@@ -421,5 +540,33 @@ mod tests {
         assert_eq!(stored, format!("{line}\n"));
         assert!(append_decision(&path, "hello").is_err());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn pressure_bands_use_headroom_before_critical() {
+        assert_eq!(
+            classify_pressure(Some(50.0), Some(50.0), Some(8192.0)),
+            PressureBand::Normal
+        );
+        assert_eq!(
+            classify_pressure(Some(81.0), Some(50.0), Some(8192.0)),
+            PressureBand::Elevated
+        );
+        assert_eq!(
+            classify_pressure(Some(50.0), Some(50.0), Some(3000.0)),
+            PressureBand::Elevated
+        );
+        assert_eq!(
+            classify_pressure(Some(89.0), Some(50.0), Some(8192.0)),
+            PressureBand::High
+        );
+        assert_eq!(
+            classify_pressure(Some(93.0), Some(50.0), Some(8192.0)),
+            PressureBand::Critical
+        );
+        assert_eq!(
+            classify_pressure(Some(50.0), Some(50.0), Some(1000.0)),
+            PressureBand::Critical
+        );
     }
 }

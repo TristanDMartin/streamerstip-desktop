@@ -46,6 +46,7 @@ impl AppState {
         speech: Box<dyn SpeechEngine>,
     ) -> DesktopResult<Self> {
         std::fs::create_dir_all(&root)?;
+        crate::guard::set_runtime_data_dir(root.clone());
         let store = ProjectStore::new(root.clone())?;
         let library = LibraryStore::open(&root)?;
         let account = account::load_or_create(&root.join("account.json"))?;
@@ -589,6 +590,8 @@ fn claim_batch(state: &AppState, project_id: &str) -> DesktopResult<Vec<Claimed>
     let guard_snap = crate::guard::snapshot_dto(&crate::guard::load_state(&data_dir));
     let stalled = crate::guard::pause_stalled_jobs(&mut project);
     let mut changed = refresh_dependency_states(&mut project.jobs) || stalled > 0;
+    let pressure = guard_snap.pressure_level.as_str();
+    let elevated_defer = pressure == "elevated";
     if guard_snap.intensive_blocked || !guard_snap.processing_allowed {
         for job in &mut project.jobs {
             if crate::runtime::is_intensive_discovery(&job.job_type)
@@ -602,13 +605,21 @@ fn claim_batch(state: &AppState, project_id: &str) -> DesktopResult<Vec<Claimed>
             }
         }
     }
-    let indexes = crate::runtime::runnable_batch(&project.jobs, crate::runtime::parallel_limit());
+    let limit = if elevated_defer {
+        1
+    } else {
+        crate::runtime::parallel_limit()
+    };
+    let indexes = crate::runtime::runnable_batch(&project.jobs, limit);
     let indexes: Vec<usize> = indexes
         .into_iter()
         .filter(|index| {
             let job_type = project.jobs[*index].job_type.as_str();
             if crate::runtime::is_intensive_discovery(job_type)
-                && (guard_snap.intensive_blocked || !guard_snap.processing_allowed)
+                && (guard_snap.intensive_blocked
+                    || !guard_snap.processing_allowed
+                    || elevated_defer
+                    || matches!(pressure, "high" | "critical"))
             {
                 return false;
             }

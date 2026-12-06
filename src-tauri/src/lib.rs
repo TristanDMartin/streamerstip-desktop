@@ -870,40 +870,48 @@ pub fn run() {
                     ),
                 );
             }
+            guard::set_runtime_data_dir(data_dir.clone());
             let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
             // Backend watchdog — independent of React/WebView. Uses native memory counters.
             {
                 let handle = app.handle().clone();
                 let data_dir = data_dir.clone();
                 let log_path = state.log_path.clone();
+                let monitor_path = state.log_path.with_file_name("resource-monitor.jsonl");
                 std::thread::spawn(move || {
-                    let mut tripped = false;
+                    let mut last_band = resources::PressureBand::Normal;
+                    let mut critical_tripped = false;
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(2));
-                        let memory = resources::read_host_metrics().memory_percent;
-                        let commit = resources::windows_commit_percent();
-                        let critical = memory.map(|value| value >= 92.0).unwrap_or(false)
-                            || commit.map(|value| value >= 94.0).unwrap_or(false);
-                        if !critical {
-                            tripped = false;
-                            continue;
+                        // Test hook: force pressure without UI (survives WebView kill).
+                        let forced = std::fs::read_to_string(data_dir.join("force-pressure.txt"))
+                            .ok()
+                            .map(|raw| raw.trim().to_ascii_lowercase())
+                            .filter(|raw| !raw.is_empty());
+                        if forced.as_deref() == Some("clear") {
+                            let _ = std::fs::remove_file(data_dir.join("force-pressure.txt"));
                         }
-                        if tripped {
-                            continue;
-                        }
-                        tripped = true;
-                        let issue = format!(
-                            "Tippy Guard emergency stop — host memory {:.0}% / commit {:.0}%. Intensive workers stopped.",
-                            memory.unwrap_or(0.0),
-                            commit.unwrap_or(0.0)
+                        let host = resources::read_host_metrics();
+                        let mut band = resources::classify_pressure(
+                            host.memory_percent,
+                            host.commit_percent,
+                            host.avail_phys_mb,
                         );
-                        log::log_line(&log_path, "warn", &issue);
-                        let state = handle.state::<AppState>();
-                        if let Ok(cancels) = state.cancels.lock() {
-                            for flag in cancels.values() {
-                                flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
+                        if let Some(raw) = forced.as_deref() {
+                            band = match raw {
+                                "elevated" => resources::PressureBand::Elevated,
+                                "high" => resources::PressureBand::High,
+                                "critical" => resources::PressureBand::Critical,
+                                "clear" | "normal" => resources::PressureBand::Normal,
+                                _ => band,
+                            };
                         }
+                        let line = resources::native_monitor_line(&host, band);
+                        let _ = resources::append_decision(&monitor_path, &line);
+                        if band == last_band && band != resources::PressureBand::Critical {
+                            continue;
+                        }
+                        let state = handle.state::<AppState>();
                         let Ok(ids) = state
                             .store
                             .lock()
@@ -923,19 +931,108 @@ pub fn run() {
                                 projects.push(project);
                             }
                         }
-                        if let Ok((persisted, kills)) =
-                            guard::emergency_stop(&data_dir, &mut projects, &issue)
-                        {
-                            if let Ok(store) = state.store.lock() {
-                                for project in &projects {
-                                    let _ = store.save_project(project, true);
+                        match band {
+                            resources::PressureBand::Normal => {
+                                critical_tripped = false;
+                                if let Ok(persisted) =
+                                    guard::set_pressure_level(&data_dir, band, None)
+                                {
+                                    let _ = handle
+                                        .emit("tippy://guard/snapshot", guard::snapshot_dto(&persisted));
                                 }
                             }
-                            let snap = guard::snapshot_dto(&persisted);
-                            let _ = handle.emit("tippy://guard/emergency", &snap);
-                            let _ = handle.emit("tippy://guard/snapshot", &snap);
-                            let _ = handle.emit("tippy://guard/kills", &kills);
+                            resources::PressureBand::Elevated => {
+                                critical_tripped = false;
+                                std::env::set_var("TIPPY_PARALLEL_LIMIT", "1");
+                                std::env::set_var("TIPPY_FFMPEG_THREADS", "1");
+                                let issue = format!(
+                                    "Tippy Guard elevated — deferring new heavy jobs (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
+                                    host.memory_percent.unwrap_or(0.0),
+                                    host.avail_phys_mb.unwrap_or(0.0),
+                                    host.commit_percent.unwrap_or(0.0)
+                                );
+                                log::log_line(&log_path, "info", &issue);
+                                if let Ok(persisted) =
+                                    guard::set_pressure_level(&data_dir, band, Some(&issue))
+                                {
+                                    let _ = handle
+                                        .emit("tippy://guard/snapshot", guard::snapshot_dto(&persisted));
+                                }
+                            }
+                            resources::PressureBand::High => {
+                                critical_tripped = false;
+                                std::env::set_var("TIPPY_PARALLEL_LIMIT", "1");
+                                std::env::set_var("TIPPY_FFMPEG_THREADS", "1");
+                                let issue = format!(
+                                    "Tippy Guard high pressure — pausing intensive work (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
+                                    host.memory_percent.unwrap_or(0.0),
+                                    host.avail_phys_mb.unwrap_or(0.0),
+                                    host.commit_percent.unwrap_or(0.0)
+                                );
+                                log::log_line(&log_path, "warn", &issue);
+                                if let Ok(cancels) = state.cancels.lock() {
+                                    for flag in cancels.values() {
+                                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                                let _ = sidecar::emergency_stop_all();
+                                let paused = guard::soft_pause_intensive(&mut projects, &issue);
+                                if let Ok(store) = state.store.lock() {
+                                    for project in &projects {
+                                        let _ = store.save_project(project, true);
+                                    }
+                                }
+                                if let Ok(persisted) =
+                                    guard::set_pressure_level(&data_dir, band, Some(&issue))
+                                {
+                                    let snap = guard::snapshot_dto(&persisted);
+                                    let _ = handle.emit("tippy://guard/snapshot", &snap);
+                                    log::log_line(
+                                        &log_path,
+                                        "info",
+                                        &format!("Tippy Guard high pressure paused={paused}"),
+                                    );
+                                }
+                            }
+                            resources::PressureBand::Critical => {
+                                if critical_tripped {
+                                    last_band = band;
+                                    continue;
+                                }
+                                critical_tripped = true;
+                                let issue = format!(
+                                    "Tippy Guard emergency stop — critical pressure (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
+                                    host.memory_percent.unwrap_or(0.0),
+                                    host.avail_phys_mb.unwrap_or(0.0),
+                                    host.commit_percent.unwrap_or(0.0)
+                                );
+                                log::log_line(&log_path, "warn", &issue);
+                                if let Ok(cancels) = state.cancels.lock() {
+                                    for flag in cancels.values() {
+                                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                                if let Ok((persisted, kills)) =
+                                    guard::emergency_stop(&data_dir, &mut projects, &issue)
+                                {
+                                    if let Ok(store) = state.store.lock() {
+                                        for project in &projects {
+                                            let _ = store.save_project(project, true);
+                                        }
+                                    }
+                                    let _ = guard::set_pressure_level(
+                                        &data_dir,
+                                        resources::PressureBand::Critical,
+                                        Some(&issue),
+                                    );
+                                    let snap = guard::snapshot_dto(&persisted);
+                                    let _ = handle.emit("tippy://guard/emergency", &snap);
+                                    let _ = handle.emit("tippy://guard/snapshot", &snap);
+                                    let _ = handle.emit("tippy://guard/kills", &kills);
+                                }
+                            }
                         }
+                        last_band = band;
                     }
                 });
             }

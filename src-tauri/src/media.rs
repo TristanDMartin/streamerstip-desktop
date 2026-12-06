@@ -188,13 +188,15 @@ impl MediaEngine for FfmpegMediaEngine {
 
     fn probe(&self, path: &Path) -> Result<ProbeInfo, MediaError> {
         require_binary("ffprobe")?;
+        crate::guard::admit_media_spawn("ffprobe")
+            .map_err(MediaError::Message)?;
         if !path.is_file() {
             return Err(MediaError::Message(format!(
                 "video file was not found: {}",
                 path.display()
             )));
         }
-        let output = Command::new("ffprobe")
+        let mut child = Command::new("ffprobe")
             .args([
                 "-v",
                 "error",
@@ -204,8 +206,17 @@ impl MediaEngine for FfmpegMediaEngine {
                 "-show_streams",
             ])
             .arg(path)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| MediaError::Ffprobe(err.to_string()))?;
+        let pid = child.id();
+        crate::sidecar::register_external_worker(pid);
+        let output = child
+            .wait_with_output()
+            .map_err(|err| MediaError::Ffprobe(err.to_string()))?;
+        crate::sidecar::unregister_external_worker(pid);
         if !output.status.success() {
             return Err(MediaError::Ffprobe(tail(&output.stderr)));
         }
@@ -743,6 +754,18 @@ fn run_ffmpeg(
 ) -> Result<(), MediaError> {
     require_binary("ffmpeg")?;
     assert_lgpl_args(args)?;
+    let kind = if args.iter().any(|arg| arg == "-frames:v" || arg.contains("scale="))
+        && args.iter().any(|arg| arg.ends_with(".png") || arg.ends_with(".jpg"))
+    {
+        "thumbnail"
+    } else if args.iter().any(|arg| arg.contains("proxy") || arg == "h264_mf") {
+        "create_proxy"
+    } else if args.iter().any(|arg| arg == "pcm_s16le") {
+        "extract_audio"
+    } else {
+        "ffmpeg"
+    };
+    crate::guard::admit_media_spawn(kind).map_err(MediaError::Message)?;
     let mut command_args = vec![
         "-hide_banner".to_string(),
         "-threads".into(),
@@ -920,6 +943,14 @@ fn ensure_parent(path: &Path) -> Result<(), MediaError> {
 fn ffmpeg_stderr(args: &[String]) -> Result<String, MediaError> {
     require_binary("ffmpeg")?;
     assert_lgpl_args(args)?;
+    let kind = if args.iter().any(|arg| arg.contains("scene")) {
+        "detect_scenes"
+    } else if args.iter().any(|arg| arg.contains("silence")) {
+        "detect_silence"
+    } else {
+        "ffmpeg"
+    };
+    crate::guard::admit_media_spawn(kind).map_err(MediaError::Message)?;
     let mut command_args = vec![
         "-hide_banner".to_string(),
         "-y".into(),
