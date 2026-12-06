@@ -36,6 +36,8 @@ Paths:
 
 Shorts / Moment Scout in this repo use **Rust FFmpeg + optional `whisper-cli`** (`src-tauri/src/shorts.rs`, `scout.rs`, `media.rs`), **not** tippy-media Director.
 
+**Browse Files / New Project scout path (T3 audit):** `import_video` → `plan_import` → `transcribe_media` + `scout_moments` → `crate::scout::rank_moments`. That Rust scout builds speech windows from Whisper segments, scores lexical hook/emotion/clarity/payoff/pacing/context, and never calls `tippy-vod-scanner` (`localIntelligence`, `editorialAssessment`, `temporalEvidence`, visual nominate, `assessEditorial` quick/social/full). When `desktop_vod_intelligence` is **true**, Browse import **removes** `transcribe_media` / `scout_moments` from the plan; Capture VOD sidecar is the only wired scanner path. Do not grow a second intelligence engine in Rust — wire Browse to the existing scanner checkout when authorized.
+
 **Product rule:** Phase 06 / 06A export should route through tippy-media (sidecar or shared package). Do not grow a second renderer in Rust.
 
 Rust vertical today: center crop only (`scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280` in `media.rs`).

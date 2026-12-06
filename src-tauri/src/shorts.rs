@@ -128,18 +128,22 @@ pub fn map_span(start_ms: u64, end_ms: u64, pieces: &[SpeechPiece]) -> Option<(u
 pub fn captions_for(pieces: &[SpeechPiece], segments: &[TranscriptSegment]) -> Vec<CaptionCue> {
     let mut raw = Vec::new();
     for segment in segments {
-        if segment.words.is_empty() {
-            let text = clean_caption(&segment.text);
-            if !text.is_empty() {
-                raw.push((segment.start_ms, segment.end_ms, text));
-            }
-        } else {
+        if words_have_usable_timestamps(&segment.words) {
             for word in &segment.words {
                 let text = clean_caption(&word.text);
-                if !text.is_empty() {
-                    raw.push((word.start_ms, word.end_ms, text));
+                if text.is_empty() {
+                    continue;
                 }
+                raw.push((word.start_ms, word.end_ms, text));
             }
+            continue;
+        }
+        // Whisper sometimes collapses most token offsets (start==end). map_span
+        // drops those, leaving only a few survivors like "this is" / ".". Use the
+        // segment span + full line so H/V keep the spoken moment text.
+        let text = clean_caption(&segment.text);
+        if !text.is_empty() {
+            raw.push((segment.start_ms, segment.end_ms, text));
         }
     }
     raw.sort_by_key(|item| item.0);
@@ -150,6 +154,25 @@ pub fn captions_for(pieces: &[SpeechPiece], segments: &[TranscriptSegment]) -> V
         }
     }
     chunk_captions(&mapped)
+}
+
+fn words_have_usable_timestamps(words: &[crate::project::TranscriptWord]) -> bool {
+    let captionable: Vec<&crate::project::TranscriptWord> = words
+        .iter()
+        .filter(|word| is_captionable_text(&word.text))
+        .collect();
+    if captionable.is_empty() {
+        return false;
+    }
+    let usable = captionable
+        .iter()
+        .filter(|word| word.end_ms > word.start_ms)
+        .count();
+    usable * 2 >= captionable.len()
+}
+
+fn is_captionable_text(text: &str) -> bool {
+    text.chars().any(|c| c.is_alphanumeric())
 }
 
 fn chunk_captions(words: &[(u64, u64, String)]) -> Vec<CaptionCue> {
@@ -193,7 +216,10 @@ fn chunk_captions(words: &[(u64, u64, String)]) -> Vec<CaptionCue> {
 }
 
 fn clean_caption(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace()
+        .filter(|token| is_captionable_text(token))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub struct DraftInput<'a> {
@@ -515,6 +541,153 @@ mod tests {
         assert_eq!(clock(8_072_000), "2:14:32");
         assert_eq!(seconds_label(1_200), "1.2");
         assert_eq!(seconds_label(7_800), "7.8");
+    }
+
+    #[test]
+    fn collapsed_whisper_tokens_fall_back_to_segment_line() {
+        // T3 Reaction cache: most token offsets collapsed to 56400==56400.
+        // map_span drops them; only "this"/"is"/"." used to survive.
+        let t3_segment = TranscriptSegment {
+            segment_id: "seg_t3_reaction".into(),
+            start_ms: 56_400,
+            end_ms: 59_960,
+            text: "Bro, you know, that is crazy how dark this is.".into(),
+            speaker: None,
+            profanity: false,
+            words: vec![
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " Bro".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: ",".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " you".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " know".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: ",".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " that".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " is".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " crazy".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " how".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " dark".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_450,
+                    end_ms: 57_550,
+                    text: " this".into(),
+                },
+                TranscriptWord {
+                    start_ms: 57_760,
+                    end_ms: 58_600,
+                    text: " is".into(),
+                },
+                TranscriptWord {
+                    start_ms: 58_620,
+                    end_ms: 59_960,
+                    text: ".".into(),
+                },
+            ],
+        };
+        let captions = captions_for(
+            &[SpeechPiece {
+                start_ms: 56_400,
+                end_ms: 59_564,
+            }],
+            &[t3_segment.clone()],
+        );
+        let joined = captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.to_lowercase().contains("crazy how dark"),
+            "expected full spoken line, got {joined:?}"
+        );
+        assert!(!captions.iter().any(|caption| caption.text.trim() == "."));
+        let (original, tippy) = draft_variations(DraftInput {
+            rank: 1,
+            moment: &Moment {
+                moment_id: "mom_abb7".into(),
+                media_id: "media_1".into(),
+                start_ms: 56_400,
+                end_ms: 59_960,
+                usable_ms: 3_560,
+                category: "Reaction".into(),
+                quote: "Bro, you know, that is crazy how dark this is.".into(),
+                explanation: "Reaction".into(),
+                preview_path: None,
+                scores: MomentScores {
+                    hook_strength: 1.0,
+                    emotion: 0.39,
+                    clarity: 1.0,
+                    payoff: 0.35,
+                    pacing: 0.25,
+                    standalone_context: 0.95,
+                },
+            },
+            silences: &[SilenceSpan {
+                start_ms: 59_564,
+                end_ms: 61_542,
+            }],
+            segments: &[t3_segment],
+        });
+        assert_eq!(original.clips, tippy.clips);
+        assert_eq!(original.captions.len(), tippy.captions.len());
+        assert_eq!(
+            original.clips[0]
+                .end_ms
+                .saturating_sub(original.clips[0].start_ms),
+            3_164
+        );
+        let h = original
+            .captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let v = tippy
+            .captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(h, v);
+        assert!(h.to_lowercase().contains("crazy how dark"));
     }
 
     #[test]
