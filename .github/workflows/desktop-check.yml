@@ -81,6 +81,11 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyHostMemory.ps1
 
+      - name: Test FP10 harness StrictMode / JO classify (offline)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyFp10Harness.ps1
+
       - name: Build frontend
         run: npm run build
 
