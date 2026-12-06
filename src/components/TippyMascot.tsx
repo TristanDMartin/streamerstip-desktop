@@ -1,27 +1,36 @@
 interface TippyMascotProps {
   mood?: "idle" | "thinking" | "done" | "error";
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "hero";
+  variant?: "head" | "body";
 }
 
-export function TippyMascot({ mood = "idle", size = "md" }: TippyMascotProps) {
+/** Temporary placeholder until a clean transparent Tippy robot asset is provided. */
+export function TippyMascot({
+  mood = "idle",
+  size = "md",
+}: TippyMascotProps) {
   return (
     <span
-      className={`tippy-mascot tippy-mascot-${size} tippy-mascot-${mood}`}
+      className={`tippy-mascot tippy-mascot-${size} tippy-mascot-${mood} tippy-mascot-placeholder`}
       aria-hidden="true"
       data-testid="tippy-mascot"
+      title="Tippy mascot placeholder"
     >
-      <svg viewBox="0 0 64 64" role="presentation">
+      <svg viewBox="0 0 64 64" width="100%" height="100%" role="presentation">
         <defs>
-          <linearGradient id="tippy-body" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#f7f4ff" />
-            <stop offset="100%" stopColor="#d9e8ff" />
+          <linearGradient id="tippyEar" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#9248d2" />
+            <stop offset="100%" stopColor="#4897d2" />
           </linearGradient>
         </defs>
-        <circle cx="32" cy="34" r="22" fill="url(#tippy-body)" />
-        <circle cx="24" cy="32" r="3.2" fill="#2b2440" />
-        <circle cx="40" cy="32" r="3.2" fill="#2b2440" />
-        <path d="M24 42c3.2 3 12.8 3 16 0" fill="none" stroke="#7b4dff" strokeWidth="2.4" strokeLinecap="round" />
-        <circle className="tippy-mascot-glow" cx="32" cy="34" r="26" fill="none" stroke="rgba(123,77,255,0.35)" strokeWidth="2" />
+        <circle cx="32" cy="34" r="18" fill="#f7f4ff" stroke="#cbb6f2" strokeWidth="2" />
+        <rect x="22" y="28" width="20" height="12" rx="4" fill="#2a2140" />
+        <path d="M26 34c2-3 4-3 6 0" stroke="#d6b4ff" strokeWidth="2" fill="none" strokeLinecap="round" />
+        <path d="M34 34c2-3 4-3 6 0" stroke="#d6b4ff" strokeWidth="2" fill="none" strokeLinecap="round" />
+        <circle cx="14" cy="34" r="6" fill="url(#tippyEar)" />
+        <circle cx="50" cy="34" r="6" fill="url(#tippyEar)" />
+        <circle cx="14" cy="34" r="2.5" fill="#7fd0ff" />
+        <circle cx="50" cy="34" r="2.5" fill="#7fd0ff" />
       </svg>
     </span>
   );

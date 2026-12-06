@@ -105,6 +105,29 @@ export async function guardAcknowledgeEmergency(): Promise<BackendGuardSnapshot 
   }
 }
 
+/** Test-only; requires TIPPY_GUARD_SIMULATE=1 on the desktop process. */
+export async function guardSimulateEmergency(): Promise<BackendGuardSnapshot | null> {
+  try {
+    const snap = await invoke<BackendGuardSnapshot>("guard_simulate_emergency");
+    return isBackendGuardSnapshot(snap) ? snap : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function guardEmergencyStop(
+  issue?: string,
+): Promise<BackendGuardSnapshot | null> {
+  try {
+    const snap = await invoke<BackendGuardSnapshot>("guard_emergency_stop", {
+      issue: issue ?? null,
+    });
+    return isBackendGuardSnapshot(snap) ? snap : null;
+  } catch {
+    return null;
+  }
+}
+
 export function onGuardEmergency(
   handler: (payload: unknown) => void,
 ): Promise<UnlistenFn> {

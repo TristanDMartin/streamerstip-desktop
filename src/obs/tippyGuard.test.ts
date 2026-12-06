@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ResourceSample } from './resourceMonitor'
 import {
-  LARGE_SOURCE_BYTES,
+  DEFAULT_IMPORT_STAGES,
   acknowledgeEmergency,
   buildGuardSnapshot,
   clearCrashRecovery,
   heartbeatStale,
+  importIncludesFullProxy,
   initialGuardState,
   isIntensiveImportJob,
   shouldDeferIntensiveImport,
@@ -41,9 +42,10 @@ function sample(overrides: Partial<ResourceSample> = {}): ResourceSample {
   }
 }
 
-test('large VOD import defers full-file proxy/audio stages', () => {
-  assert.equal(shouldDeferIntensiveImport(LARGE_SOURCE_BYTES), true)
-  assert.equal(shouldDeferIntensiveImport(LARGE_SOURCE_BYTES - 1), false)
+test('default import excludes full proxy; size alone does not defer', () => {
+  assert.equal(importIncludesFullProxy(DEFAULT_IMPORT_STAGES), false)
+  assert.equal(importIncludesFullProxy([...DEFAULT_IMPORT_STAGES, 'create_proxy']), true)
+  assert.equal(shouldDeferIntensiveImport(40_000_000_000), false)
   assert.equal(isIntensiveImportJob('create_proxy'), true)
   assert.equal(isIntensiveImportJob('extract_audio'), true)
   assert.equal(isIntensiveImportJob('probe_media'), false)

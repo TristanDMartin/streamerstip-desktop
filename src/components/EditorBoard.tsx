@@ -5,7 +5,7 @@ import { Waveform } from "./Waveform";
 import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import { formatDuration } from "../lib/format";
@@ -44,9 +44,12 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
   const videoRef = useRef<HTMLVideoElement>(null);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
-  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(160, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 260)));
+  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
   useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
+  const [studioTool, setStudioTool] = useState<"ai" | "captions" | "layouts">("ai");
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [volume, setVolume] = useState(0.8);
   const [playhead, setPlayhead] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [note, setNote] = useState("");
@@ -224,10 +227,38 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     if (video.paused) {
       if (primaryClips.length === 0) return;
       if (playhead >= clipEnd(primaryClips.at(-1)!)) seek(0);
-      void video.play();
+      video.volume = volume;
+      void video.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
       return;
     }
     video.pause();
+    setIsPlaying(false);
+  }
+
+  function toggleFullscreen() {
+    const frame = videoRef.current?.closest(".preview-frame-h") as HTMLElement | null;
+    if (!frame) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+      return;
+    }
+    void frame.requestFullscreen?.();
+  }
+
+  function startTimelineResize(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = timelineHeight;
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = Math.min(520, Math.max(240, startHeight + (startY - moveEvent.clientY)));
+      setTimelineHeight(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   }
 
   useEffect(() => {
@@ -335,7 +366,6 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     sequence.previewPath && previewOrigin
       ? `${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`
       : preview;
-  const moments = project.moments.slice(0, 6);
 
   const toolbar = (
     <div className="editor-tools edit-clip-toolbar">
@@ -491,7 +521,6 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                             sourcePath={sequence.previewPath}
                             className="editor-video"
                             data-testid="editor-vertical-preview"
-                            controls
                             preload="none"
                             src={verticalPreview}
                           />
@@ -501,11 +530,14 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                               src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : preview}
                               alt=""
                             />
-                            <span>Render composition preview for live 9:16</span>
+                            <span>Composition preview</span>
                           </div>
                         )
                       ) : (
-                        <p className="empty">Vertical output appears after a composition preview.</p>
+                        <div className="edit-preview-vertical-idle">
+                          <span className="edit-preview-idle-label">9:16</span>
+                          <p className="empty">Vertical preview</p>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -532,61 +564,122 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
                     ))}
                   </div>
                   <div className="playback-cluster">
-                    <button type="button" className="ghost" onClick={togglePlay}>Play</button>
+                    <button type="button" className="ghost icon-button" aria-label={isPlaying ? "Pause" : "Play"} onClick={togglePlay}>
+                      {isPlaying ? "❚❚" : "▶"}
+                    </button>
                     <span data-testid="editor-clip-duration">{durationLabel}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.round(volume * 100)}
+                      aria-label="Volume"
+                      onChange={(event) => {
+                        const next = event.currentTarget.valueAsNumber / 100;
+                        setVolume(next);
+                        if (videoRef.current) videoRef.current.volume = next;
+                      }}
+                    />
+                    <button type="button" className="ghost icon-button" aria-label="Fullscreen" onClick={toggleFullscreen}>
+                      ⛶
+                    </button>
                   </div>
                 </div>
               </div>
-              <aside className="ai-inspector" aria-label="AI Features">
-                <p className="section-label">AI Features</p>
-                <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
-                <div className="ai-feature-cards">
-                  <button type="button" className="ai-feature-card hero" disabled title="Not wired in this build">
-                    <strong>Auto Edit</strong>
-                    <span>Let Tippy cut, caption, and style your clip.</span>
-                  </button>
-                  <button type="button" className="ai-feature-card purple" onClick={() =>
-                    void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
-                    <strong>Auto Layout</strong>
-                    <span>Best format for each platform.</span>
-                  </button>
-                  <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
-                    onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
-                    <strong>Remove Silence</strong>
-                    <span>Cut dead air & keep the action.</span>
-                  </button>
-                  <button type="button" className="ai-feature-card teal"
-                    onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
-                    <strong>Title Hook</strong>
-                    <span>Generate attention-grabbing titles.</span>
-                  </button>
-                  <button type="button" className="ai-feature-card sky" disabled title="Not wired in this build">
-                    <strong>Censor Bad Words</strong>
-                    <span>Automatically blur or bleep profanity.</span>
-                  </button>
-                  <button type="button" className="ai-feature-card more" disabled title="Not wired in this build">
-                    <strong>More AI Tools</strong>
-                    <span>Audio cleanup, highlights, transcripts, and more.</span>
-                  </button>
-                </div>
-                <p className="section-label">Detected moments</p>
-                <ul className="edit-moment-list">
-                  {moments.length === 0 ? (
-                    <li className="empty">Moments appear after the scout pass.</li>
-                  ) : (
-                    moments.map((moment) => (
-                      <li key={moment.momentId}>
-                        <button type="button" className="edit-moment-card" onClick={() => seek(moment.startMs)}>
-                          <strong>{moment.category}</strong>
-                          <span>{formatDuration(moment.startMs)} · {moment.quote.slice(0, 48)}</span>
-                        </button>
-                      </li>
-                    ))
-                  )}
-                </ul>
+              <aside className="ai-inspector" aria-label="Inspector">
+                {studioTool === "ai" ? (
+                  <>
+                    <p className="section-label">AI Features</p>
+                    <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
+                    <div className="ai-feature-cards ai-feature-grid">
+                      <button type="button" className="ai-feature-card hero" disabled title="Not available in this build">
+                        <strong>Auto Edit</strong>
+                        <span>Let Tippy cut, caption, and style your clip.</span>
+                      </button>
+                      <button type="button" className="ai-feature-card purple" onClick={() =>
+                        void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
+                        <strong>Auto Layout</strong>
+                        <span>Best format for each platform.</span>
+                      </button>
+                      <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
+                        onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
+                        <strong>Remove Silence</strong>
+                        <span>Cut dead air & keep the action.</span>
+                      </button>
+                      <button type="button" className="ai-feature-card teal"
+                        onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
+                        <strong>Title Hook</strong>
+                        <span>Generate attention-grabbing titles.</span>
+                      </button>
+                      <button type="button" className="ai-feature-card sky" disabled title="Not available in this build">
+                        <strong>Censor Words</strong>
+                        <span>Blur or bleep profanity.</span>
+                      </button>
+                      <button type="button" className="ai-feature-card more" disabled title="Not available in this build">
+                        <strong>More AI Tools</strong>
+                        <span>Audio cleanup, highlights, and more.</span>
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+                {studioTool === "captions" ? (
+                  <>
+                    <p className="section-label">Captions</p>
+                    <p className="ai-inspector-lede">Edit caption text and timing on this clip.</p>
+                    <label className="studio-field">
+                      Caption
+                      <input value={captionText} onChange={(event) => setCaptionText(event.target.value)} />
+                    </label>
+                    <div className="studio-field-row">
+                      <label className="studio-field">
+                        Start ms
+                        <input type="number" value={captionStart} onChange={(event) => setCaptionStart(event.currentTarget.valueAsNumber || 0)} />
+                      </label>
+                      <label className="studio-field">
+                        End ms
+                        <input type="number" value={captionEnd} onChange={(event) => setCaptionEnd(event.currentTarget.valueAsNumber || 0)} />
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => void run({ op: "set_caption", text: captionText, startMs: captionStart, endMs: captionEnd })}
+                    >
+                      Apply caption
+                    </button>
+                  </>
+                ) : null}
+                {studioTool === "layouts" ? (
+                  <>
+                    <p className="section-label">Layouts</p>
+                    <p className="ai-inspector-lede">Crop and composition controls for this project.</p>
+                    <button
+                      type="button"
+                      className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
+                      onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
+                    >
+                      {sequence.editor.crop === "center" ? "Clear crop guides" : "Show crop guides"}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                      onClick={() => void exportSequence("vertical", true)}
+                    >
+                      Compose vertical
+                    </button>
+                  </>
+                ) : null}
               </aside>
             </div>
-            <div className="fidelity-timeline-span">
+            <div
+              className="timeline-resize-handle"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize timeline"
+              onPointerDown={startTimelineResize}
+            />
+            <div className="fidelity-timeline-span" style={{ minHeight: timelineHeight }}>
               <div className="editor-tools studio-timeline-tools">
                 <button type="button" className="primary" data-testid="split-clip" disabled={!selected}
                   onClick={() => selected && void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) })}>
@@ -715,16 +808,44 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
             </div>
           </div>
           <aside className="edit-utility-rail" aria-label="Contextual tools">
-            {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
-              <button key={label} type="button" className="ghost" title={label} disabled={label !== "AI" && label !== "Captions" && label !== "Layouts"}>
-                {label.slice(0, 2)}
+            {([
+              { id: "ai", label: "AI" },
+              { id: "captions", label: "Captions" },
+              { id: "layouts", label: "Layouts" },
+            ] as const).map((tool) => (
+              <button
+                key={tool.id}
+                type="button"
+                className={studioTool === tool.id ? "ghost rail-tool on" : "ghost rail-tool"}
+                title={tool.label}
+                aria-pressed={studioTool === tool.id}
+                onClick={() => setStudioTool(tool.id)}
+              >
+                <span className="rail-glyph">{tool.label.slice(0, 2)}</span>
+                <span>{tool.label}</span>
               </button>
             ))}
-            <button type="button" className="ghost" title="Save version" data-testid="save-version"
-              onClick={() => void run({ op: "save_version" })}>Sv</button>
-            <button type="button" className="ghost" title="Export horizontal"
+            <div className="rail-spacer" />
+            <button
+              type="button"
+              className="ghost rail-tool"
+              title="Save version"
+              data-testid="save-version"
+              onClick={() => void run({ op: "save_version" })}
+            >
+              <span className="rail-glyph">Sv</span>
+              <span>Save</span>
+            </button>
+            <button
+              type="button"
+              className="ghost rail-tool"
+              title="Export horizontal"
               disabled={exporting || primaryClips.length === 0}
-              onClick={() => void exportSequence("horizontal")}>Ex</button>
+              onClick={() => void exportSequence("horizontal")}
+            >
+              <span className="rail-glyph">Ex</span>
+              <span>Export</span>
+            </button>
           </aside>
         </div>
       </section>

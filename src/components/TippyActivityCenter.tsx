@@ -17,6 +17,13 @@ interface TippyActivityCenterProps {
   onViewProgress: (projectId: string) => void;
   onOpenQueue: () => void;
   onOpenGuard?: () => void;
+  onAskTippy?: () => void;
+  onReviewHighlights?: () => void;
+}
+
+function protectionLabel(guard: TippyGuardSnapshot | null | undefined): string | null {
+  if (!guard?.backendGuardActive) return null;
+  return "Protection verified";
 }
 
 export function TippyActivityCenter({
@@ -28,13 +35,11 @@ export function TippyActivityCenter({
   onViewProgress,
   onOpenQueue,
   onOpenGuard,
+  onAskTippy,
+  onReviewHighlights,
 }: TippyActivityCenterProps) {
   const activeIds = groupActiveProjects(jobs);
   const showEmergency = Boolean(emergency?.visible);
-  const showFallbackWarn = Boolean(guard && !guard.backendGuardActive);
-  if (activeIds.length === 0 && !showEmergency && !showFallbackWarn) {
-    return null;
-  }
   const lead = leadActiveJob(jobs.filter((job) => activeIds.includes(job.projectId)));
   const project = lead ? projects.find((item) => item.projectId === lead.projectId) : null;
   const summary = lead
@@ -45,33 +50,43 @@ export function TippyActivityCenter({
         jobs,
       )
     : null;
-  const extra = Math.max(0, activeIds.length - 1);
+  const queueCount = Math.max(0, activeIds.length - (summary ? 1 : 0));
+  const idleOnly = activeIds.length === 0 && !showEmergency;
+  const isComplete = summary?.tone === "complete";
   const mood =
     showEmergency || summary?.tone === "failed"
       ? "error"
-      : summary?.tone === "complete"
+      : isComplete
         ? "done"
-        : "thinking";
-  const elapsed = formatElapsedLabel(summary?.elapsedMs ?? null);
+        : idleOnly
+          ? "idle"
+          : "thinking";
+  const protection = protectionLabel(guard);
+  const title = showEmergency
+    ? "Tippy paused to protect this PC"
+    : isComplete
+      ? "Your highlights are ready."
+      : idleOnly
+        ? "Tippy is ready"
+        : "Tippy is working on your content";
   const statusLine = showEmergency
-    ? emergency?.issue ?? "Tippy Guard paused processing"
+    ? emergency?.issue || "Work stays paused until you resume"
     : summary
-      ? `${summary.statusLabel}${summary.percent != null ? ` · ${summary.percent}%` : ""}${elapsed ? ` · ${elapsed}` : ""}`
-      : showFallbackWarn
-        ? "Tippy Guard telemetry only — not fully protected"
-        : "Tippy Guard";
+      ? summary.projectName
+      : "No active projects";
 
   if (collapsed) {
     return (
       <button
         type="button"
         className="tippy-activity tippy-activity-compact"
-        title={statusLine}
+        title={title}
         data-testid="tippy-activity-compact"
         onClick={() => {
           if (showEmergency && onOpenGuard) onOpenGuard();
+          else if (isComplete && onReviewHighlights) onReviewHighlights();
           else if (summary) onViewProgress(summary.projectId);
-          else onOpenGuard?.();
+          else onAskTippy?.();
         }}
       >
         <TippyMascot mood={mood} size="sm" />
@@ -80,113 +95,92 @@ export function TippyActivityCenter({
         ) : summary?.percent != null ? (
           <span className="tippy-activity-dot">{summary.percent}</span>
         ) : (
-          <span className="tippy-activity-pulse" />
+          <span className="tippy-activity-dot tippy-activity-idle" aria-hidden="true">
+            ·
+          </span>
         )}
       </button>
     );
   }
 
   return (
-    <section className="tippy-activity" data-testid="tippy-activity-center" aria-label="Tippy Activity">
+    <section className="tippy-activity tippy-activity-card-shell" data-testid="tippy-activity-center" aria-label="Tippy Activity Center">
       <div className="tippy-activity-head">
-        <TippyMascot mood={mood} size="sm" />
+        <TippyMascot mood={mood} size="md" />
         <div>
-          <p className="section-label">Tippy Activity</p>
-          <strong>
-            {showEmergency
-              ? "Protective pause"
-              : activeIds.length > 0
-                ? `${activeIds.length} project${activeIds.length === 1 ? "" : "s"} processing`
-                : "Tippy Guard status"}
-          </strong>
+          <p className="section-label">Tippy Activity Center</p>
+          <strong>{title}</strong>
         </div>
       </div>
+      {idleOnly ? (
+        <div className="tippy-activity-idle-line" data-testid="tippy-activity-idle">
+          <span>{statusLine}</span>
+          {protection ? <span>{protection}</span> : null}
+          {onAskTippy ? (
+            <button type="button" className="primary tippy-activity-ask" onClick={onAskTippy}>
+              Ask Tippy
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {showEmergency ? (
         <button
           type="button"
-          className="tippy-activity-card tippy-activity-guard"
+          className="tippy-activity-card tippy-activity-alert-card"
           data-testid="tippy-activity-emergency"
           onClick={() => onOpenGuard?.()}
         >
-          <span className="tippy-activity-file">Tippy Guard</span>
-          <span className="tippy-activity-status">{emergency?.issue ?? "Critical pressure"}</span>
+          <span className="tippy-activity-file">Protective pause</span>
+          <span className="tippy-activity-status">{statusLine}</span>
           <span className="tippy-activity-stage">
-            {emergency?.protectionSource === "fallback"
-              ? "Telemetry only — backend Guard not verified"
-              : emergency?.recoveryState ?? "Backend Guard active"}
+            {protection ?? "Open Settings to review Tippy Guard"}
           </span>
-          <span className="tippy-activity-stage">
-            {emergency?.projectName ? `Project · ${emergency.projectName}` : "Project not verified"}
-            {emergency?.stage ? ` · ${emergency.stage}` : ""}
-          </span>
-          <span className="tippy-activity-stage">
-            Processing stopped:{" "}
-            {emergency?.processingStopped == null
-              ? "Not verified"
-              : emergency.processingStopped
-                ? "Yes"
-                : "No"}
-            {" · "}
-            Workers:{" "}
-            {emergency?.workersTerminated == null
-              ? "Not verified"
-              : emergency.workersTerminated
-                ? "Terminated"
-                : "Not verified dead"}
-            {" · "}
-            Checkpoint:{" "}
-            {emergency?.checkpointExists == null
-              ? "Not verified"
-              : emergency.checkpointExists
-                ? "Available"
-                : "None verified"}
-          </span>
+          <span className="tippy-activity-cta">Open Tippy Guard</span>
         </button>
       ) : null}
-      {guard && !guard.backendGuardActive && !showEmergency ? (
+      {summary && !isComplete ? (
         <button
           type="button"
-          className="tippy-activity-card tippy-activity-guard-warn"
-          data-testid="tippy-activity-fallback"
-          onClick={() => onOpenGuard?.()}
+          className="tippy-activity-card"
+          data-testid="tippy-activity-active"
+          onClick={() => onViewProgress(summary.projectId)}
         >
-          <span className="tippy-activity-file">Tippy Guard</span>
-          <span className="tippy-activity-status">Telemetry only — not fully protected</span>
-        </button>
-      ) : null}
-      {summary ? (
-        <button type="button" className="tippy-activity-card" onClick={() => onViewProgress(summary.projectId)}>
-          <span className="tippy-activity-file">{summary.fileName}</span>
+          <span className="tippy-activity-file">{summary.projectName}</span>
           <span className="tippy-activity-status">
-            {summary.statusLabel}
-            {summary.percent != null ? ` · ${summary.percent}%` : ""}
-            {elapsed ? ` · ${elapsed}` : ""}
-            {summary.etaMs != null ? ` · ETA ~${formatElapsedLabel(summary.etaMs)}` : ""}
+            {summary.percent != null ? `${summary.percent}%` : summary.statusLabel}
+            {formatElapsedLabel(summary.elapsedMs)
+              ? ` · ${formatElapsedLabel(summary.elapsedMs)}`
+              : ""}
           </span>
-          <span className="tippy-activity-track" aria-hidden="true">
+          <div className="tippy-activity-track" aria-hidden="true">
             {summary.percent != null ? (
               <span style={{ width: `${summary.percent}%` }} />
             ) : (
               <span className="indeterminate" />
             )}
-          </span>
+          </div>
           <span className="tippy-activity-stage">{summary.stageLabel}</span>
-          {guard?.suspendProcessing ? (
-            <span className="tippy-activity-stage">Tippy Guard · processing suspended</span>
+          {queueCount > 0 ? (
+            <span className="tippy-activity-queue">{queueCount} queued</span>
           ) : null}
+          <span className="tippy-activity-cta">View Progress</span>
         </button>
       ) : null}
-      {extra > 0 ? (
-        <button type="button" className="ghost tippy-activity-more" onClick={onOpenQueue}>
-          +{extra} more · View queue
+      {isComplete && summary ? (
+        <button
+          type="button"
+          className="tippy-activity-card"
+          data-testid="tippy-activity-complete"
+          onClick={() => onReviewHighlights?.() ?? onViewProgress(summary.projectId)}
+        >
+          <span className="tippy-activity-file">{summary.projectName}</span>
+          <span className="tippy-activity-status">Ready for review</span>
+          <span className="tippy-activity-cta">Review Highlights</span>
         </button>
-      ) : summary ? (
-        <button type="button" className="ghost tippy-activity-more" onClick={() => onViewProgress(summary.projectId)}>
-          View Progress
-        </button>
-      ) : onOpenGuard ? (
-        <button type="button" className="ghost tippy-activity-more" onClick={onOpenGuard}>
-          View System Diagnostics
+      ) : null}
+      {!idleOnly && !summary && !showEmergency ? (
+        <button type="button" className="ghost tippy-activity-link" onClick={onOpenQueue}>
+          Open queue
         </button>
       ) : null}
     </section>

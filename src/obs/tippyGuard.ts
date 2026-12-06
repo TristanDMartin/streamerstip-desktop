@@ -131,7 +131,7 @@ export interface TippyGuardControllerState {
   lastHeartbeatAt: string
 }
 
-/** Import stages that read/transcode the full source (dangerous on ~40GB VODs). */
+/** Stages that can still be expensive; Guard gates them via resources, not an 8GB size pause. */
 export const INTENSIVE_IMPORT_STAGES = [
   'create_proxy',
   'extract_audio',
@@ -141,7 +141,18 @@ export const INTENSIVE_IMPORT_STAGES = [
   'scout_moments',
 ] as const
 
-/** Sources at or above this size defer intensive import stages pending Guard/manual resume. */
+/** Default import plan must not include full-length proxy creation. */
+export const DEFAULT_IMPORT_STAGES = [
+  'probe_media',
+  'create_thumbnail',
+  'extract_audio',
+  'detect_silence',
+  'detect_scenes',
+  'transcribe_media',
+  'scout_moments',
+] as const
+
+/** @deprecated Size-based deferral removed — architecture uses lightweight discovery instead. */
 export const LARGE_SOURCE_BYTES = 8_000_000_000
 
 export function toResourceProfile(profile: TippyGuardProfile): ResourceProfile {
@@ -200,8 +211,13 @@ export function levelFromDecision(input: {
   return 'normal'
 }
 
-export function shouldDeferIntensiveImport(sizeBytes: number): boolean {
-  return sizeBytes >= LARGE_SOURCE_BYTES
+/** Size alone no longer pauses import; return false. Prefer resource Guard + lightweight plan. */
+export function shouldDeferIntensiveImport(_sizeBytes: number): boolean {
+  return false
+}
+
+export function importIncludesFullProxy(stages: readonly string[]): boolean {
+  return stages.includes('create_proxy')
 }
 
 export function isIntensiveImportJob(jobType: string): boolean {

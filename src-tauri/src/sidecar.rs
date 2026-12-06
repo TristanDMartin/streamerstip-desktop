@@ -116,10 +116,60 @@ fn process_is_alive(pid: u32) -> bool {
             Err(_) => false,
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    {
+        // macOS/BSD have no /proc; kill -0 probes existence without signaling.
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+}
+
+/// Harmless long-lived child for Guard emergency-stop tests (no media/models).
+/// Caller must gate on TIPPY_GUARD_SIMULATE.
+pub fn spawn_harmless_dummy() -> Result<(String, u32), String> {
+    #[cfg(windows)]
+    let child = Command::new("cmd")
+        .args(["/C", "ping", "-n", "180", "127.0.0.1", ">NUL"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("dummy_spawn_failed:{err}"))?;
+    #[cfg(not(windows))]
+    let child = Command::new("sleep")
+        .arg("180")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("dummy_spawn_failed:{err}"))?;
+    let pid = child.id();
+    let output = thread::spawn(|| Vec::new());
+    let progress = Arc::new(Mutex::new(None));
+    let id = format!("dummy-{}", uuid::Uuid::new_v4().simple());
+    jobs()
+        .lock()
+        .map_err(|_| "sidecar_busy".to_string())?
+        .insert(
+            id.clone(),
+            Running {
+                child,
+                scanner: None,
+                output,
+                progress,
+            },
+        );
+    Ok((id, pid))
 }
 
 /// Emergency stop all sidecar workers; returns verified kill results.
@@ -141,6 +191,20 @@ pub fn emergency_stop_all() -> Vec<ProcessKillResult> {
         }
     }
     results
+}
+
+/// True when at least one sidecar child process is still alive.
+pub fn any_worker_alive() -> bool {
+    let Ok(mut map) = jobs().lock() else {
+        return false;
+    };
+    map.values_mut().any(|running| {
+        match running.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(_) => process_is_alive(running.child.id()),
+        }
+    })
 }
 
 pub fn scanner_job(id: &str) -> Option<crate::scanner_library::ScannerJob> {
@@ -312,6 +376,23 @@ mod tests {
         let mut remote = ok_args.clone();
         remote.push("https://twitch.tv/example".to_string());
         assert_eq!(validate("node", &remote).unwrap_err(), "remote_refused");
+    }
+
+    #[test]
+    fn harmless_dummy_is_terminated_by_emergency_stop_all() {
+        let (id, pid) = super::spawn_harmless_dummy().expect("dummy");
+        assert!(
+            super::process_is_alive(pid),
+            "dummy should start alive pid={pid}"
+        );
+        assert!(super::any_worker_alive());
+        let kills = super::emergency_stop_all();
+        assert!(
+            kills.iter().any(|kill| kill.pid == pid && kill.verified_dead),
+            "expected verified kill for {id} pid={pid}, got {kills:?}"
+        );
+        assert!(!super::any_worker_alive());
+        assert!(!super::process_is_alive(pid));
     }
 
     #[test]

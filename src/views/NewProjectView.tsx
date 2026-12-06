@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
 
 import { TippyMascot } from "../components/TippyMascot";
+import { IconCapture, IconUpload, IconVideo } from "../components/Icons";
 import { isVideoFile } from "../lib/library";
 import { formatBytes, formatDuration } from "../lib/format";
 import {
@@ -15,18 +16,21 @@ import {
   isJobActive,
   summarizeProjectJobs,
 } from "../lib/processingStages";
+import type { TippyGuardSnapshot } from "../lib/tippyGuard";
 import type { JobListItem, Project } from "../types";
 
 const MODE_KEY = "tippy-intelligence-mode";
-const AUTO_IMPORT_KEY = "tippy-obs-auto-import";
 
 export type NewProjectPhase = "setup" | "processing" | "complete" | "queue";
 
 interface NewProjectViewProps {
   phase: NewProjectPhase;
+  focus?: "import" | "obs";
   project: Project | null;
   jobs: JobListItem[];
   error: string | null;
+  guard?: TippyGuardSnapshot | null;
+  aiEnhancedAvailable?: boolean;
   onImportPath: (path: string, mode: IntelligenceMode) => Promise<void>;
   onBrowse: () => Promise<string | null>;
   onContinueBackground: () => void;
@@ -44,9 +48,12 @@ interface NewProjectViewProps {
 
 export function NewProjectView({
   phase,
+  focus,
   project,
   jobs,
   error,
+  guard = null,
+  aiEnhancedAvailable = false,
   onImportPath,
   onBrowse,
   onContinueBackground,
@@ -65,18 +72,27 @@ export function NewProjectView({
     const saved = localStorage.getItem(MODE_KEY);
     return saved === "tippy-ai-enhanced" ? "tippy-ai-enhanced" : "tippy-local";
   });
-  const [autoImport, setAutoImport] = useState(() => localStorage.getItem(AUTO_IMPORT_KEY) === "1");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const guardVerified = Boolean(guard?.backendGuardActive);
+
+  useEffect(() => {
+    if (!aiEnhancedAvailable && mode === "tippy-ai-enhanced") {
+      setMode("tippy-local");
+    }
+  }, [aiEnhancedAvailable, mode]);
 
   useEffect(() => {
     localStorage.setItem(MODE_KEY, mode);
   }, [mode]);
 
   useEffect(() => {
-    localStorage.setItem(AUTO_IMPORT_KEY, autoImport ? "1" : "0");
-  }, [autoImport]);
+    if (phase !== "setup" || focus !== "import") return;
+    const card = document.querySelector<HTMLElement>('[data-testid="new-project-import-card"]');
+    card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    card?.focus();
+  }, [phase, focus]);
 
   const projectJobs = useMemo(
     () => (project ? jobs.filter((job) => job.projectId === project.projectId) : jobs),
@@ -286,17 +302,36 @@ export function NewProjectView({
   }
 
   return (
-    <section className="workspace new-project-view" data-testid="new-project-setup">
-      <header className="new-project-head">
-        <p className="eyebrow">New Project</p>
-        <h1>Let&apos;s create something great.</h1>
-        <p className="lede">Give Tippy your content and let AI find your best moments.</p>
+    <section className="workspace new-project-view new-project-premium" data-testid="new-project-setup">
+      <header className="new-project-head new-project-head-center">
+        <TippyMascot mood="idle" size="lg" />
+        <h1>What are we creating today?</h1>
+        <p className="lede">
+          Choose how you want to bring your content into Tippy Studio.
+        </p>
       </header>
-      {(localError || error) ? <p className="banner">{localError ?? error}</p> : null}
+      {(localError || error) ? (
+        <p className="banner" role="alert">
+          {localError ?? error}
+        </p>
+      ) : null}
       <div className="new-project-grid">
-        <article className="panel new-project-card">
-          <p className="section-label">Import Video</p>
-          <h2>Upload or drag and drop a recording from your computer.</h2>
+        <article
+          className={["panel new-project-card tone-import", focus === "import" ? "is-focused" : ""]
+            .filter(Boolean)
+            .join(" ")}
+          data-testid="new-project-import-card"
+          tabIndex={-1}
+        >
+          <div className="new-project-card-head">
+            <span className="new-project-icon" aria-hidden="true">
+              <IconVideo />
+            </span>
+            <div>
+              <p className="section-label">Import Video</p>
+              <h2>Turn an existing recording into shareable highlights</h2>
+            </div>
+          </div>
           <div
             className={dragOver ? "new-project-drop on" : "new-project-drop"}
             data-testid="new-project-drop"
@@ -314,58 +349,89 @@ export function NewProjectView({
               if (path) {
                 void startImport(path);
               } else {
-                setLocalError("Drag files from Finder/Explorer into Tippy, or use Browse Files.");
+                setLocalError("Drop a video file from Explorer, or choose Browse Files.");
               }
             }}
           >
-            <strong>Drop video here</strong>
-            <span>MP4, MOV, MKV and supported formats</span>
+            <span className="new-project-drop-icon" aria-hidden="true">
+              <IconUpload />
+            </span>
+            <strong>Drag and drop a video</strong>
+            <span>MP4, MOV, MKV and more</span>
           </div>
           <button type="button" className="primary" disabled={busy} onClick={() => void browseFiles()}>
             Browse Files
           </button>
-          <label className="new-project-mode">
-            Intelligence mode
-            <select
-              aria-label="Intelligence mode"
-              value={mode}
-              onChange={(event) => setMode(event.target.value as IntelligenceMode)}
-            >
-              <option value="tippy-local">Tippy Local — Private, on-device processing</option>
-              <option value="tippy-ai-enhanced">AI Enhanced — Advanced AI with consent and credits</option>
-            </select>
-          </label>
-          <p className="notice">{intelligenceModeLabel(mode)}. Local import does not upload original recordings.</p>
         </article>
-        <article className="panel new-project-card">
-          <p className="section-label">OBS Stream / Recording</p>
-          <h2>Automatically create content from your streams and recordings.</h2>
-          <ul className="new-project-obs-list">
-            <li>Live stream capture</li>
-            <li>Automatic recording import</li>
-            <li>Real-time highlight detection</li>
-          </ul>
-          <label className="snap-toggle">
-            <input
-              type="checkbox"
-              checked={autoImport}
-              onChange={(event) => setAutoImport(event.target.checked)}
-            />
-            Auto-import completed OBS recordings when enabled
-          </label>
+        <article className="panel new-project-card tone-obs">
+          <div className="new-project-card-head">
+            <span className="new-project-icon" aria-hidden="true">
+              <IconCapture />
+            </span>
+            <div>
+              <p className="section-label">Create with OBS</p>
+              <h2>Capture your best moments directly from your stream</h2>
+            </div>
+          </div>
+          <p className="new-project-obs-copy">
+            Connect OBS to open StreamReady. Advanced OBS settings stay in StreamReady.
+          </p>
           <div className="new-project-actions">
-            <button type="button" className="primary" onClick={onConnectObs}>Connect OBS</button>
-            <button type="button" className="ghost" onClick={onConnectObs}>Live stream monitoring</button>
-            <button type="button" className="ghost" disabled={busy} onClick={() => void browseFiles()}>
-              Manual OBS recording import
+            <button type="button" className="primary" onClick={onConnectObs}>
+              Connect OBS
+            </button>
+            <button type="button" className="secondary" onClick={onConnectObs}>
+              Open StreamReady
             </button>
           </div>
-          <p className="notice">
-            Live sessions show monitoring status and captured-moment counts in StreamReady — not a fake completion percent.
-            {autoImport ? " Auto-import preference is saved; Codex owns automatic ingestion contracts." : ""}
-          </p>
         </article>
       </div>
+      <section className="panel new-project-intelligence" aria-label="How Tippy should process content">
+        <h2>How should Tippy process your content?</h2>
+        <p className="lede">This setting applies to Import Video and Create with OBS.</p>
+        <div className="new-project-mode-cards" role="radiogroup" aria-label="Processing mode">
+          <label className={mode === "tippy-local" ? "new-project-mode-card on" : "new-project-mode-card"}>
+            <input
+              type="radio"
+              name="tippy-intelligence"
+              value="tippy-local"
+              checked={mode === "tippy-local"}
+              onChange={() => setMode("tippy-local")}
+            />
+            <strong>Tippy Local</strong>
+            <span>Private on-device processing</span>
+          </label>
+          <label
+            className={[
+              "new-project-mode-card",
+              mode === "tippy-ai-enhanced" ? "on" : "",
+              aiEnhancedAvailable ? "" : "is-disabled",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            <input
+              type="radio"
+              name="tippy-intelligence"
+              value="tippy-ai-enhanced"
+              checked={mode === "tippy-ai-enhanced"}
+              disabled={!aiEnhancedAvailable}
+              onChange={() => {
+                if (aiEnhancedAvailable) setMode("tippy-ai-enhanced");
+              }}
+            />
+            <strong>AI Enhanced</strong>
+            <span>
+              {aiEnhancedAvailable
+                ? "Advanced reasoning with cloud consent"
+                : "Unavailable until cloud consent is enabled"}
+            </span>
+          </label>
+        </div>
+        {guardVerified ? (
+          <p className="notice">Tippy Guard monitors your system during processing.</p>
+        ) : null}
+      </section>
     </section>
   );
 }

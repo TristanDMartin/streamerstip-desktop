@@ -1,87 +1,414 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 
-import { TIPPY_NOT_CONNECTED } from "../components/TippyRail";
-import type { ProjectCard } from "../types";
-
-const SUGGESTIONS = [
-  "Where did I talk about GTA VI?",
-  "Find my best clips",
-  "Create 4 Shorts",
-  "Remove dead space",
-];
+import { TippyMascot } from "../components/TippyMascot";
+import {
+  IconCapture,
+  IconChat,
+  IconProjects,
+  IconReview,
+  IconShield,
+  IconSparkles,
+  IconUpload,
+} from "../components/Icons";
+import { listLibrary } from "../api";
+import { formatDuration, formatWhen, jobPhase, phaseLabel } from "../lib/format";
+import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
+import { isJobActive } from "../lib/processingStages";
+import { OBS_CONNECTED_KEY } from "../lib/obsHomeStatus";
+import type { TippyGuardSnapshot } from "../lib/tippyGuard";
+import type { JobListItem, LibraryItem, ProjectCard } from "../types";
 
 interface HomeViewProps {
   projects: ProjectCard[];
-  accountLabel: string;
-  onCreate: (name: string) => Promise<void>;
+  jobs: JobListItem[];
+  guard?: TippyGuardSnapshot | null;
   onOpen: (projectId: string) => void;
-  onAskTippy: (text: string) => Promise<string>;
+  onOpenProjects: () => void;
+  onOpenApprovals: () => void;
+  onOpenStreamReady: () => void;
+  onOpenHighlights: () => void;
+  onAskTippy: () => void;
+  onNewProject: () => void;
+  onImportVideo: () => void;
+  onConnectObs: () => void;
+  onOpenGuard: () => void;
+  onViewProgress: (projectId: string) => void;
 }
 
-function greetingLine(): { kicker: string; headline: string } {
-  const hour = new Date().getHours();
-  if (hour < 12) {
-    return { kicker: "Good morning", headline: "You've got this." };
-  }
-  if (hour < 18) {
-    return { kicker: "Good afternoon", headline: "Ready when you are." };
-  }
-  return { kicker: "Good evening", headline: "Let's make something calm." };
+function pendingApprovals(items: LibraryItem[]): LibraryItem[] {
+  return applyCanonicalMediaContract(
+    items.filter(
+      (item) =>
+        item.encounter &&
+        !item.trashedAt &&
+        !item.missing &&
+        !item.encounterDecision &&
+        item.encounter.outcome !== "false-positive",
+    ),
+  );
 }
 
-function formatClock(now: Date): { time: string; date: string } {
-  const time = now.toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const date = now.toLocaleDateString([], {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
-  return { time, date };
+function highlightCount(items: LibraryItem[]): number {
+  return applyCanonicalMediaContract(
+    items.filter((item) => item.encounter && !item.trashedAt && !item.missing),
+  ).length;
+}
+
+function projectStatus(
+  project: ProjectCard,
+  jobs: JobListItem[],
+): { label: string; highlights: number } {
+  const projectJobs = jobs.filter((job) => job.projectId === project.projectId);
+  const active = projectJobs.find((job) => isJobActive(job.state) || job.state === "paused");
+  if (project.error) return { label: "Needs attention", highlights: 0 };
+  if (active) {
+    const phase = phaseLabel(jobPhase(active.state));
+    const pct =
+      typeof active.progress === "number"
+        ? ` · ${Math.round(Math.min(1, Math.max(0, active.progress)) * 100)}%`
+        : "";
+    return { label: `${phase}${pct}`, highlights: 0 };
+  }
+  return { label: "Ready", highlights: 0 };
+}
+
+function approvalDuration(item: LibraryItem): string {
+  const enc = item.encounter;
+  if (!enc) return "";
+  const ms = Math.max(0, (enc.endSec - enc.startSec) * 1000);
+  return formatDuration(ms);
+}
+
+function reviewStatusLabel(item: LibraryItem): string {
+  if (item.encounterDecision?.decision === "approved") return "Approved";
+  if (item.encounterDecision?.decision === "rejected") return "Rejected";
+  if (item.encounter?.outcome === "needs-review") return "Needs review";
+  if (item.encounter?.outcome === "recommended") return "Ready for review";
+  return "Awaiting review";
+}
+
+function uniqueHighlightsForProject(
+  items: LibraryItem[],
+  projectId: string,
+): number {
+  return applyCanonicalMediaContract(
+    items.filter(
+      (item) =>
+        item.projectId === projectId &&
+        item.encounter &&
+        !item.trashedAt &&
+        !item.missing,
+    ),
+  ).length;
 }
 
 export function HomeView({
   projects,
-  accountLabel,
-  onCreate,
+  jobs,
+  guard = null,
   onOpen,
+  onOpenProjects,
+  onOpenApprovals,
+  onOpenStreamReady,
+  onOpenHighlights,
   onAskTippy,
+  onNewProject,
+  onImportVideo,
+  onConnectObs,
+  onOpenGuard,
+  onViewProgress,
 }: HomeViewProps) {
-  const greeting = useMemo(() => greetingLine(), []);
-  const [now, setNow] = useState(() => new Date());
+  const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
+  const [obsConnected, setObsConnected] = useState(false);
+  const recentProjects = useMemo(
+    () =>
+      [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6),
+    [projects],
+  );
+  const awaiting = useMemo(() => pendingApprovals(libraryItems).slice(0, 6), [libraryItems]);
+  const highlightsTotal = useMemo(() => highlightCount(libraryItems), [libraryItems]);
+  const awaitingTotal = useMemo(() => pendingApprovals(libraryItems).length, [libraryItems]);
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const project of projects) map.set(project.projectId, project.name);
+    return map;
+  }, [projects]);
+  const guardVerified = Boolean(guard?.backendGuardActive);
+  const guardLine = !guard
+    ? "Protection status unavailable"
+    : guardVerified
+      ? "Tippy Guard is protecting this PC"
+      : "Protection not verified — open Settings";
+
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(timer);
+    let active = true;
+    void listLibrary()
+      .then((catalog) => {
+        if (active) setLibraryItems(catalog.items ?? []);
+      })
+      .catch(() => {
+        if (active) setLibraryItems([]);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
-  const clock = formatClock(now);
+
+  useEffect(() => {
+    const read = () => setObsConnected(localStorage.getItem(OBS_CONNECTED_KEY) === "1");
+    read();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === OBS_CONNECTED_KEY) read();
+    };
+    window.addEventListener("storage", onStorage);
+    const timer = window.setInterval(read, 4000);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.clearInterval(timer);
+    };
+  }, []);
+
   return (
-    <section className="home-board" data-testid="home-board">
-      <header className="home-widget home-greeting">
-        <p className="greeting-kicker">{greeting.kicker}</p>
-        <h1>{greeting.headline}</h1>
-        <p className="lede">
-          A calmer edit. Same Tippy hustle, kinder pace on this machine.
-        </p>
+    <section className="home-official" data-testid="home-board">
+      <header className="home-welcome">
+        <div>
+          <h1>Welcome to Tippy Studio</h1>
+          <p className="lede">Create more. Grow smarter.</p>
+        </div>
+        <div className="home-welcome-mascot" aria-hidden="true">
+          <TippyMascot mood="idle" size="hero" variant="body" />
+        </div>
       </header>
-      <aside className="home-widget home-clock">
-        <p className="clock-time">{clock.time}</p>
-        <p className="clock-date">{clock.date}</p>
-        <p className="clock-status">
-          <span className="clock-dot" aria-hidden="true" />
-          Local First · {accountLabel}
-        </p>
-      </aside>
-      <div className="home-widget home-projects">
-        <ProjectList projects={projects} onOpen={onOpen} />
+
+      <section className="home-action-cards" aria-label="Start creating">
+        <button
+          type="button"
+          className="home-feature-card tone-import"
+          data-testid="home-import-video"
+          onClick={onImportVideo}
+        >
+          <span className="home-feature-icon" aria-hidden="true">
+            <IconUpload />
+          </span>
+          <strong>Import Video</strong>
+          <span className="home-feature-sub">
+            Turn your recordings into shareable highlights.
+          </span>
+          <em>Get Started</em>
+        </button>
+        <button
+          type="button"
+          className="home-feature-card tone-obs"
+          data-testid="home-connect-obs"
+          onClick={onConnectObs}
+        >
+          <span className="home-feature-icon" aria-hidden="true">
+            <IconCapture />
+          </span>
+          <strong>{obsConnected ? "OBS Connected" : "Connect OBS"}</strong>
+          <span className="home-feature-sub">
+            {obsConnected
+              ? "Verified connection — open StreamReady when you are ready."
+              : "Capture and create content from your streams."}
+          </span>
+          <em>{obsConnected ? "Open StreamReady" : "Connect OBS"}</em>
+        </button>
+      </section>
+
+      <section className="home-count-row" aria-label="Creator overview">
+        <button type="button" className="home-count-card accent-projects" onClick={onOpenProjects}>
+          <span className="home-count-icon" aria-hidden="true">
+            <IconProjects />
+          </span>
+          <span className="section-label">Projects</span>
+          <strong>{projects.length}</strong>
+        </button>
+        <button type="button" className="home-count-card accent-highlights" onClick={onOpenHighlights}>
+          <span className="home-count-icon" aria-hidden="true">
+            <IconSparkles />
+          </span>
+          <span className="section-label">Highlights</span>
+          <strong>{highlightsTotal}</strong>
+        </button>
+        <button type="button" className="home-count-card accent-review" onClick={onOpenApprovals}>
+          <span className="home-count-icon" aria-hidden="true">
+            <IconReview />
+          </span>
+          <span className="section-label">Awaiting Review</span>
+          <strong>{awaitingTotal}</strong>
+        </button>
+      </section>
+
+      <div className="home-premium-grid">
+        <section className="panel home-section home-section-compact">
+          <div className="home-section-head">
+            <h2>Recent Projects</h2>
+            <button type="button" className="text-button" onClick={onOpenProjects}>
+              View All
+            </button>
+          </div>
+          {recentProjects.length === 0 ? (
+            <div className="home-empty home-empty-compact" data-testid="home-empty-projects">
+              <span className="home-empty-art" aria-hidden="true">
+                <IconProjects />
+              </span>
+              <strong>Create your first project</strong>
+              <p>Import a recording and let Tippy find your best moments.</p>
+              <button type="button" className="primary" onClick={onNewProject}>
+                New Project
+              </button>
+            </div>
+          ) : (
+            <ul className="home-project-grid">
+              {recentProjects.map((project) => {
+                const status = projectStatus(project, jobs);
+                const highlightHits = uniqueHighlightsForProject(
+                  libraryItems,
+                  project.projectId,
+                );
+                return (
+                  <li key={project.projectId}>
+                    <button
+                      type="button"
+                      className="home-project-tile"
+                      onClick={() => {
+                        const active = jobs.find(
+                          (job) =>
+                            job.projectId === project.projectId &&
+                            (isJobActive(job.state) || job.state === "paused"),
+                        );
+                        if (active) onViewProgress(project.projectId);
+                        else onOpen(project.projectId);
+                      }}
+                    >
+                      <span className="home-project-thumb" aria-hidden="true" />
+                      <strong>{project.name}</strong>
+                      <span>
+                        {formatWhen(project.updatedAt)} · {status.label}
+                        {highlightHits > 0
+                          ? ` · ${highlightHits} highlight${highlightHits === 1 ? "" : "s"}`
+                          : ""}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <section className="panel home-section home-section-compact">
+          <div className="home-section-head">
+            <h2>Ready for Approval</h2>
+            <button type="button" className="text-button" onClick={onOpenApprovals}>
+              View All
+            </button>
+          </div>
+          {awaiting.length === 0 ? (
+            <div className="home-empty home-empty-compact" data-testid="home-empty-approvals">
+              <span className="home-empty-art mint" aria-hidden="true">
+                <IconReview />
+              </span>
+              <strong>You&apos;re all caught up.</strong>
+              <p>New highlights will appear here when they&apos;re ready for review.</p>
+            </div>
+          ) : (
+            <ul className="home-approval-grid">
+              {awaiting.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="home-approval-tile"
+                    onClick={onOpenApprovals}
+                  >
+                    {item.thumbnailPath ? (
+                      <img
+                        src={convertFileSrc(item.thumbnailPath)}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    ) : (
+                      <span className="home-approval-fallback" aria-hidden="true" />
+                    )}
+                    <strong>{item.title || item.encounter?.title || "Highlight"}</strong>
+                    <span>
+                      {[
+                        approvalDuration(item),
+                        item.projectId
+                          ? projectNameById.get(item.projectId) ?? null
+                          : null,
+                        reviewStatusLabel(item),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
-      <CreateCard onCreate={onCreate} />
-      <AskTippyCard onAskTippy={onAskTippy} />
-      <aside className="home-widget home-inspire" aria-label="Tippy note">
-        <p className="inspire-quote">Progress over perfection.</p>
-        <p className="inspire-by">— Tippy</p>
-      </aside>
+
+      <section className="home-section home-quick-section" aria-label="Quick actions">
+        <div className="home-section-head">
+          <h2>Quick Actions</h2>
+        </div>
+        <div className="home-quick-actions">
+          <button type="button" className="home-quick-card tone-capture" onClick={onOpenStreamReady}>
+            <span className="home-quick-icon" aria-hidden="true">
+              <IconCapture />
+            </span>
+            <strong>StreamReady</strong>
+            <span>Prepare your stream</span>
+          </button>
+          <button type="button" className="home-quick-card tone-ai" onClick={onOpenHighlights}>
+            <span className="home-quick-icon" aria-hidden="true">
+              <IconSparkles />
+            </span>
+            <strong>AI Highlights</strong>
+            <span>Discover your best moments</span>
+          </button>
+          <button type="button" className="home-quick-card tone-mint" onClick={onOpenApprovals}>
+            <span className="home-quick-icon" aria-hidden="true">
+              <IconReview />
+            </span>
+            <strong>Approvals</strong>
+            <span>Review your content</span>
+          </button>
+          <button type="button" className="home-quick-card tone-violet" onClick={onAskTippy}>
+            <span className="home-quick-icon" aria-hidden="true">
+              <IconChat />
+            </span>
+            <strong>Ask Tippy</strong>
+            <span>Get creative assistance</span>
+          </button>
+        </div>
+      </section>
+
+      <section className="panel home-guard-card" data-testid="home-protection">
+        <div className="home-guard-copy">
+          <span className="home-guard-icon" aria-hidden="true">
+            <IconShield />
+          </span>
+          <div>
+            <p className="section-label">Protection</p>
+            <strong>{guardLine}</strong>
+            <p className="lede">
+              {guardVerified
+                ? "Verified protection stays on while you create."
+                : guard?.criticalPressure
+                  ? "Tippy paused intensive work to protect this PC."
+                  : "Open Settings to review Tippy Guard."}
+            </p>
+          </div>
+        </div>
+        <button type="button" className="ghost" onClick={onOpenGuard}>
+          System Health
+        </button>
+      </section>
     </section>
   );
 }
@@ -96,9 +423,7 @@ export function CreateCard({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (isSaving) {
-      return;
-    }
+    if (isSaving) return;
     const trimmed = name.trim();
     if (!trimmed) {
       await onCreate("");
@@ -114,14 +439,11 @@ export function CreateCard({
   }
 
   return (
-    <form
-      className="home-widget home-focus"
-      onSubmit={(event) => void submit(event)}
-    >
-      <p className="section-label">Start</p>
-      <p className="focus-title">New project</p>
+    <form className="panel home-focus" onSubmit={(event) => void submit(event)}>
+      <p className="section-label">Projects</p>
+      <p className="focus-title">New project name</p>
       <label htmlFor="project-name" className="focus-label">
-        Name your next recording
+        Name
       </label>
       <input
         id="project-name"
@@ -133,78 +455,14 @@ export function CreateCard({
       />
       <button
         type="button"
-        className="focus-play"
+        className="primary"
         data-testid="create-project"
         disabled={isSaving}
-        aria-label="New Project"
         onClick={(event) => void submit(event)}
       >
-        <span className="focus-play-icon" aria-hidden="true" />
+        Create project
       </button>
-      <p className="focus-caption">Begin when it feels right</p>
     </form>
-  );
-}
-
-function AskTippyCard({
-  onAskTippy,
-}: {
-  onAskTippy: (text: string) => Promise<string>;
-}) {
-  const [draft, setDraft] = useState("");
-  const [reply, setReply] = useState(TIPPY_NOT_CONNECTED);
-  const [isSending, setIsSending] = useState(false);
-
-  async function submit() {
-    const text = draft.trim();
-    if (!text || isSending) {
-      return;
-    }
-    setIsSending(true);
-    const message = await onAskTippy(text);
-    setReply(message);
-    setIsSending(false);
-  }
-
-  return (
-    <div className="home-widget home-ask">
-      <p className="section-label">Ask Tippy</p>
-      <p className="ask-title">What are we making?</p>
-      <div className="ask-suggestions">
-        {SUGGESTIONS.map((suggestion) => (
-          <button
-            key={suggestion}
-            type="button"
-            className="ask-chip"
-            onClick={() => setDraft(suggestion)}
-          >
-            {suggestion}
-          </button>
-        ))}
-      </div>
-      <textarea
-        id="tippy-composer"
-        data-testid="tippy-composer"
-        value={draft}
-        placeholder="Ask Tippy…"
-        rows={3}
-        onChange={(event) => setDraft(event.target.value)}
-      />
-      <button
-        type="button"
-        className="tippy-submit"
-        data-testid="tippy-submit"
-        disabled={isSending || draft.trim().length === 0}
-        onClick={() => {
-          void submit();
-        }}
-      >
-        Ask Tippy
-      </button>
-      <p className="tippy-reply" data-testid="tippy-reply">
-        {reply}
-      </p>
-    </div>
   );
 }
 
@@ -218,7 +476,7 @@ export function ProjectList({
   return (
     <div className="project-list">
       <div className="recent-head">
-        <p className="section-label">Today</p>
+        <p className="section-label">Projects</p>
         <span className="recent-count">
           {projects.length === 0
             ? "0 projects"
@@ -226,7 +484,7 @@ export function ProjectList({
         </span>
       </div>
       {projects.length === 0 ? (
-        <p className="empty">No projects yet. Start one when you are ready.</p>
+        <p className="empty">No projects yet.</p>
       ) : (
         <ul className="recent-list">
           {projects.map((project) => (
@@ -241,9 +499,7 @@ export function ProjectList({
                 <span>
                   {project.error
                     ? project.error
-                    : `${project.mediaCount} video${
-                        project.mediaCount === 1 ? "" : "s"
-                      }`}
+                    : `${project.mediaCount} video${project.mediaCount === 1 ? "" : "s"}`}
                 </span>
               </button>
             </li>

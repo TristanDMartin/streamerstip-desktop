@@ -52,6 +52,10 @@ struct AppMeta {
     preview_origin: String,
     streamerstip_react_root: Option<String>,
     vod_scanner_cli: Option<String>,
+    /// True when TIPPY_GUARD_SIMULATE enables test-only emergency injection.
+    guard_simulate_enabled: bool,
+    /// True when TIPPY_T1_AUTOMATION enables idle Preview automation helpers.
+    t1_automation: bool,
 }
 
 #[tauri::command]
@@ -80,6 +84,11 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         preview_origin: state.preview_origin.clone(),
         streamerstip_react_root: react_root,
         vod_scanner_cli,
+        guard_simulate_enabled: guard_simulate_allowed(),
+        t1_automation: matches!(
+            std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        ),
     }
 }
 
@@ -146,6 +155,36 @@ fn guard_clear_crash_recovery(
     let snap = guard::snapshot_dto(&persisted);
     let _ = app.emit("tippy://guard/snapshot", &snap);
     Ok(snap)
+}
+
+fn guard_simulate_allowed() -> bool {
+    matches!(
+        std::env::var("TIPPY_GUARD_SIMULATE").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    )
+}
+
+/// Test-only: spawn a harmless dummy worker, then run real emergency_stop.
+/// Gated by TIPPY_GUARD_SIMULATE=1. Never stresses GPU/RAM/disk.
+#[tauri::command]
+fn guard_simulate_emergency(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    if !guard_simulate_allowed() {
+        return Err("guard_simulate_disabled".into());
+    }
+    let (dummy_id, dummy_pid) =
+        sidecar::spawn_harmless_dummy().map_err(|err| err.to_string())?;
+    log::log_line(
+        &state.log_path,
+        "info",
+        &format!("Tippy Guard simulate: dummy worker id={dummy_id} pid={dummy_pid}"),
+    );
+    let issue = format!(
+        "Simulated Tippy Guard critical pressure (test-only). Dummy worker PID {dummy_pid}."
+    );
+    guard_emergency_stop(app, state, Some(issue))
 }
 
 #[tauri::command]
@@ -826,6 +865,60 @@ pub fn run() {
                 );
             }
             let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
+            let t1_automation = matches!(
+                std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
+                Ok("1") | Ok("true") | Ok("TRUE")
+            );
+            if t1_automation || guard_simulate_allowed() {
+                let handle = app.handle().clone();
+                let watch_dir = data_dir.clone();
+                let log_path = state.log_path.clone();
+                std::thread::spawn(move || {
+                    loop {
+                        let nav = watch_dir.join("t1-navigate.txt");
+                        if nav.is_file() {
+                            if let Ok(route) = std::fs::read_to_string(&nav) {
+                                let route = route.trim().to_string();
+                                if !route.is_empty() {
+                                    let _ = handle.emit("tippy://t1/navigate", route);
+                                }
+                            }
+                            let _ = std::fs::remove_file(&nav);
+                        }
+                        let theme = watch_dir.join("t1-theme.txt");
+                        if theme.is_file() {
+                            if let Ok(value) = std::fs::read_to_string(&theme) {
+                                let value = value.trim().to_string();
+                                if value == "light" || value == "dark" {
+                                    let _ = handle.emit("tippy://t1/theme", value);
+                                }
+                            }
+                            let _ = std::fs::remove_file(&theme);
+                        }
+                        let sidebar = watch_dir.join("t1-sidebar.txt");
+                        if sidebar.is_file() {
+                            if let Ok(value) = std::fs::read_to_string(&sidebar) {
+                                let value = value.trim().to_string();
+                                if value == "collapse" || value == "expand" {
+                                    let _ = handle.emit("tippy://t1/sidebar", value);
+                                }
+                            }
+                            let _ = std::fs::remove_file(&sidebar);
+                        }
+                        let sim = watch_dir.join("simulate-emergency.request");
+                        if sim.is_file() && guard_simulate_allowed() {
+                            let _ = std::fs::remove_file(&sim);
+                            log::log_line(
+                                &log_path,
+                                "info",
+                                "Tippy Guard simulate request file seen; emitting tippy://t1/simulate-emergency",
+                            );
+                            let _ = handle.emit("tippy://t1/simulate-emergency", true);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                });
+            }
             app.manage(state);
             Ok(())
         })
@@ -836,6 +929,7 @@ pub fn run() {
             guard_acknowledge_emergency,
             guard_clear_crash_recovery,
             guard_emergency_stop,
+            guard_simulate_emergency,
             list_workspace,
             create_project,
             open_project,

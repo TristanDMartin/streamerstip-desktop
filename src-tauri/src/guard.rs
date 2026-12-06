@@ -8,7 +8,7 @@ use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
 use crate::jobs::JobState;
 use crate::project::{now_iso, Project};
-use crate::runtime::{pause_intensive_import_for_large_source, settle_interrupted, LARGE_SOURCE_BYTES};
+use crate::runtime::settle_interrupted;
 use crate::sidecar::{self, ProcessKillResult};
 
 pub const GUARD_STATE_FILE: &str = "tippy-guard-state.json";
@@ -82,6 +82,33 @@ pub fn save_state(data_dir: &Path, state: &GuardPersistedState) -> DesktopResult
     write_json(&state_path(data_dir), state).map_err(DesktopError::from)
 }
 
+/// Normalize TIPPY_RESOURCE_PROFILE / UI profile ids to Guard persisted values.
+pub fn normalize_profile(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "automatic" => Some("automatic"),
+        "streaming_safe" | "streamingsafe" => Some("streaming_safe"),
+        "lightweight" => Some("lightweight"),
+        "balanced" => Some("balanced"),
+        "high_performance" | "highperformance" => Some("high_performance"),
+        _ => None,
+    }
+}
+
+/// Apply TIPPY_RESOURCE_PROFILE when present so idle Preview launches match the env.
+pub fn apply_env_profile(state: &mut GuardPersistedState) -> bool {
+    let Ok(raw) = std::env::var("TIPPY_RESOURCE_PROFILE") else {
+        return false;
+    };
+    let Some(profile) = normalize_profile(&raw) else {
+        return false;
+    };
+    if state.profile == profile {
+        return false;
+    }
+    state.profile = profile.to_string();
+    true
+}
+
 /// Called on app setup before any auto-work. Marks unclean exit if prior session
 /// left the intensive marker / had running jobs settled.
 pub fn on_crash_safe_startup(data_dir: &Path, recovered_projects: usize) -> GuardPersistedState {
@@ -103,6 +130,7 @@ pub fn on_crash_safe_startup(data_dir: &Path, recovered_projects: usize) -> Guar
             ));
         }
     }
+    let _ = apply_env_profile(&mut state);
     state.updated_at = now_iso();
     let _ = save_state(data_dir, &state);
     state
@@ -179,14 +207,6 @@ pub fn emergency_stop(
                 job.message = format!("Tippy Guard emergency stop: {issue}");
             }
         }
-        // Keep large-source deferral semantics if media is huge.
-        if let Some(media) = project.media.first() {
-            if let Ok(meta) = fs::metadata(&media.original_path) {
-                if meta.len() >= LARGE_SOURCE_BYTES {
-                    let _ = pause_intensive_import_for_large_source(project, meta.len());
-                }
-            }
-        }
         project.touch();
     }
     let mut state = load_state(data_dir);
@@ -236,17 +256,118 @@ pub fn stage_timeout_ms(job_type: &str) -> u64 {
     }
 }
 
-/// Pause Running jobs that never reported progress (stalled stage handling).
+/// Heartbeat grace before a quiet-but-alive worker is treated as stalled.
+pub fn heartbeat_grace_ms(job_type: &str) -> u64 {
+    stage_timeout_ms(job_type).saturating_add(30_000)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallDecision {
+    Healthy,
+    ModelLoading,
+    WaitingResources,
+    WorkerActive,
+    Stalled,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StallSignals {
+    pub job_type: String,
+    pub progress: f64,
+    pub worker_alive: bool,
+    pub heartbeat_age_ms: Option<u64>,
+    pub stage_elapsed_ms: u64,
+    pub has_partial_output: bool,
+    pub model_loading: bool,
+    pub waiting_for_resources: bool,
+}
+
+/// Classify stall without using zero/flat progress alone.
+pub fn evaluate_stall(signals: &StallSignals) -> StallDecision {
+    if signals.model_loading {
+        return StallDecision::ModelLoading;
+    }
+    if signals.waiting_for_resources {
+        return StallDecision::WaitingResources;
+    }
+    if signals.worker_alive {
+        let grace = heartbeat_grace_ms(&signals.job_type);
+        match signals.heartbeat_age_ms {
+            Some(age) if age > grace && !signals.has_partial_output => StallDecision::Stalled,
+            _ => StallDecision::WorkerActive,
+        }
+    } else if signals.has_partial_output && signals.stage_elapsed_ms < stage_timeout_ms(&signals.job_type)
+    {
+        StallDecision::Healthy
+    } else if signals.stage_elapsed_ms >= stage_timeout_ms(&signals.job_type)
+        && !signals.has_partial_output
+    {
+        StallDecision::Stalled
+    } else if signals.progress > 0.0 || signals.stage_elapsed_ms < 60_000 {
+        // Fresh start / early progress — not stalled yet.
+        StallDecision::Healthy
+    } else {
+        StallDecision::Stalled
+    }
+}
+
+fn stage_elapsed_ms(started_at: &Option<String>) -> u64 {
+    let Some(raw) = started_at else {
+        return 0;
+    };
+    match chrono::DateTime::parse_from_rfc3339(raw) {
+        Ok(started) => {
+            let elapsed = chrono::Utc::now() - started.with_timezone(&chrono::Utc);
+            elapsed.num_milliseconds().max(0) as u64
+        }
+        Err(_) => 0,
+    }
+}
+
+fn default_stall_signals(job: &crate::jobs::Job) -> StallSignals {
+    let worker_alive = sidecar::any_worker_alive();
+    let heartbeat_age_ms = if worker_alive {
+        Some(0)
+    } else {
+        None
+    };
+    StallSignals {
+        job_type: job.job_type.clone(),
+        progress: job.progress,
+        worker_alive,
+        heartbeat_age_ms,
+        stage_elapsed_ms: stage_elapsed_ms(&job.started_at),
+        has_partial_output: false,
+        model_loading: job.message.to_lowercase().contains("loading model")
+            || job.message.to_lowercase().contains("model load"),
+        waiting_for_resources: job.message.to_lowercase().contains("waiting for resources")
+            || job.state == JobState::WaitingForTool,
+    }
+}
+
+/// Pause only jobs classified as genuinely stalled (not zero-progress alone).
 pub fn pause_stalled_jobs(project: &mut Project) -> usize {
+    pause_stalled_jobs_with(project, default_stall_signals)
+}
+
+pub fn pause_stalled_jobs_with<F>(project: &mut Project, mut signals_for: F) -> usize
+where
+    F: FnMut(&crate::jobs::Job) -> StallSignals,
+{
     let mut paused = 0usize;
     for job in &mut project.jobs {
-        if job.state == JobState::Running && job.progress < 0.01 {
-            job.state = JobState::Paused;
-            job.message =
-                "Tippy Guard paused a stalled stage (no verified progress). Resume manually."
-                    .into();
-            paused += 1;
+        if job.state != JobState::Running {
+            continue;
         }
+        let signals = signals_for(job);
+        if evaluate_stall(&signals) != StallDecision::Stalled {
+            continue;
+        }
+        job.state = JobState::Paused;
+        job.message =
+            "Tippy Guard paused a stalled stage (no worker heartbeat or output past deadline). Resume manually."
+                .into();
+        paused += 1;
     }
     paused
 }
@@ -291,13 +412,95 @@ mod tests {
     }
 
     #[test]
-    fn pause_stalled_zero_progress_running_jobs() {
+    fn env_resource_profile_overrides_default_on_startup() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-env-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("TIPPY_RESOURCE_PROFILE", "streaming_safe");
+        let state = on_crash_safe_startup(&dir, 0);
+        assert_eq!(state.profile, "streaming_safe");
+        std::env::remove_var("TIPPY_RESOURCE_PROFILE");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_progress_alone_does_not_pause() {
         let mut project = Project::create("Stall", "owner_1");
         Orchestrator.enqueue(&mut project, "media_1", &plan_import());
         project.jobs[0].state = JobState::Running;
         project.jobs[0].progress = 0.0;
         project.jobs[0].started_at = Some(now_iso());
-        assert!(pause_stalled_jobs(&mut project) >= 1);
+        assert_eq!(pause_stalled_jobs(&mut project), 0);
+    }
+
+    #[test]
+    fn past_deadline_without_worker_or_output_pauses() {
+        let signals = StallSignals {
+            job_type: "transcribe_media".into(),
+            progress: 0.0,
+            worker_alive: false,
+            heartbeat_age_ms: None,
+            stage_elapsed_ms: stage_timeout_ms("transcribe_media") + 1,
+            has_partial_output: false,
+            model_loading: false,
+            waiting_for_resources: false,
+        };
+        assert_eq!(evaluate_stall(&signals), StallDecision::Stalled);
+        let mut project = Project::create("Stall", "owner_1");
+        Orchestrator.enqueue(&mut project, "media_1", &plan_import());
+        project.jobs[0].state = JobState::Running;
+        project.jobs[0].progress = 0.0;
+        let paused = pause_stalled_jobs_with(&mut project, |_| signals.clone());
+        assert!(paused >= 1);
         assert_eq!(project.jobs[0].state, JobState::Paused);
+    }
+
+    #[test]
+    fn alive_worker_with_fresh_heartbeat_stays_running() {
+        let signals = StallSignals {
+            job_type: "transcribe_media".into(),
+            progress: 0.0,
+            worker_alive: true,
+            heartbeat_age_ms: Some(1_000),
+            stage_elapsed_ms: 10 * 60 * 1000,
+            has_partial_output: false,
+            model_loading: false,
+            waiting_for_resources: false,
+        };
+        assert_eq!(evaluate_stall(&signals), StallDecision::WorkerActive);
+    }
+
+    #[test]
+    fn model_loading_is_not_stalled() {
+        let signals = StallSignals {
+            job_type: "transcribe_media".into(),
+            progress: 0.0,
+            worker_alive: true,
+            heartbeat_age_ms: Some(120_000),
+            stage_elapsed_ms: 120_000,
+            has_partial_output: false,
+            model_loading: true,
+            waiting_for_resources: false,
+        };
+        assert_eq!(evaluate_stall(&signals), StallDecision::ModelLoading);
+    }
+
+    #[test]
+    fn first_crash_blocks_intensive_until_manual_clear() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-first-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let state = on_crash_safe_startup(&dir, 1);
+        let snap = snapshot_dto(&state);
+        assert!(state.crash_recovery);
+        assert_eq!(state.unclean_exit_count, 1);
+        assert!(!state.restart_loop_blocked);
+        assert!(snap.intensive_blocked);
+        assert!(!snap.processing_allowed);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

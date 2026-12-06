@@ -32,6 +32,7 @@ import {
 } from "../obs/resourceProfile";
 import { type ObsObservation, type ProcessingMode } from "../obs/scheduler";
 import { obsReadiness } from "../obs/readiness";
+import { persistObsConnected } from "../lib/obsHomeStatus";
 import { VodPanel } from "./VodPanel";
 
 const INVENTORY_KEY = "tippy.obsInventory";
@@ -100,6 +101,7 @@ export function CaptureView({
     const timer = window.setInterval(() => {
       const next = app.status();
       setStatus(next);
+      persistObsConnected(Boolean(next.connected));
       setInventory((current) => {
         const merged = mergeInventory(current, next.candidates);
         if (merged !== current) saveInventory([...merged]);
