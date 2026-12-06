@@ -9,7 +9,7 @@ use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
 use crate::jobs::JobState;
 use crate::project::{now_iso, Project};
-use crate::resources::PressureBand;
+use crate::resources::{self, PressureBand};
 use crate::runtime::{is_intensive_discovery, settle_interrupted};
 use crate::sidecar::{self, ProcessKillResult};
 
