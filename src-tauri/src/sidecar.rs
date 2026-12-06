@@ -478,6 +478,14 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
                 }
                 claude_mock = true;
             }
+            // Forwarded to scanner CLI (YuNet / motion). Must be allowlisted here or
+            // canonical job_argv(--face yunet) fails as bad_desktop_job before spawn.
+            "--face" => {
+                let mode = value.trim();
+                if mode != "yunet" && mode != "motion" {
+                    return Err("bad_desktop_job".to_string());
+                }
+            }
             _ => return Err("bad_desktop_job".to_string()),
         }
         index += 2;
@@ -593,6 +601,81 @@ mod tests {
         let parsed = parse_job_options(&args[3..]).unwrap();
         assert_eq!(parsed.audio_track, 0);
         assert_eq!(parsed.owner, "owner_1");
+    }
+
+    #[test]
+    fn accepts_desktop_job_with_face_yunet_matching_job_argv() {
+        let (cli, file, out) = if cfg!(windows) {
+            (
+                "E:/tippy-vod-guard/services/tippy-vod-scanner/src/cli.ts",
+                "E:/media/clip.mp4",
+                "E:/jobs/out",
+            )
+        } else {
+            (
+                "/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts",
+                "/tmp/media/clip.mp4",
+                "/tmp/jobs/out",
+            )
+        };
+        let args = vec![
+            "--experimental-strip-types".into(),
+            cli.into(),
+            "job".into(),
+            "--file".into(),
+            file.into(),
+            "--out".into(),
+            out.into(),
+            "--owner".into(),
+            "owner_1".into(),
+            "--desktop-local".into(),
+            "true".into(),
+            "--consent".into(),
+            "creator_authorized_local_file".into(),
+            "--audio-track".into(),
+            "0".into(),
+            "--face".into(),
+            "yunet".into(),
+        ];
+        assert!(validate("node", &args).is_ok());
+        assert!(parse_job_options(&args[3..]).is_ok());
+    }
+
+    #[test]
+    fn rejects_desktop_job_with_unknown_face_mode() {
+        let (cli, file, out) = if cfg!(windows) {
+            (
+                "E:/tippy-vod-guard/services/tippy-vod-scanner/src/cli.ts",
+                "E:/media/clip.mp4",
+                "E:/jobs/out",
+            )
+        } else {
+            (
+                "/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts",
+                "/tmp/media/clip.mp4",
+                "/tmp/jobs/out",
+            )
+        };
+        let args = vec![
+            "--experimental-strip-types".into(),
+            cli.into(),
+            "job".into(),
+            "--file".into(),
+            file.into(),
+            "--out".into(),
+            out.into(),
+            "--owner".into(),
+            "owner_1".into(),
+            "--desktop-local".into(),
+            "true".into(),
+            "--consent".into(),
+            "creator_authorized_local_file".into(),
+            "--audio-track".into(),
+            "0".into(),
+            "--face".into(),
+            "unknown_detector".into(),
+        ];
+        assert_eq!(validate("node", &args).unwrap_err(), "bad_desktop_job");
     }
 
     #[test]
