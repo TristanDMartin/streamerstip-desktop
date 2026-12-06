@@ -191,11 +191,11 @@ export function HomeView({
           <span className="home-feature-icon" aria-hidden="true">
             <IconUpload />
           </span>
-          <div className="home-feature-copy">
-            <strong>Import Video</strong>
-            <span>Turn your recordings into shareable highlights.</span>
-            <em>Get Started</em>
-          </div>
+          <strong>Import Video</strong>
+          <span className="home-feature-sub">
+            Turn your recordings into shareable highlights.
+          </span>
+          <em>Get Started</em>
         </button>
         <button
           type="button"
@@ -206,15 +206,13 @@ export function HomeView({
           <span className="home-feature-icon" aria-hidden="true">
             <IconCapture />
           </span>
-          <div className="home-feature-copy">
-            <strong>{obsConnected ? "OBS Connected" : "Connect OBS"}</strong>
-            <span>
-              {obsConnected
-                ? "Verified connection — open StreamReady when you are ready."
-                : "Capture and create content from your streams."}
-            </span>
-            <em>{obsConnected ? "Open StreamReady" : "Connect OBS"}</em>
-          </div>
+          <strong>{obsConnected ? "OBS Connected" : "Connect OBS"}</strong>
+          <span className="home-feature-sub">
+            {obsConnected
+              ? "Verified connection — open StreamReady when you are ready."
+              : "Capture and create content from your streams."}
+          </span>
+          <em>{obsConnected ? "Open StreamReady" : "Connect OBS"}</em>
         </button>
       </section>
 
