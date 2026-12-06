@@ -2664,6 +2664,21 @@ textarea:focus,
 [data-theme="light"] .ai-inspector {
   background: rgba(255, 255, 255, 0.62);
 }
+.edit-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 10px;
+}
+.empty-track-hint {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.tippy-mascot-placeholder svg {
+  display: block;
+}
 .edit-preview-empty {
   position: relative;
   display: grid;

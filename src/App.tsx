@@ -55,8 +55,8 @@ import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
-import { HomeView } from "./views/HomeView";
 import { ApprovalsView } from "./views/ApprovalsView";
+// HomeView dashboard superseded: Home opens EditClipView studio workspace.
 import { LibraryView } from "./views/LibraryView";
 import { NewProjectView, type NewProjectPhase } from "./views/NewProjectView";
 import { OnboardingOverlay } from "./views/OnboardingOverlay";
@@ -65,7 +65,7 @@ import { ProjectView } from "./views/ProjectView";
 import { ProjectsView } from "./views/ProjectsView";
 import { SettingsView } from "./views/SettingsView";
 import type { IntelligenceMode } from "./obs/intelligenceMode";
-import streamersTipLogo from "./assets/streamerstip-logo.png";
+import streamersTipLogo from "./assets/streamerstip-geometric-logo.png";
 
 const ONBOARDING_KEY = "tippy-onboarding-done";
 
@@ -232,7 +232,7 @@ export function App() {
     try {
       const created = await createProject(trimmed);
       setProject(created);
-      setRoute({ name: "edit-clip" });
+      setRoute({ name: "home" });
       await refreshWorkspace();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -244,7 +244,7 @@ export function App() {
     try {
       const opened = await openProject(projectId);
       setProject(opened);
-      setRoute({ name: "edit-clip" });
+      setRoute({ name: "home" });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -500,10 +500,12 @@ export function App() {
   const projectTitle = project?.name ?? null;
   const showProjectHeader =
     Boolean(projectTitle) &&
-    (route.name === "project" ||
+    (route.name === "home" ||
+      route.name === "project" ||
       route.name === "edit-clip" ||
       route.name === "new-project" ||
       route.name === "library");
+  const showStudioWorkspace = route.name === "home" || route.name === "edit-clip";
 
   return (
     <>
@@ -609,7 +611,7 @@ export function App() {
               const Icon = NAV_ICONS[item.id as keyof typeof NAV_ICONS] ?? IconLibrary;
               const target = item.target;
               const active =
-                (item.id === "overview" && route.name === "home") ||
+                (item.id === "overview" && (route.name === "home" || route.name === "edit-clip")) ||
                 (item.id === "projects" && (route.name === "projects" || route.name === "project")) ||
                 (item.id === "capture" && route.name === "capture") ||
                 (item.id === "ai-highlights" && route.name === "highlights") ||
@@ -688,23 +690,24 @@ export function App() {
         </nav>
         <main className="main">
           {error ? <p className="banner">{error}</p> : null}
-          {route.name === "home" || route.name === "tippy" ? (
-            <HomeView
-              projects={projects}
-              jobs={jobs}
-              guard={tippyGuard.snapshot}
-              onOpen={(id) => void handleOpen(id)}
-              onOpenProjects={() => setRoute({ name: "projects" })}
-              onOpenApprovals={() => setRoute({ name: "review" })}
-              onOpenStreamReady={() => setRoute({ name: "capture" })}
-              onOpenHighlights={() => setRoute({ name: "highlights" })}
-              onAskTippy={() => setRoute({ name: "tippy" })}
-              onNewProject={handleNewProject}
-              onImportVideo={() => handleNewProject("import")}
-              onConnectObs={() => setRoute({ name: "capture" })}
-              onOpenGuard={() => setRoute({ name: "settings" })}
-              onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
-            />
+          {route.name === "tippy" ? (
+            <section className="workspace" data-testid="ask-tippy-board">
+              <div className="panel empty-destination">
+                <p className="eyebrow">Ask Tippy</p>
+                <h1>Creative assistance</h1>
+                <p className="lede">
+                  Tippy stays available from the Activity Center. Open Home to edit, or start a New Project to import a recording.
+                </p>
+                <div className="new-project-actions">
+                  <button type="button" className="primary" onClick={() => setRoute({ name: "home" })}>
+                    Open Home
+                  </button>
+                  <button type="button" className="ghost" onClick={() => handleNewProject()}>
+                    New Project
+                  </button>
+                </div>
+              </div>
+            </section>
           ) : null}
           {route.name === "planner" ? <PlannerView /> : null}
           {route.name === "capture" ? (
@@ -728,7 +731,7 @@ export function App() {
             const openHighlight = async (itemId: string, version: string | null) => {
               const opened = await projectFromHighlight(itemId, version);
               setProject(opened);
-              setRoute({ name: "edit-clip" });
+              setRoute({ name: "home" });
               await refreshWorkspace();
             };
             return route.name === "review"
@@ -745,12 +748,12 @@ export function App() {
           {route.name === "placeholder" ? (
             <EmptyDestinationView id={route.id} />
           ) : null}
-          {route.name === "edit-clip" ? (
+          {showStudioWorkspace ? (
             <EditClipView
               project={project}
               projects={projects}
               previewOrigin={meta?.previewOrigin ?? ""}
-              onOpen={(id) => void handleOpen(id).then(() => setRoute({ name: "edit-clip" }))}
+              onOpen={(id) => void handleOpen(id)}
               onEdit={handleEdit}
               onExportAssembly={async (orientation, settings, previewOnly) => {
                 if (!project) {
@@ -761,6 +764,8 @@ export function App() {
                 await refreshWorkspace();
               }}
               onImport={project ? handleImport : undefined}
+              onBrowseFiles={() => handleNewProject("import")}
+              onConnectObs={() => setRoute({ name: "capture" })}
             />
           ) : null}
           {route.name === "settings" ? (
@@ -833,7 +838,7 @@ export function App() {
               }}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
               onOpenProject={() => {
-                if (project) setRoute({ name: "edit-clip" });
+                if (project) setRoute({ name: "home" });
               }}
               onOpenLibrary={() => setRoute({ name: "library", filter: "all" })}
               onOpenApprovals={() => setRoute({ name: "review" })}

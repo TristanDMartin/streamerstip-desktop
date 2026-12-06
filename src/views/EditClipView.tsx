@@ -14,6 +14,8 @@ interface EditClipViewProps {
     previewOnly?: boolean,
   ) => Promise<void>;
   onImport?: () => Promise<void>;
+  onBrowseFiles?: () => void;
+  onConnectObs?: () => void;
 }
 
 const AI_FEATURES = [
@@ -46,6 +48,13 @@ const AI_FEATURES = [
     supported: true,
   },
   {
+    id: "captions",
+    title: "Captions",
+    detail: "Edit captions on the timeline.",
+    tone: "sky",
+    supported: true,
+  },
+  {
     id: "censor",
     title: "Censor Bad Words",
     detail: "Automatically blur or bleep profanity.",
@@ -69,6 +78,8 @@ export function EditClipView({
   onEdit,
   onExportAssembly,
   onImport,
+  onBrowseFiles,
+  onConnectObs,
 }: EditClipViewProps) {
   return (
     <section className="workspace edit-clip-view edit-clip-fidelity" data-testid="edit-clip-view">
@@ -113,13 +124,19 @@ export function EditClipView({
           studio
         />
       ) : (
-        <EmptyStudioBoard />
+        <EmptyStudioBoard onBrowseFiles={onBrowseFiles} onConnectObs={onConnectObs} />
       )}
     </section>
   );
 }
 
-function EmptyStudioBoard() {
+function EmptyStudioBoard({
+  onBrowseFiles,
+  onConnectObs,
+}: {
+  onBrowseFiles?: () => void;
+  onConnectObs?: () => void;
+}) {
   return (
     <div className="panel editor edit-clip-studio fidelity-board" data-testid="editor">
       <div className="fidelity-body">
@@ -129,33 +146,60 @@ function EmptyStudioBoard() {
               <div className="edit-clip-previews">
                 <div className="edit-preview-pane horizontal">
                   <div className="preview-frame-h edit-preview-empty">
-                    <div className="crop-box facecam" aria-hidden="true"><span>Facecam</span></div>
-                    <div className="crop-box gameplay" aria-hidden="true"><span>Gameplay</span></div>
-                    <p className="empty">Import a recording to preview source.</p>
+                    <p className="empty">Import a video to get started.</p>
+                    <div className="edit-empty-actions">
+                      <button
+                        type="button"
+                        className="primary"
+                        data-testid="home-browse-files"
+                        onClick={() => onBrowseFiles?.()}
+                      >
+                        Browse Files
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        data-testid="home-connect-obs"
+                        onClick={() => onConnectObs?.()}
+                      >
+                        Connect OBS
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <div className="edit-preview-pane vertical">
                   <div className="preview-frame-v edit-preview-empty">
                     <div className="vertical-stack-preview" aria-hidden="true">
-                      <div className="vertical-facecam-slot">Facecam</div>
-                      <div className="vertical-gameplay-slot">Gameplay</div>
-                      <p className="vertical-caption-slot">Captions appear here</p>
+                      <div className="vertical-facecam-slot">9:16</div>
+                      <div className="vertical-gameplay-slot">Composition</div>
+                      <p className="vertical-caption-slot">Preview after import</p>
                     </div>
                   </div>
                 </div>
               </div>
               <div className="preview-controls-bar">
-                <button type="button" className="ghost" disabled>+ Add Crop</button>
-                <label className="snap-toggle"><input type="checkbox" disabled /> Snap</label>
+                <button type="button" className="ghost" disabled>
+                  + Add Crop
+                </button>
+                <label className="snap-toggle">
+                  <input type="checkbox" disabled /> Snap
+                </label>
                 <div className="aspect-presets" role="group" aria-label="Aspect ratio">
                   {["16:9", "9:16", "1:1", "4:5"].map((ratio) => (
-                    <button key={ratio} type="button" className={ratio === "16:9" ? "ghost on" : "ghost"} disabled>
+                    <button
+                      key={ratio}
+                      type="button"
+                      className={ratio === "16:9" ? "ghost on" : "ghost"}
+                      disabled
+                    >
                       {ratio}
                     </button>
                   ))}
                 </div>
                 <div className="playback-cluster">
-                  <button type="button" className="ghost" disabled>Play</button>
+                  <button type="button" className="ghost" disabled>
+                    Play
+                  </button>
                   <span>00:00 / 00:00</span>
                 </div>
               </div>
@@ -164,34 +208,51 @@ function EmptyStudioBoard() {
               <p className="section-label">AI Features</p>
               <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
               <div className="ai-feature-cards">
-                {AI_FEATURES.map((feature) => (
-                  <button
-                    key={feature.id}
-                    type="button"
-                    className={`ai-feature-card ${feature.tone}`}
-                    disabled
-                    title={
-                      feature.supported
-                        ? "Open a project with media to use this action"
-                        : "Not wired in this build"
-                    }
-                  >
-                    <strong>{feature.title}</strong>
-                    <span>{feature.detail}</span>
-                  </button>
-                ))}
+                {AI_FEATURES.filter((feature) => feature.supported || feature.id === "auto-edit" || feature.id === "more-ai" || feature.id === "censor").map(
+                  (feature) => (
+                    <button
+                      key={feature.id}
+                      type="button"
+                      className={`ai-feature-card ${feature.tone}`}
+                      disabled
+                      title={
+                        feature.supported
+                          ? "Open a project with media to use this action"
+                          : "Not available in this build"
+                      }
+                    >
+                      <strong>{feature.title}</strong>
+                      <span>{feature.detail}</span>
+                    </button>
+                  ),
+                )}
               </div>
             </aside>
           </div>
           <div className="fidelity-timeline-span">
             <div className="editor-tools studio-timeline-tools">
-              <button type="button" className="primary" disabled>Split</button>
-              <button type="button" className="primary" disabled>Trim</button>
-              <button type="button" className="ghost" disabled>Delete</button>
-              <button type="button" className="ghost" disabled>Duplicate</button>
+              <button type="button" className="primary" disabled>
+                Split
+              </button>
+              <button type="button" className="primary" disabled>
+                Trim
+              </button>
+              <button type="button" className="ghost" disabled>
+                Delete
+              </button>
+              <button type="button" className="ghost" disabled>
+                Duplicate
+              </button>
               <label className="timeline-zoom-label">
                 Zoom
-                <input aria-label="Timeline zoom" type="range" min={100} max={400} defaultValue={100} disabled />
+                <input
+                  aria-label="Timeline zoom"
+                  type="range"
+                  min={100}
+                  max={400}
+                  defaultValue={100}
+                  disabled
+                />
               </label>
             </div>
             <div className="timeline-ruler" aria-hidden="true">
@@ -201,23 +262,19 @@ function EmptyStudioBoard() {
             </div>
             <div className="timeline-scroll" data-testid="timeline">
               <div className="timeline">
-                {[
-                  { label: "Text / Stickers", tone: "overlay", sample: "Title hook" },
-                  { label: "Video", tone: "video", sample: "Stream clip" },
-                  { label: "Captions", tone: "captions", sample: "Edit captions" },
-                  { label: "Main", tone: "main", sample: "Thumbnails after import" },
-                ].map((track) => (
-                  <div className={`track sample-track tone-${track.tone}`} key={track.label}>
+                {["Text / Stickers", "Video", "Captions", "Main"].map((label) => (
+                  <div className="track sample-track" key={label}>
                     <span className="track-meta">
-                      <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
-                      <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
-                      {track.label}
+                      <button type="button" className="ghost track-icon" disabled aria-label="Visibility">
+                        ◉
+                      </button>
+                      <button type="button" className="ghost track-icon" disabled aria-label="Lock">
+                        ▣
+                      </button>
+                      {label}
                     </span>
                     <div className="track-lane">
-                      <em className={`sample-clip tone-${track.tone}`}>{track.sample}</em>
-                      {track.tone === "overlay" ? (
-                        <em className="sample-clip tone-sticker">Sticker</em>
-                      ) : null}
+                      <span className="empty-track-hint">Empty</span>
                     </div>
                   </div>
                 ))}
@@ -230,7 +287,7 @@ function EmptyStudioBoard() {
         </div>
         <aside className="edit-utility-rail" aria-label="Contextual tools">
           {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
-            <button key={label} type="button" className="ghost" disabled title={label}>
+            <button key={label} type="button" className="ghost" disabled title={`${label} (open a project)`}>
               {label.slice(0, 2)}
             </button>
           ))}
