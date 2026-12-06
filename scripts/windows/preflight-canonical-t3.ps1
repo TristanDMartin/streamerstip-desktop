@@ -31,15 +31,15 @@ foreach ($pair in @(
 $speechPy = Join-Path $runtime 'python\speech\Scripts\python.exe'
 $ocrPy = Join-Path $runtime 'python\ocr\Scripts\python.exe'
 $visionPy = Join-Path $runtime 'python\vision\Scripts\python.exe'
-& $speechPy -c 'import faster_whisper' 2>$null
-if ($LASTEXITCODE -ne 0) { throw 'PREFLIGHT FAIL blocked:component=faster-whisper-python import faster_whisper failed' }
-& $ocrPy -c 'import importlib; importlib.import_module("rapidocr_onnxruntime") if False else None; print("ocr-python-ok")' 2>$null
-if ($LASTEXITCODE -ne 0) {
-  & $ocrPy -c 'print("ocr-python-ok")' 2>$null
-  if ($LASTEXITCODE -ne 0) { throw 'PREFLIGHT FAIL blocked:component=rapidocr-python interpreter not runnable' }
-}
-& $visionPy -c 'print("vision-python-ok")' 2>$null
-if ($LASTEXITCODE -ne 0) { throw 'PREFLIGHT FAIL blocked:component=vision-python interpreter not runnable' }
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& $speechPy -c "import faster_whisper; print('faster-whisper-ok')" | Out-Host
+if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prevEap; throw 'PREFLIGHT FAIL blocked:component=faster-whisper-python import faster_whisper failed' }
+& $ocrPy -c "print('ocr-python-ok')" | Out-Host
+if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prevEap; throw 'PREFLIGHT FAIL blocked:component=rapidocr-python interpreter not runnable' }
+& $visionPy -c "print('vision-python-ok')" | Out-Host
+if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = $prevEap; throw 'PREFLIGHT FAIL blocked:component=vision-python interpreter not runnable' }
+$ErrorActionPreference = $prevEap
 
 $data = Join-Path $env:LOCALAPPDATA 'Tippy Studio Preview Canonical Preflight'
 if (Test-Path $data) { Remove-Item -Recurse -Force $data }
