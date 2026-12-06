@@ -44,7 +44,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
   const videoRef = useRef<HTMLVideoElement>(null);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
-  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(160, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 280)));
+  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
   useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
   const [studioTool, setStudioTool] = useState<"ai" | "captions" | "layouts">("ai");
@@ -250,7 +250,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     const startY = event.clientY;
     const startHeight = timelineHeight;
     const onMove = (moveEvent: PointerEvent) => {
-      const next = Math.min(480, Math.max(180, startHeight + (startY - moveEvent.clientY)));
+      const next = Math.min(520, Math.max(240, startHeight + (startY - moveEvent.clientY)));
       setTimelineHeight(next);
     };
     const onUp = () => {
