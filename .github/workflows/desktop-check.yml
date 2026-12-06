@@ -68,7 +68,8 @@ jobs:
         run: node --experimental-strip-types contracts/runner/run-fixtures.ts
 
       - name: Test Rust
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+        # Single-threaded: process-local Tippy Guard / canonical session atomics + FFmpeg.
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
 
       - name: Build frontend
         run: npm run build

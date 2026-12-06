@@ -29,7 +29,11 @@ $log = Join-Path $outDir "t3-canonical-log-$commit-$stamp.txt"
 $metricsPath = Join-Path $outDir "t3-canonical-metrics-$commit-$stamp.json"
 function Log([string]$msg) {
   $line = "$(Get-Date -Format o) $msg"
-  Add-Content -LiteralPath $log -Value $line
+  try {
+    Add-Content -LiteralPath $log -Value $line -ErrorAction Stop
+  } catch {
+    try { [IO.File]::AppendAllText($log, $line + [Environment]::NewLine) } catch { }
+  }
   Write-Host $line
 }
 function Stop-TippyPreview {

@@ -46,6 +46,11 @@ impl AppState {
         speech: Box<dyn SpeechEngine>,
     ) -> DesktopResult<Self> {
         std::fs::create_dir_all(&root)?;
+        #[cfg(test)]
+        {
+            let _lock = crate::guard::canonical_session_test_lock();
+            crate::guard::reset_canonical_session_for_test();
+        }
         crate::guard::set_runtime_data_dir(root.clone());
         let store = ProjectStore::new(root.clone())?;
         let library = LibraryStore::open(&root)?;

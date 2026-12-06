@@ -52,6 +52,8 @@ pub fn canonical_session_block_reason() -> Option<String> {
 
 pub fn clear_canonical_session(reason: &str) {
     CANONICAL_SESSION_AUTHORIZED.store(false, Ordering::SeqCst);
+    // Keep scout_fallback_forbidden sticky: once canonical was requested this
+    // process, crash/emergency must not re-enable silent Scout fallback.
     if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
         *slot = Some(reason.to_string());
     }
@@ -65,6 +67,7 @@ pub fn authorize_canonical_session() -> Result<(), String> {
 }
 
 pub fn authorize_canonical_session_at(data_dir: Option<&Path>) -> Result<(), String> {
+    // Request is active for this process until auth succeeds or crash clears it.
     CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(true, Ordering::SeqCst);
     if let Some(data_dir) = data_dir {
         let state = load_state(data_dir);
@@ -73,14 +76,14 @@ pub fn authorize_canonical_session_at(data_dir: Option<&Path>) -> Result<(), Str
             let reason = snap
                 .last_issue
                 .unwrap_or_else(|| "Tippy Guard restart-loop lock is active.".into());
-            clear_canonical_session(&reason);
+            mark_canonical_session_blocked(&reason);
             return Err(reason);
         }
         if snap.crash_recovery || snap.emergency_active {
             let reason = snap.last_issue.unwrap_or_else(|| {
                 "Tippy Guard crash recovery / emergency lock blocks canonical session auth.".into()
             });
-            clear_canonical_session(&reason);
+            mark_canonical_session_blocked(&reason);
             return Err(reason);
         }
         // Honor persisted High/Critical before spawn admit.
@@ -89,15 +92,16 @@ pub fn authorize_canonical_session_at(data_dir: Option<&Path>) -> Result<(), Str
                 "Tippy Guard refused canonical session auth (pressure={}, intensive_blocked={}).",
                 snap.pressure_level, snap.intensive_blocked
             );
-            clear_canonical_session(&reason);
+            mark_canonical_session_blocked(&reason);
             return Err(reason);
         }
     }
     if let Err(err) = admit_media_spawn(CANONICAL_SESSION_ADMIT_KIND) {
-        clear_canonical_session(&err);
+        mark_canonical_session_blocked(&err);
         return Err(err);
     }
     CANONICAL_SESSION_AUTHORIZED.store(true, Ordering::SeqCst);
+    CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(true, Ordering::SeqCst);
     if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
         *slot = None;
     }
@@ -106,8 +110,11 @@ pub fn authorize_canonical_session_at(data_dir: Option<&Path>) -> Result<(), Str
 
 /// Mark that canonical was requested this session but could not be authorized.
 pub fn mark_canonical_session_blocked(reason: &str) {
+    CANONICAL_SESSION_AUTHORIZED.store(false, Ordering::SeqCst);
     CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(true, Ordering::SeqCst);
-    clear_canonical_session(reason);
+    if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
+        *slot = Some(reason.to_string());
+    }
 }
 
 #[cfg(test)]
@@ -117,6 +124,12 @@ pub fn reset_canonical_session_for_test() {
     if let Ok(mut slot) = CANONICAL_SESSION_BLOCK_REASON.lock() {
         *slot = None;
     }
+}
+
+#[cfg(test)]
+pub fn canonical_session_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 fn default_pressure_level() -> String {
@@ -777,6 +790,7 @@ mod tests {
 
     #[test]
     fn safe_startup_session_auth_still_requires_guard_admit() {
+        let _lock = canonical_session_test_lock();
         let dir = std::env::temp_dir().join(format!(
             "tippy-guard-session-{}",
             uuid::Uuid::new_v4().simple()
@@ -787,20 +801,21 @@ mod tests {
         state.emergency_active = true;
         state.last_issue = Some("crash lock".into());
         save_state(&dir, &state).unwrap();
-        CANONICAL_SESSION_AUTHORIZED.store(false, Ordering::SeqCst);
-        CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(false, Ordering::SeqCst);
+        reset_canonical_session_for_test();
         let err = authorize_canonical_session_at(Some(dir.as_path()))
             .expect_err("crash lock must refuse session auth");
         assert!(err.to_lowercase().contains("crash") || err.to_lowercase().contains("emergency"));
         assert!(!is_canonical_session_authorized());
         assert!(canonical_scout_fallback_forbidden());
         assert!(canonical_session_block_reason().is_some());
+        reset_canonical_session_for_test();
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn blocked_canonical_session_forbids_scout_fallback() {
-        CANONICAL_SESSION_AUTHORIZED.store(false, Ordering::SeqCst);
+        let _lock = canonical_session_test_lock();
+        reset_canonical_session_for_test();
         mark_canonical_session_blocked("deps missing");
         assert!(!is_canonical_session_authorized());
         assert!(canonical_scout_fallback_forbidden());
@@ -808,5 +823,6 @@ mod tests {
             canonical_session_block_reason().as_deref(),
             Some("deps missing")
         );
+        reset_canonical_session_for_test();
     }
 }

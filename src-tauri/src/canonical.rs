@@ -51,7 +51,12 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
     );
     let mut reasons = Vec::new();
     let mut degraded = Vec::new();
-    let blocked_reason = crate::guard::canonical_session_block_reason();
+    // Sticky crash-clear notes must not block ordinary Scout unless a forbid is active.
+    let blocked_reason = if flag_enabled || crate::guard::canonical_scout_fallback_forbidden() {
+        crate::guard::canonical_session_block_reason()
+    } else {
+        None
+    };
     if let Some(reason) = blocked_reason.as_ref() {
         reasons.push(format!("canonical session blocked: {reason}"));
     }
@@ -109,13 +114,13 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
     }
     // Minimum to start the canonical job: effective enable + CLI + speech + Director.
     // OCR/vision gaps degrade stages; they do not unlock Rust Scout.
+    let scout_fallback_forbidden =
+        flag_enabled || crate::guard::canonical_scout_fallback_forbidden();
     let effective_enabled = flag_enabled && blocked_reason.is_none();
     let can_run = effective_enabled
         && scanner_cli.is_some()
         && speech_ready
         && director_worker.is_some();
-    let scout_fallback_forbidden =
-        effective_enabled || crate::guard::canonical_scout_fallback_forbidden();
     let selected_engine = if scout_fallback_forbidden && !can_run {
         "blocked".into()
     } else if can_run || effective_enabled {
@@ -167,22 +172,26 @@ pub fn uses_canonical_import(feature_flags: &FeatureFlags) -> bool {
     feature_flags.desktop_vod_intelligence || crate::guard::is_canonical_session_authorized()
 }
 
-/// When canonical was requested/authorized but cannot run, Browse must fail closed
-/// (never silently plan Rust Scout).
+/// When canonical is required for this session (flag/session) but cannot run,
+/// Browse must fail closed (never silently plan Rust Scout).
 pub fn refuse_scout_fallback(feature_flags: &FeatureFlags) -> Option<String> {
     let ready = readiness(feature_flags);
-    if ready.selected_engine == "blocked" || (ready.scout_fallback_forbidden && !ready.can_run) {
-        return Some(
-            ready
-                .blocked_reason
-                .or_else(|| ready.reasons.first().cloned())
-                .unwrap_or_else(|| {
-                    "Canonical intelligence is required for this session but is not runnable."
-                        .into()
-                }),
-        );
+    if !ready.scout_fallback_forbidden {
+        return None;
     }
-    None
+    // Only skip the refuse when canonical will actually be selected and can run.
+    // A blocked authorize (forbidden sticky, session not authorized) must never Scout.
+    if uses_canonical_import(feature_flags) && ready.can_run {
+        return None;
+    }
+    Some(
+        ready
+            .blocked_reason
+            .or_else(|| ready.reasons.first().cloned())
+            .unwrap_or_else(|| {
+                "Canonical intelligence is required for this session but is not runnable.".into()
+            }),
+    )
 }
 
 pub fn scanner_work_dir(project_root: &Path, project_id: &str, media_id: &str) -> PathBuf {
@@ -346,6 +355,7 @@ mod tests {
 
     #[test]
     fn import_plan_gate_follows_flag_not_scout_by_default() {
+        let _lock = crate::guard::canonical_session_test_lock();
         crate::guard::reset_canonical_session_for_test();
         let mut flags = FeatureFlags::default();
         assert!(!uses_canonical_import(&flags));
@@ -370,6 +380,8 @@ mod tests {
 
     #[test]
     fn blocked_canonical_never_falls_back_to_scout_plan() {
+        let _lock = crate::guard::canonical_session_test_lock();
+        crate::guard::reset_canonical_session_for_test();
         crate::guard::mark_canonical_session_blocked("unit blocked");
         let flags = FeatureFlags::default();
         assert!(!uses_canonical_import(&flags));
@@ -378,6 +390,7 @@ mod tests {
             &crate::runtime::plan_import_canonical()
         ));
         assert!(crate::guard::canonical_scout_fallback_forbidden());
+        crate::guard::reset_canonical_session_for_test();
     }
 
     #[test]
