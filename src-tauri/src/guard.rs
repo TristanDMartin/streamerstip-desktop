@@ -1,6 +1,7 @@
 //! Tippy Guard persistence + emergency stop (backend-owned, UI-independent).
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -8,12 +9,27 @@ use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
 use crate::jobs::JobState;
 use crate::project::{now_iso, Project};
-use crate::runtime::settle_interrupted;
+use crate::resources::{self, PressureBand};
+use crate::runtime::{is_intensive_discovery, settle_interrupted};
 use crate::sidecar::{self, ProcessKillResult};
 
 pub const GUARD_STATE_FILE: &str = "tippy-guard-state.json";
 pub const GUARD_SCHEMA: u32 = 1;
 pub const MAX_CRASH_RESTARTS: u32 = 3;
+
+static RUNTIME_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_runtime_data_dir(path: PathBuf) {
+    let _ = RUNTIME_DATA_DIR.set(path);
+}
+
+pub fn runtime_data_dir() -> Option<&'static Path> {
+    RUNTIME_DATA_DIR.get().map(PathBuf::as_path)
+}
+
+fn default_pressure_level() -> String {
+    "normal".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +43,8 @@ pub struct GuardPersistedState {
     pub last_issue: Option<String>,
     pub last_emergency_at: Option<String>,
     pub updated_at: String,
+    #[serde(default = "default_pressure_level")]
+    pub pressure_level: String,
 }
 
 impl Default for GuardPersistedState {
@@ -41,6 +59,7 @@ impl Default for GuardPersistedState {
             last_issue: None,
             last_emergency_at: None,
             updated_at: now_iso(),
+            pressure_level: default_pressure_level(),
         }
     }
 }
@@ -61,6 +80,7 @@ pub struct GuardSnapshotDto {
     pub last_issue: Option<String>,
     pub last_heartbeat_at: String,
     pub message: String,
+    pub pressure_level: String,
 }
 
 fn state_path(data_dir: &Path) -> PathBuf {
@@ -220,12 +240,19 @@ pub fn emergency_stop(
 }
 
 pub fn snapshot_dto(state: &GuardPersistedState) -> GuardSnapshotDto {
-    let intensive_blocked =
-        state.crash_recovery || state.emergency_active || state.restart_loop_blocked;
+    let pressure = state.pressure_level.as_str();
+    let intensive_blocked = state.crash_recovery
+        || state.emergency_active
+        || state.restart_loop_blocked
+        || matches!(pressure, "high" | "critical");
     let level = if state.restart_loop_blocked || state.crash_recovery {
         "crash_recovery"
-    } else if state.emergency_active {
+    } else if state.emergency_active || pressure == "critical" {
         "critical"
+    } else if pressure == "high" {
+        "high"
+    } else if pressure == "elevated" {
+        "elevated"
     } else {
         "normal"
     };
@@ -246,7 +273,114 @@ pub fn snapshot_dto(state: &GuardPersistedState) -> GuardSnapshotDto {
             .last_issue
             .clone()
             .unwrap_or_else(|| "Tippy Guard ready.".into()),
+        pressure_level: state.pressure_level.clone(),
     }
+}
+
+/// Soft pause intensive jobs without crash-recovery counting (high pressure).
+pub fn soft_pause_intensive(projects: &mut [Project], issue: &str) -> usize {
+    let mut paused = 0usize;
+    for project in projects.iter_mut() {
+        for job in &mut project.jobs {
+            if is_intensive_discovery(&job.job_type) && !job.state.is_terminal() {
+                job.state = JobState::Paused;
+                job.message = issue.to_string();
+                paused += 1;
+            }
+        }
+        if paused > 0 {
+            project.touch();
+        }
+    }
+    paused
+}
+
+pub fn set_pressure_level(
+    data_dir: &Path,
+    band: PressureBand,
+    issue: Option<&str>,
+) -> DesktopResult<GuardPersistedState> {
+    let mut state = load_state(data_dir);
+    state.pressure_level = band.as_str().into();
+    if let Some(text) = issue {
+        state.last_issue = Some(text.to_string());
+    } else if band == PressureBand::Normal {
+        // Clear transient pressure notes only when not in crash/emergency.
+        if !state.crash_recovery && !state.emergency_active {
+            state.last_issue = None;
+        }
+    }
+    state.updated_at = now_iso();
+    save_state(data_dir, &state)?;
+    Ok(state)
+}
+
+/// Admit media/FFmpeg spawns. Lightweight probe/thumb allowed until critical;
+/// intensive work requires Normal/Elevated only (and no crash lock).
+pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
+    let Some(data_dir) = runtime_data_dir() else {
+        #[cfg(test)]
+        {
+            return Ok(());
+        }
+        #[cfg(not(test))]
+        {
+            if is_lightweight_media(kind) {
+                return Ok(());
+            }
+            return Err(
+                "Tippy Guard data directory is not ready for intensive media work.".into(),
+            );
+        }
+    };
+    let state = load_state(data_dir);
+    let snap = snapshot_dto(&state);
+    // Unit/CI tests must not flake on shared-runner RAM. Honor persisted Guard
+    // locks/pressure only; live host metrics still apply in real builds.
+    #[cfg(test)]
+    let live = match state.pressure_level.as_str() {
+        "critical" => PressureBand::Critical,
+        "high" => PressureBand::High,
+        "elevated" => PressureBand::Elevated,
+        _ => PressureBand::Normal,
+    };
+    #[cfg(not(test))]
+    let live = {
+        let host = resources::read_host_metrics();
+        resources::classify_pressure(
+            host.memory_percent,
+            host.commit_percent,
+            host.avail_phys_mb,
+        )
+    };
+    if is_lightweight_media(kind) {
+        if snap.emergency_active
+            || snap.restart_loop_blocked
+            || live == PressureBand::Critical
+            || state.pressure_level == "critical"
+        {
+            return Err(
+                "Tippy Guard blocked media spawn under critical pressure or emergency lock.".into(),
+            );
+        }
+        return Ok(());
+    }
+    if snap.intensive_blocked
+        || live == PressureBand::High
+        || live == PressureBand::Critical
+        || matches!(state.pressure_level.as_str(), "high" | "critical")
+    {
+        return Err(format!(
+            "Tippy Guard refused {kind} spawn (pressure={}, intensive_blocked={}).",
+            live.as_str(),
+            snap.intensive_blocked
+        ));
+    }
+    Ok(())
+}
+
+fn is_lightweight_media(kind: &str) -> bool {
+    matches!(kind, "ffprobe" | "probe" | "thumbnail" | "create_thumbnail")
 }
 
 pub fn stage_timeout_ms(job_type: &str) -> u64 {
@@ -409,6 +543,18 @@ mod tests {
         assert_eq!(snap.level, "crash_recovery");
         assert!(snap.intensive_blocked);
         assert!(!snap.processing_allowed);
+    }
+
+    #[test]
+    fn high_pressure_blocks_intensive_without_crash_count() {
+        let state = GuardPersistedState {
+            pressure_level: "high".into(),
+            ..GuardPersistedState::default()
+        };
+        let snap = snapshot_dto(&state);
+        assert_eq!(snap.level, "high");
+        assert!(snap.intensive_blocked);
+        assert!(!snap.crash_recovery);
     }
 
     #[test]

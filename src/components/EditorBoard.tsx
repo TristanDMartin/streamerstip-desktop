@@ -148,7 +148,22 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     (sequence?.editor.overlayText.trim().length ?? 0) > 0 &&
     playhead >= (sequence?.editor.overlayStartMs ?? 0) &&
     playhead < (sequence?.editor.overlayEndMs ?? 0);
-  const preview = media ? convertFileSrc(media.originalPath) : "";
+  const heavySource =
+    (media?.probe?.durationMs ?? 0) > 30 * 60 * 1000 ||
+    (media?.probe?.sizeBytes ?? 0) >= 8_000_000_000;
+  const hasProxy = Boolean(media?.proxyPath);
+  const preview = media
+    ? hasProxy
+      ? convertFileSrc(media.proxyPath!)
+      : heavySource
+        ? ""
+        : convertFileSrc(media.originalPath)
+    : "";
+  const previewSourcePath = media
+    ? hasProxy
+      ? media.proxyPath!
+      : media.originalPath
+    : "";
   const latest = project.tippyContext.versions.at(-1);
 
   useEffect(() => {
@@ -465,21 +480,32 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
   );
 
   const sourceStage = (
-    <AdaptivePreview label="Source playback" mediaKey={preview}>
+    <AdaptivePreview label="Source playback" mediaKey={preview || media?.thumbnailPath || media?.mediaId || "empty"}>
       <div className={stageClass}>
-        {preview && media ? (
+        {media && preview ? (
           <CompatibleVideo
-            sourcePath={media.originalPath}
+            sourcePath={previewSourcePath}
             ref={videoRef}
             className="editor-video"
             data-testid="editor-preview"
             src={preview}
+            preload="none"
+            deferRepair={heavySource && !hasProxy}
             onLoadedMetadata={() => seek(0)}
             onPlay={(event) => monitorPlayback(event.currentTarget)}
             onPause={() => cancelAnimationFrame(playbackFrame.current)}
             onSeeked={(event) => syncPlayback(event.currentTarget)}
             onClick={togglePlay}
           />
+        ) : media && heavySource && !hasProxy ? (
+          <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
+            {media.thumbnailPath ? (
+              <img src={convertFileSrc(media.thumbnailPath)} alt="" />
+            ) : null}
+            <p className="empty">
+              Large recording referenced in place. Tippy Guard blocks auto full-length playback transcode — prepare a proxy when the PC has headroom.
+            </p>
+          </div>
         ) : (
           <p className="empty">Import a video to preview the recording.</p>
         )}

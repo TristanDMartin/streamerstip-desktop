@@ -49,6 +49,10 @@ pub enum PlanError {
     NotConnected,
 }
 
+/// Soft complexity gate for *automatic* discovery only. Not an eligibility ban —
+/// creators can still resume manually after Tippy Guard admits the work.
+pub const AUTO_DISCOVERY_MAX_DURATION_MS: u64 = 30 * 60 * 1000;
+
 /// Default import is lightweight discovery — not a full-length proxy transcode.
 /// Full proxies are planned only via [`plan_proxy_on_demand`] when playback needs them.
 pub fn plan_import() -> Vec<TaskNode> {
@@ -85,6 +89,111 @@ pub fn plan_proxy_on_demand() -> Vec<TaskNode> {
 
 pub fn import_includes_full_proxy(plan: &[TaskNode]) -> bool {
     plan.iter().any(|node| node.action_id == "create_proxy")
+}
+
+pub fn is_intensive_discovery(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        "create_proxy"
+            | "extract_audio"
+            | "detect_silence"
+            | "detect_scenes"
+            | "transcribe_media"
+            | "scout_moments"
+            | "create_short"
+            | "create_export"
+            | "package_content"
+    )
+}
+
+/// Pause full-file discovery until Tippy Guard admits it (after probe + resource check).
+pub fn pause_discovery_pending_admission(project: &mut Project) -> bool {
+    let mut changed = false;
+    for job in &mut project.jobs {
+        if !is_intensive_discovery(&job.job_type) {
+            continue;
+        }
+        if job.state.is_terminal() || job.state == JobState::Paused {
+            continue;
+        }
+        job.state = JobState::Paused;
+        job.error = None;
+        job.message =
+            "Tippy Guard is holding full-file discovery until a resource check passes after probe. Resume manually when the PC is ready."
+                .into();
+        changed = true;
+    }
+    changed
+}
+
+/// Decide whether automatic discovery may start. Duration is a complexity signal;
+/// memory headroom and Guard state are the real gates. File size alone never bans.
+pub fn admit_discovery_after_probe(
+    project: &mut Project,
+    duration_ms: u64,
+    memory_percent: Option<f64>,
+    guard_blocked: bool,
+    profile: &str,
+) -> bool {
+    if guard_blocked {
+        for job in &mut project.jobs {
+            if is_intensive_discovery(&job.job_type) && !job.state.is_terminal() {
+                job.state = JobState::Paused;
+                job.message =
+                    "Tippy Guard blocked intensive discovery (emergency or crash recovery). Resume manually."
+                        .into();
+            }
+        }
+        return false;
+    }
+    let memory_critical = memory_percent.map(|value| value >= 92.0).unwrap_or(false);
+    let memory_elevated = memory_percent.map(|value| value >= 85.0).unwrap_or(false);
+    let long_form = duration_ms > AUTO_DISCOVERY_MAX_DURATION_MS;
+    let conservative = matches!(
+        profile,
+        "lightweight" | "streaming_safe" | "streaming-safe" | "automatic"
+    );
+    // Short clips may auto-start when memory is not critical. Long-form never
+    // auto-starts under conservative profiles — creator resumes after Guard admits.
+    let defer = memory_critical || (long_form && (conservative || memory_elevated || memory_percent.is_none()));
+    if defer {
+        let reason = if memory_critical {
+            format!(
+                "Tippy Guard deferred full-file discovery — memory at {:.0}%. Resume manually when headroom recovers.",
+                memory_percent.unwrap_or(0.0)
+            )
+        } else {
+            format!(
+                "Tippy Guard deferred automatic full-file discovery for a {:.0}-minute recording. Probe/thumbnail stay available; resume discovery manually when ready.",
+                duration_ms as f64 / 60_000.0
+            )
+        };
+        for job in &mut project.jobs {
+            if is_intensive_discovery(&job.job_type) && !job.state.is_terminal() {
+                job.state = JobState::Paused;
+                job.message = reason.clone();
+            }
+        }
+        return false;
+    }
+    let mut released = false;
+    for job in &mut project.jobs {
+        if !is_intensive_discovery(&job.job_type) || job.state.is_terminal() {
+            continue;
+        }
+        if job.state == JobState::Paused
+            && (job.message.contains("Tippy Guard") || job.message.contains("resource check"))
+        {
+            job.state = if job.dependencies.is_empty() {
+                JobState::Ready
+            } else {
+                JobState::WaitingForDependency
+            };
+            job.message = String::new();
+            released = true;
+        }
+    }
+    released
 }
 
 pub fn plan_export() -> Vec<TaskNode> {
@@ -666,6 +775,40 @@ mod tests {
         assert!(plan.iter().any(|n| n.action_id == "extract_audio"));
         assert!(plan.iter().any(|n| n.action_id == "detect_scenes"));
         assert!(import_includes_full_proxy(&plan_proxy_on_demand()));
+    }
+
+    #[test]
+    fn long_form_stays_paused_until_manual_resume() {
+        let mut project = Project::create("Long", "owner_1");
+        Orchestrator.enqueue(&mut project, "media_1", &plan_import());
+        assert!(pause_discovery_pending_admission(&mut project));
+        assert!(!admit_discovery_after_probe(
+            &mut project,
+            AUTO_DISCOVERY_MAX_DURATION_MS + 1,
+            Some(40.0),
+            false,
+            "automatic",
+        ));
+        let audio = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "extract_audio")
+            .unwrap();
+        assert_eq!(audio.state, JobState::Paused);
+        assert!(audio.message.contains("Tippy Guard"));
+        assert!(admit_discovery_after_probe(
+            &mut project,
+            2_000,
+            Some(40.0),
+            false,
+            "balanced",
+        ));
+        let audio = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "extract_audio")
+            .unwrap();
+        assert_ne!(audio.state, JobState::Paused);
     }
 
     #[test]

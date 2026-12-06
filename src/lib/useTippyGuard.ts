@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   guardAcknowledgeEmergency,
+  guardEmergencyStop,
   guardGetSnapshot,
   guardSetProfile,
   hostResources,
@@ -144,6 +145,16 @@ export function useTippyGuard(input: {
     stateRef.current = stepped.state;
     readingsRef.current = stepped.snapshot.readings;
     void logResourceDecision(stepped.logLine).catch(() => undefined);
+
+    // Host critical pressure must trigger real backend emergency stop (not log-only).
+    if (stepped.decision.criticalPressure) {
+      const stopped = await guardEmergencyStop(
+        `Tippy Guard emergency stop — ${stepped.decision.reasons.join(", ") || "critical host pressure"}.`,
+      );
+      if (stopped) {
+        return applyBackend(stopped);
+      }
+    }
 
     const remote = await guardGetSnapshot();
     if (remote) {
