@@ -2659,7 +2659,9 @@ mod tests {
             .find(|sequence| sequence.variation == "tippy")
             .unwrap();
         assert_ne!(original.sequence_id, tippy.sequence_id);
-        assert_eq!(original.clips.len(), 1);
+        assert_eq!(original.clips.len(), tippy.clips.len());
+        assert!(!original.captions.is_empty());
+        assert_eq!(original.captions.len(), tippy.captions.len());
         assert_eq!(tippy.aspect_ratio, "9:16");
         assert_eq!(tippy.caption_theme, "Bold");
         assert_eq!(tippy.export_preset, "Short 9:16");
@@ -2703,6 +2705,14 @@ mod tests {
             .any(|version| version.label == "Checked the Shorts"));
         let again = ask_tippy(&state, Some(&created.project_id), "Create 4 Shorts");
         assert_eq!(again.message, "Those moments already have Shorts.");
+        let undone = undo_short_change(&state, &created.project_id, &tippy.sequence_id).unwrap();
+        let tippy = undone
+            .sequences
+            .iter()
+            .find(|sequence| sequence.variation == "tippy")
+            .unwrap();
+        // Latest change is crop; first undo restores source aspect.
+        assert_eq!(tippy.aspect_ratio, "source");
         let undone = undo_short_change(&state, &created.project_id, &tippy.sequence_id).unwrap();
         let tippy = undone
             .sequences
