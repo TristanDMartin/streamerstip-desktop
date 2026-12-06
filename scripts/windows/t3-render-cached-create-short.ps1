@@ -320,12 +320,29 @@ Start-Sleep 2
 $root = Get-Root $hwnd
 $null = Cap $hwnd "t3-render-02-project-$commit-$stamp.png"
 
+# Dismiss Tippy Guard protective-pause modal so Create Short is reachable (Streaming Safe).
+if (Invoke-NamedButton $root 'Resume in Safe Mode' 6) {
+  Log 'Tippy Guard: Resume in Safe Mode'
+  Start-Sleep 2
+  $root = Get-Root $hwnd
+  $null = Cap $hwnd "t3-render-02b-guard-safe-$commit-$stamp.png"
+} elseif (Invoke-NamedButton $root 'Keep Paused' 2) {
+  Log 'Tippy Guard: Keep Paused (Safe Mode button missing)'
+  Start-Sleep 1
+  $root = Get-Root $hwnd
+}
+
 # Confirm rematerialized moment before encode.
 $live = Get-Content -LiteralPath $projPath -Raw | ConvertFrom-Json
 $mm = @($live.moments) | Where-Object { $_.momentId -eq $momentId } | Select-Object -First 1
 Log ("live moment {0}-{1}ms usable={2} transcriptSegs={3}" -f $mm.startMs,$mm.endMs,$mm.usableMs,@($live.transcript.segments).Count)
 if ($mm.endMs - $mm.startMs -ne 10000) { throw "live moment not 10s: $($mm.startMs)-$($mm.endMs)" }
 
+# Ensure we are on the project/highlights surface after Guard dismiss.
+Nav "project/$projectId"
+Start-Sleep 2
+$root = Get-Root $hwnd
+$null = Cap $hwnd "t3-render-02c-project-$commit-$stamp.png"
 if (-not (Invoke-NamedButton $root 'Create Short' 20)) { throw 'Create Short button not found' }
 $encodeStart = Get-Date
 Log 'Create Short clicked'
