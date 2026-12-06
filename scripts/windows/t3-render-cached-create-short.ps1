@@ -12,7 +12,7 @@ $engine = Join-Path $runtime 'engine'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Preview exe missing' }
 $sha = (Get-FileHash $exe -Algorithm SHA256).Hash
 $engineSha = (git -C $engine rev-parse HEAD).Trim()
-$expectedEngine = 'dbc62b6e100c6b018a5a8c93cbd9d3516082827f'
+$expectedEngine = '33b302543d49e44268126b6dc0fe2df7f5d07597'
 if ($engineSha -ne $expectedEngine) { throw "engine SHA mismatch: $engineSha want $expectedEngine" }
 
 $data = Join-Path $env:LOCALAPPDATA 'Tippy Studio Preview Canonical T3'

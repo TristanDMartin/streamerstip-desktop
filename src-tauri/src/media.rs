@@ -944,6 +944,19 @@ fn even_dim(value: f64) -> i64 {
     }
 }
 
+/// Gameplay-focus overlay width fraction (0.35–0.50), adapted to source crop size.
+pub fn facecam_overlay_width(cam: (f64, f64, f64, f64)) -> f64 {
+    let source_share = cam.2.max(cam.3);
+    let target: f64 = if source_share < 0.22 {
+        0.46
+    } else if source_share > 0.38 {
+        0.38
+    } else {
+        0.42
+    };
+    target.clamp(0.35_f64, 0.5_f64)
+}
+
 /// Build vertical video filters from Intelligent Director layout intelligence.
 pub fn vertical_video_filters(plan: &VerticalShortPlan) -> (bool, String) {
     let cover = "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1";
@@ -960,27 +973,17 @@ pub fn vertical_video_filters(plan: &VerticalShortPlan) -> (bool, String) {
             }
             (false, fit)
         }
-        VerticalShortLayout::Reaction => {
+        // Reaction / balanced split: ~35% camera / 65% gameplay; no complement over-zoom.
+        VerticalShortLayout::Reaction | VerticalShortLayout::Split => {
             let Some(cam) = plan.facecam else {
                 return (false, fit);
             };
+            let face_h = even_dim(1280.0 * 0.35);
+            let game_h = even_dim(1280.0 - face_h as f64);
             (
                 true,
                 format!(
-                    "[0:v]{},split=2[bg][fg];[bg]{cover},boxblur=20:2[blur];[fg]scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[face];[blur][face]overlay=(W-w)/2:(H-h)/2[vout]",
-                    ratio_crop(cam)
-                ),
-            )
-        }
-        VerticalShortLayout::Split => {
-            let Some(cam) = plan.facecam else {
-                return (false, fit);
-            };
-            let half = even_dim(1280.0 / 2.0);
-            (
-                true,
-                format!(
-                    "[0:v]split=2[base][cam];[base]scale=720:{half}:force_original_aspect_ratio=increase,crop=720:{half},setsar=1[game];[cam]{},scale=720:{half}:force_original_aspect_ratio=increase,crop=720:{half},setsar=1[face];[face][game]vstack=inputs=2[vout]",
+                    "[0:v]split=2[base][cam];[base]scale=720:{game_h}:force_original_aspect_ratio=increase,crop=720:{game_h},setsar=1[game];[cam]{},scale=720:{face_h}:force_original_aspect_ratio=increase,crop=720:{face_h},setsar=1[face];[face][game]vstack=inputs=2[vout]",
                     ratio_crop(cam)
                 ),
             )
@@ -989,17 +992,23 @@ pub fn vertical_video_filters(plan: &VerticalShortPlan) -> (bool, String) {
             let Some(cam) = plan.facecam else {
                 return (false, fit);
             };
-            let face_w = even_dim(720.0 * 0.34);
-            let margin = ((720.0_f64 * 0.04).round() as i64).max(0);
-            let game_prefix = plan
-                .gameplay
-                .filter(|rect| rect.2 < 0.99 || rect.3 < 0.99)
-                .map(|rect| format!("{},", ratio_crop(rect)))
-                .unwrap_or_default();
+            let face_w = even_dim(720.0 * facecam_overlay_width(cam));
+            let margin = ((720.0_f64 * 0.03).round() as i64).max(0);
+            let overlay_x = if cam.0 >= 0.5 {
+                format!("main_w-overlay_w-{margin}")
+            } else {
+                format!("{margin}")
+            };
+            let overlay_y = if cam.1 >= 0.5 {
+                format!("main_h-overlay_h-{margin}")
+            } else {
+                format!("{margin}")
+            };
+            // Full-frame gameplay cover — avoid cropping the complement then over-zooming.
             (
                 true,
                 format!(
-                    "[0:v]split=2[base][cam];[base]{game_prefix}{cover}[game];[cam]{},scale={face_w}:-2,setsar=1[face];[game][face]overlay=x=main_w-overlay_w-{margin}:y={margin}:format=auto[vout]",
+                    "[0:v]split=2[base][cam];[base]{cover}[game];[cam]{},scale={face_w}:-2,setsar=1[face];[game][face]overlay=x={overlay_x}:y={overlay_y}:format=auto[vout]",
                     ratio_crop(cam)
                 ),
             )
@@ -1655,14 +1664,21 @@ mod tests {
         };
         let (complex, filter) = vertical_video_filters(&top_right);
         assert!(complex);
-        assert!(filter.contains("overlay"));
+        // Reaction uses ~35/65 split, not face-fill blur.
+        assert!(filter.contains("vstack=inputs=2"));
+        assert!(filter.contains("scale=720:448"));
+        assert!(filter.contains("scale=720:832"));
         let top_left = VerticalShortPlan {
             layout: VerticalShortLayout::GameplayFacecam,
-            facecam: Some((0.0, 0.0, 0.5, 0.5)),
+            facecam: Some((0.0, 0.0, 0.28, 0.28)),
             gameplay: Some((0.5, 0.0, 0.5, 1.0)),
         };
         let (_, gameplay) = vertical_video_filters(&top_left);
         assert!(gameplay.contains("split=2"));
+        assert!(gameplay.contains("overlay"));
+        // Overlay width in 35–50% band; full-frame gameplay (no complement crop).
+        assert!(gameplay.contains("scale=302:-2") || gameplay.contains("scale=300:-2"));
+        assert!(!gameplay.contains("crop=iw*0.500000"));
         let none = VerticalShortPlan {
             layout: VerticalShortLayout::Fitted,
             facecam: None,
@@ -1670,6 +1686,15 @@ mod tests {
         };
         let (_, fitted) = vertical_video_filters(&none);
         assert_eq!(fitted, fitted_vertical_vf());
+    }
+
+    #[test]
+    fn facecam_overlay_width_stays_within_gameplay_band() {
+        assert!((facecam_overlay_width((0.7, 0.0, 0.18, 0.2)) - 0.46).abs() < 0.001);
+        assert!((facecam_overlay_width((0.6, 0.0, 0.3, 0.3)) - 0.42).abs() < 0.001);
+        assert!((facecam_overlay_width((0.5, 0.0, 0.45, 0.4)) - 0.38).abs() < 0.001);
+        let width = facecam_overlay_width((0.7, 0.0, 0.25, 0.25));
+        assert!(width >= 0.35 && width <= 0.5);
     }
 
     #[test]
