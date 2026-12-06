@@ -535,8 +535,68 @@ export function App() {
               <strong>{projectTitle}</strong>
               <span>Saved on this PC</span>
             </div>
+          ) : showStudioWorkspace ? (
+            <div className="topbar-project topbar-project-idle">
+              <strong>No project open</strong>
+              <span>Import a video to begin</span>
+            </div>
           ) : null}
           <div className="topbar-actions">
+            {showStudioWorkspace && project ? (
+              <>
+                <button
+                  type="button"
+                  className="ghost"
+                  title="Undo"
+                  onClick={() => {
+                    void editTimeline(project.projectId, { op: "undo" })
+                      .then((next) => setProject(next))
+                      .catch((err: unknown) => setError(String(err)));
+                  }}
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  title="Redo"
+                  onClick={() => {
+                    void editTimeline(project.projectId, { op: "redo" })
+                      .then((next) => setProject(next))
+                      .catch((err: unknown) => setError(String(err)));
+                  }}
+                >
+                  Redo
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  title="Export"
+                  onClick={() => {
+                    void exportAssembly(project.projectId, "horizontal", {
+                      layout: "full",
+                      facecam: "",
+                      gameplay: "",
+                      cameraSize: 31,
+                      cameraX: 92,
+                      cameraY: 8,
+                      captionFont: "Arial",
+                      captionColor: "#ffffff",
+                      captionPosition: "bottom",
+                      captionOutline: 3,
+                      captionShadow: 0,
+                      audioGain: 100,
+                      audioMuted: false,
+                      fadeInMs: 0,
+                      fadeOutMs: 0,
+                      audioTrack: 0,
+                    }).catch((err: unknown) => setError(String(err)));
+                  }}
+                >
+                  Export
+                </button>
+              </>
+            ) : null}
             <button
               type="button"
               className="ghost icon-button"
