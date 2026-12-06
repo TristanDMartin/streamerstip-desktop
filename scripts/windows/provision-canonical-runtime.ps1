@@ -5,7 +5,9 @@
 param(
     [Parameter(Mandatory)][string]$RuntimeRoot,
     [string]$ToolsRoot = 'E:\tippy-vod-tools',
-    [string]$ScannerRoot = 'E:\tippy-vod-codex-integration',
+    # Pinned Guard-track engine checkout (streamerstipReact PR tippy-guard-scanner-p0).
+    [string]$ScannerRoot = 'E:\tippy-vod-guard',
+    [string]$ExpectedEngineSha = 'fc95058a03d837b7d4918fdde1e95c426d82d7c0',
     [string]$HfHub = (Join-Path $env:USERPROFILE '.cache\huggingface\hub'),
     [switch]$NoWhisper
 )
@@ -13,6 +15,10 @@ $ErrorActionPreference = 'Stop'
 $runtime = [IO.Path]::GetFullPath($RuntimeRoot)
 $ToolsRoot = (Resolve-Path -LiteralPath $ToolsRoot).Path
 $ScannerRoot = (Resolve-Path -LiteralPath $ScannerRoot).Path
+$engineSha = (git -C $ScannerRoot rev-parse HEAD).Trim()
+if ($ExpectedEngineSha -and $engineSha -ne $ExpectedEngineSha) {
+    throw "Engine SHA mismatch: $ScannerRoot is $engineSha (want $ExpectedEngineSha). Checkout the pinned revision before provisioning."
+}
 if (-not (Test-Path -LiteralPath $HfHub -PathType Container)) {
     throw "Hugging Face hub cache missing: $HfHub (reuse required; no download in this script)"
 }

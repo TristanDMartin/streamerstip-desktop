@@ -355,18 +355,124 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
 fn editorial_bounds(row: &ScannerEncounter) -> Option<(f64, f64)> {
     let editorial = row.editorial.as_ref()?;
     let versions = editorial.get("versions")?.as_array()?;
-    let prefer = ["social", "full", "quick"];
-    for id in prefer {
-        if let Some(cut) = versions.iter().find(|value| value.get("id").and_then(|v| v.as_str()) == Some(id))
-        {
-            let start = cut.get("startSec")?.as_f64()?;
-            let end = cut.get("endSec")?.as_f64()?;
-            if end > start {
-                return Some((start, end));
-            }
+    let mut social: Option<(f64, f64, bool)> = None;
+    let mut full: Option<(f64, f64)> = None;
+    let mut quick: Option<(f64, f64)> = None;
+    for cut in versions {
+        let Some(id) = cut.get("id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let Some(start) = cut.get("startSec").and_then(|value| value.as_f64()) else {
+            continue;
+        };
+        let Some(end) = cut.get("endSec").and_then(|value| value.as_f64()) else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+        let content = cut
+            .get("boundary")
+            .and_then(|value| value.as_str())
+            == Some("content");
+        match id {
+            "social" => social = Some((start, end, content)),
+            "full" => full = Some((start, end)),
+            "quick" => quick = Some((start, end)),
+            _ => {}
         }
     }
-    None
+    // Prefer a content-backed social cut. If social is only a speech-fallback shrink
+    // (<< full window), keep the full nominated cause→payoff span instead.
+    if let (Some((s0, s1, content)), Some((f0, f1))) = (social, full) {
+        let social_dur = s1 - s0;
+        let full_dur = f1 - f0;
+        if content || full_dur <= 0.0 || social_dur >= full_dur * 0.6 {
+            return Some((s0, s1));
+        }
+        return Some((f0, f1));
+    }
+    social
+        .map(|(start, end, _)| (start, end))
+        .or(full)
+        .or(quick)
+}
+
+/// Map scanner `transcript.json` (passages + words) into desktop caption segments.
+/// Searches `scanner-work/jobs/*/transcript.json` without re-running ASR.
+pub fn transcript_segments_from_scanner_work(
+    scanner_work: &Path,
+) -> Option<Vec<crate::project::TranscriptSegment>> {
+    let jobs = scanner_work.join("jobs");
+    let transcript_path = if scanner_work.join("transcript.json").is_file() {
+        scanner_work.join("transcript.json")
+    } else if jobs.is_dir() {
+        std::fs::read_dir(&jobs)
+            .ok()?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path().join("transcript.json"))
+            .find(|path| path.is_file())?
+    } else {
+        return None;
+    };
+    let raw = std::fs::read_to_string(transcript_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let passages = value.get("passages")?.as_array()?;
+    // Desktop scanner writes word timestamps under sourceWords; `words` is often a count.
+    let words = value
+        .get("sourceWords")
+        .and_then(|item| item.as_array())
+        .or_else(|| value.get("words").and_then(|item| item.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    let mut segments = Vec::new();
+    for (index, passage) in passages.iter().enumerate() {
+        let start_sec = passage.get("startSec")?.as_f64()?;
+        let end_sec = passage.get("endSec")?.as_f64()?;
+        let text = passage
+            .get("text")
+            .and_then(|item| item.as_str())
+            .unwrap_or("")
+            .trim();
+        if text.is_empty() || end_sec <= start_sec {
+            continue;
+        }
+        let start_ms = (start_sec * 1000.0).round().max(0.0) as u64;
+        let end_ms = (end_sec * 1000.0).round().max(0.0) as u64;
+        let passage_words = words
+            .iter()
+            .filter_map(|word| {
+                let w_start = word.get("startSec")?.as_f64()?;
+                let w_end = word.get("endSec")?.as_f64()?;
+                let w_text = word
+                    .get("word")
+                    .or_else(|| word.get("text"))
+                    .and_then(|item| item.as_str())?
+                    .trim();
+                if w_text.is_empty() || w_end <= w_start {
+                    return None;
+                }
+                if w_end < start_sec - 0.05 || w_start > end_sec + 0.05 {
+                    return None;
+                }
+                Some(crate::project::TranscriptWord {
+                    start_ms: (w_start * 1000.0).round().max(0.0) as u64,
+                    end_ms: (w_end * 1000.0).round().max(0.0) as u64,
+                    text: w_text.into(),
+                })
+            })
+            .collect::<Vec<_>>();
+        segments.push(crate::project::TranscriptSegment {
+            segment_id: format!("scan_seg_{index}"),
+            start_ms,
+            end_ms,
+            text: text.into(),
+            speaker: None,
+            profanity: crate::speech::flags_profanity(text),
+            words: passage_words,
+        });
+    }
+    (!segments.is_empty()).then_some(segments)
 }
 
 /// Component readiness labels for operator reports (no inference).
@@ -480,7 +586,7 @@ mod tests {
         let editorial = json!({
             "versions": [
                 { "id": "quick", "startSec": 12.0, "endSec": 18.0 },
-                { "id": "social", "startSec": 10.0, "endSec": 28.0 },
+                { "id": "social", "startSec": 10.0, "endSec": 28.0, "boundary": "content" },
                 { "id": "full", "startSec": 8.0, "endSec": 32.0 }
             ]
         });
@@ -490,6 +596,52 @@ mod tests {
         assert_eq!(moments[0].start_ms, 10_000);
         assert_eq!(moments[0].end_ms, 28_000);
         assert_eq!(moments[0].usable_ms, 18_000);
+    }
+
+    #[test]
+    fn speech_fallback_social_does_not_overwrite_full_window() {
+        // Cached T3 local-gaming-6500 shape: speech social 3.32s vs full 10s.
+        let editorial = json!({
+            "versions": [
+                { "id": "quick", "startSec": 6.5, "endSec": 7.82, "boundary": "fallback" },
+                { "id": "social", "startSec": 6.5, "endSec": 9.82, "boundary": "fallback" },
+                { "id": "full", "startSec": 6.5, "endSec": 16.5, "boundary": "content" }
+            ]
+        });
+        let rows = vec![encounter("t3", "recommended", 6.5, 16.5, Some(editorial))];
+        let moments = moments_from_encounters("media_1", &rows);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].start_ms, 6_500);
+        assert_eq!(moments[0].end_ms, 16_500);
+        assert_eq!(moments[0].usable_ms, 10_000);
+    }
+
+    #[test]
+    fn scanner_transcript_json_maps_to_caption_segments() {
+        let root = std::env::temp_dir().join(format!("tippy-transcript-{}", uuid::Uuid::new_v4()));
+        let job = root.join("jobs").join("abc");
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(
+            job.join("transcript.json"),
+            r#"{
+              "provider":"faster-whisper",
+              "passages":[{"startSec":6.18,"endSec":6.82,"text":"Ain't no way."}],
+              "words": 3,
+              "sourceWords":[
+                {"word":"Ain't","startSec":6.18,"endSec":6.4},
+                {"word":"no","startSec":6.4,"endSec":6.6},
+                {"word":"way.","startSec":6.6,"endSec":6.82}
+              ]
+            }"#,
+        )
+        .unwrap();
+        let segments = transcript_segments_from_scanner_work(&root).expect("segments");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "Ain't no way.");
+        assert_eq!(segments[0].start_ms, 6_180);
+        assert_eq!(segments[0].end_ms, 6_820);
+        assert_eq!(segments[0].words.len(), 3);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

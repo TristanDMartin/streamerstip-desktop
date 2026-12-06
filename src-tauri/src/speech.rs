@@ -338,7 +338,7 @@ fn normalize_mention(text: &str) -> String {
     words.join(" ")
 }
 
-fn flags_profanity(text: &str) -> bool {
+pub(crate) fn flags_profanity(text: &str) -> bool {
     let words: Vec<String> = text
         .to_lowercase()
         .split_whitespace()

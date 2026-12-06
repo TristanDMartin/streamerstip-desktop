@@ -1576,6 +1576,17 @@ fn run_canonical_vod_job(
     ingest_scanner_job(state, &scanner).map_err(|err| err.to_string())?;
     let rows = crate::scanner_library::load_encounters(&scanner).map_err(|err| err.to_string())?;
     let moments = crate::canonical::moments_from_encounters(&claimed.media_id, &rows);
+    if let Some(segments) = crate::canonical::transcript_segments_from_scanner_work(&out_dir) {
+        let mut store = lock(&state.store);
+        let mut project = store
+            .load_project(project_id)
+            .map_err(|err| err.to_string())?;
+        project.transcript.media_id = claimed.media_id.clone();
+        project.transcript.segments = segments;
+        store
+            .save_project(&project, true)
+            .map_err(|err| err.to_string())?;
+    }
     report(1.0);
     Ok(Execution::Moments(moments))
 }
