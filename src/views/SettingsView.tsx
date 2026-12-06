@@ -1,6 +1,20 @@
 import { TippyGuardPanel } from "../components/TippyGuardPanel";
+import { BUILD_INFO } from "../lib/buildInfo";
 import type { TippyGuardSnapshot, ResourceProfile } from "../lib/tippyGuard";
 import type { AppMeta } from "../types";
+
+function formatBuildDate(value: string): string {
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return value;
+  return new Date(parsed).toLocaleString("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
 
 interface SettingsViewProps {
   meta: AppMeta | null;
@@ -70,6 +84,27 @@ export function SettingsView({
           <button type="button" className="ghost" onClick={onReplayOnboarding}>
             Replay first-run tour
           </button>
+        </article>
+        <article className="panel home-widget" data-testid="about-tippy-studio">
+          <p className="section-label">About Tippy Studio</p>
+          <dl className="facts">
+            <div>
+              <dt>App version</dt>
+              <dd>{BUILD_INFO.version}</dd>
+            </div>
+            <div>
+              <dt>Build date</dt>
+              <dd>{formatBuildDate(BUILD_INFO.builtAt)}</dd>
+            </div>
+            <div>
+              <dt>Build</dt>
+              <dd className="mono">{BUILD_INFO.commit}</dd>
+            </div>
+          </dl>
+          <p className="lede">
+            Preview builds show the abbreviated git commit so you can confirm which
+            Tippy Studio build is running on this PC.
+          </p>
         </article>
         <article className="panel home-widget">
           <p className="section-label">Local profile</p>
