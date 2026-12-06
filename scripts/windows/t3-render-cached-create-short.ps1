@@ -466,9 +466,14 @@ $v = $probes | Where-Object { $_.height -gt $_.width } | Select-Object -First 1
 if (-not $h -or -not $v) { throw "missing H or V probe among $($probes.Count) files" }
 if ($h.vcodec -ne 'h264' -or $v.vcodec -ne 'h264') { throw 'expected h264' }
 if ($h.acodec -ne 'aac' -or $v.acodec -ne 'aac') { throw 'expected aac' }
-if ([math]::Abs($h.duration - 10) -gt 0.35 -or [math]::Abs($v.duration - 10) -gt 0.35) {
-  throw "duration not ~10s H=$($h.duration) V=$($v.duration)"
+# Thought-end extension may lengthen past the 10s editorial span (max +3s).
+if ($h.duration -lt 9.5 -or $h.duration -gt 13.5 -or $v.duration -lt 9.5 -or $v.duration -gt 13.5) {
+  throw "duration outside thought-end window H=$($h.duration) V=$($v.duration) (expect 9.5-13.5s)"
 }
+if ([math]::Abs($h.duration - $v.duration) -gt 0.15) {
+  throw "H/V duration mismatch H=$($h.duration) V=$($v.duration)"
+}
+Log ("duration_ok thought-end H={0}s V={1}s" -f $h.duration, $v.duration)
 
 # Frame extracts for burn-in / composition spot-check
 $hFrame = Join-Path $outDir 't3-render-horizontal-frame-3s.png'
