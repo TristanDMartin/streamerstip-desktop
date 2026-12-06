@@ -33,6 +33,10 @@
 - Screenshots: store `media/t1-idle/70`–`78` (Home/NP dark+light, resize, collapsed sidebar)
 - Capture: `scripts/windows/t1-home-newproject-capture.ps1`
 
+## CI
+
+PASS — Desktop check success @ `889c949` (PR #18 run https://github.com/TristanDMartin/streamerstip-desktop/actions/runs/47597857262)
+
 ## Restrictions
 
 No Claude spend · no T2 · founder app untouched · CRITICAL NO-GO · stop after Home/New Project for founder review.
