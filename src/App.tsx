@@ -898,7 +898,9 @@ export function App() {
               }}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
               onOpenProject={() => {
-                if (project) setRoute({ name: "home" });
+                if (project) {
+                  setRoute({ name: "project", projectId: project.projectId });
+                }
               }}
               onOpenLibrary={() => setRoute({ name: "library", filter: "all" })}
               onOpenApprovals={() => setRoute({ name: "review" })}
