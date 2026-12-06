@@ -1,5 +1,5 @@
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
-import { resolveClipPlayback } from "../lib/clipPlayback";
+import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
   applyCanonicalMediaContract,
   reportDuplicateHighlightOrigins,
@@ -835,7 +835,8 @@ function LibraryCard({
     item.width && item.height ? `${item.width}×${item.height}` : item.kind;
   const portrait = item.aspect === "vertical";
   const aspectRatio = portrait ? "9 / 16" : item.aspect === "square" ? "1 / 1" : "16 / 9";
-  const canPreview = !item.missing && isVideoFile(item.sourcePath);
+  const heavySource = isHeavyLibraryPreviewSource(item);
+  const canPreview = !item.missing && isVideoFile(item.sourcePath) && !heavySource;
   const previewSrc = canPreview ? convertFileSrc(item.sourcePath) : "";
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
@@ -911,6 +912,15 @@ function LibraryCard({
           height={item.height ?? undefined}
           aria-label={playback.isSourceView ? "Source recording preview" : "Clip preview"}
         />
+      ) : heavySource && !item.missing ? (
+        <div className="library-preview" style={{ aspectRatio }} data-testid="library-heavy-offline">
+          {item.thumbnailPath ? (
+            <img src={convertFileSrc(item.thumbnailPath)} alt="" />
+          ) : null}
+          <p className="empty">
+            Large recording kept offline until a Guard-admitted playback copy exists.
+          </p>
+        </div>
       ) : null}
       <div className="library-card-head">
         <strong>{item.title}</strong>

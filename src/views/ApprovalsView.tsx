@@ -2,7 +2,11 @@
 import { useEffect, useRef, useState } from "react";
 import { decideHighlight, listLibrary } from "../api";
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
-import { formatClipDurationLabel, resolveClipPlayback } from "../lib/clipPlayback";
+import {
+  formatClipDurationLabel,
+  isHeavyLibraryPreviewSource,
+  resolveClipPlayback,
+} from "../lib/clipPlayback";
 import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
 import type { LibraryCatalog, LibraryItem } from "../types";
 
@@ -110,10 +114,21 @@ function ApprovalCard({ item, busy, onDecision, onEdit }: {
   const versionId = saved ? saved.version : version?.id ?? null;
   const pointer = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const decide = (decision: Decision) => { if (!busy && !saved) onDecision(decision, versionId); };
-  const source = convertFileSrc(item.sourcePath);
+  const heavySource = isHeavyLibraryPreviewSource(item);
+  const source = heavySource ? "" : convertFileSrc(item.sourcePath);
   return (
     <article className="approval-card">
       <h3>{item.title}</h3>
+      {heavySource ? (
+        <div className="library-preview" data-testid="approval-heavy-offline">
+          {item.thumbnailPath ? (
+            <img src={convertFileSrc(item.thumbnailPath)} alt="" />
+          ) : null}
+          <p className="empty">
+            Large recording kept offline until a Guard-admitted playback copy exists.
+          </p>
+        </div>
+      ) : (
       <ClipRangeVideo
         key={range.startSec + ":" + range.endSec}
         className="library-preview"
@@ -124,6 +139,7 @@ function ApprovalCard({ item, busy, onDecision, onEdit }: {
         muted={false}
         aria-label="Proposed clip"
       />
+      )}
       <div className="editor-tools">
         {!saved && versions.length > 0 && <label>Clip version <select value={version?.id ?? ""} disabled={busy}
           onChange={event => setSelection(event.target.value)}>

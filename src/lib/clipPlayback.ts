@@ -1,5 +1,21 @@
 import type { EncounterBounds, LibraryItem } from "../types";
 
+/** Match Project/Editor heavy-preview gate (long-form originals). */
+export const HEAVY_PREVIEW_DURATION_MS = 30 * 60 * 1000;
+
+/**
+ * Library/Approvals bind `sourcePath` into WebView. Long original recordings must
+ * not use convertFileSrc until a Guard-admitted proxy/clip asset exists.
+ */
+export function isHeavyLibraryPreviewSource(
+  item: Pick<LibraryItem, "durationMs" | "kind">,
+): boolean {
+  if (item.kind === "export" || item.kind === "clip" || item.kind === "generated") {
+    return false;
+  }
+  return (item.durationMs ?? 0) > HEAVY_PREVIEW_DURATION_MS;
+}
+
 export interface ClipRange {
   startSec: number;
   endSec: number;
