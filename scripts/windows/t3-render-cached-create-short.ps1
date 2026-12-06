@@ -333,15 +333,60 @@ Start-Sleep 2
 $root = Get-Root $hwnd
 $null = Cap $hwnd "t3-render-01-projects-$commit-$stamp.png"
 # Open the existing project card if present.
-if (-not (Invoke-NamedButton $root 'Open Project' 8)) {
-  # Fall back: click project name / Review path
-  if (-not (Invoke-NamedButton $root 'Review My Highlights' 4)) {
-    Log 'Open Project not found — navigating project route directly'
-    Nav "project/$projectId"
-    Start-Sleep 2
+# Note: t1-navigate does not support project/<id> — click the project list row.
+if (-not (Invoke-NamedButton $root 'Open Project' 6)) {
+  if (-not (Invoke-NamedButton $root 'Review My Highlights' 3)) {
+    if (-not (Invoke-NamedButton $root 't3-2min-gameplay-commentary' 8)) {
+      Log 'project row click failed — trying partial name match via InvokePattern search'
+      $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 't3-2min-gameplay-com')
+      # Name may be truncated in UI; fall back to Contains via tree walk.
+      $found = $false
+      $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+      $node = $walker.GetFirstChild($root)
+      $deadline = (Get-Date).AddSeconds(8)
+      while ($node -and (Get-Date) -lt $deadline) {
+        $n = $node.Current.Name
+        if ($n -and $n -like 't3-2min-gameplay*') {
+          try {
+            $invoke = $node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $invoke.Invoke(); Log "clicked project row '$n'"; $found = $true; break
+          } catch {
+            try {
+              $sel = $node.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+              $sel.Select(); Log "selected project row '$n'"; $found = $true; break
+            } catch {}
+          }
+        }
+        $node = $walker.GetNextSibling($node)
+        if (-not $node) {
+          # breadth: walk descendants via FindAll is expensive; restart from root children only once
+          break
+        }
+      }
+      if (-not $found) {
+        # Deep search for name prefix
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($el in $all) {
+          $n = $el.Current.Name
+          if ($n -and $n -like 't3-2min-gameplay*') {
+            try {
+              $invoke = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+              $invoke.Invoke(); Log "clicked deep project '$n'"; $found = $true; break
+            } catch {
+              try {
+                $el.SetFocus()
+                [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+                Log "enter on project '$n'"; $found = $true; break
+              } catch {}
+            }
+          }
+        }
+      }
+      if (-not $found) { throw 'Could not open T3 project from projects list' }
+    }
   }
 }
-Start-Sleep 2
+Start-Sleep 3
 $root = Get-Root $hwnd
 $null = Cap $hwnd "t3-render-02-project-$commit-$stamp.png"
 
@@ -363,12 +408,13 @@ $mm = @($live.moments) | Where-Object { $_.momentId -eq $momentId } | Select-Obj
 Log ("live moment {0}-{1}ms usable={2} transcriptSegs={3}" -f $mm.startMs,$mm.endMs,$mm.usableMs,@($live.transcript.segments).Count)
 if ($mm.endMs - $mm.startMs -ne 10000) { throw "live moment not 10s: $($mm.startMs)-$($mm.endMs)" }
 
-# Ensure we are on the project/highlights surface after Guard dismiss.
-Nav "project/$projectId"
-Start-Sleep 2
 $root = Get-Root $hwnd
 $null = Cap $hwnd "t3-render-02c-project-$commit-$stamp.png"
-if (-not (Invoke-NamedButton $root 'Create Short' 20)) { throw 'Create Short button not found' }
+if (-not (Invoke-NamedButton $root 'Create Short' 24)) {
+  # Project may still be on list — one more open attempt then Create Short.
+  if (Invoke-NamedButton $root 't3-2min-gameplay-commentary' 4) { Start-Sleep 2; $root = Get-Root $hwnd }
+  if (-not (Invoke-NamedButton $root 'Create Short' 16)) { throw 'Create Short button not found' }
+}
 $encodeStart = Get-Date
 Log 'Create Short clicked'
 $shortDone = $false
