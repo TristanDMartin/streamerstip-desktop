@@ -7,7 +7,7 @@ param(
     [string]$ToolsRoot = 'E:\tippy-vod-tools',
     # Pinned Guard-track engine checkout (streamerstipReact PR tippy-guard-scanner-p0).
     [string]$ScannerRoot = 'E:\tippy-vod-guard',
-    [string]$ExpectedEngineSha = '33b302543d49e44268126b6dc0fe2df7f5d07597',
+    [string]$ExpectedEngineSha = '462c669b99055c847640f921424b88decdd2dffa',
     [string]$HfHub = (Join-Path $env:USERPROFILE '.cache\huggingface\hub'),
     [switch]$NoWhisper
 )

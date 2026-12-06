@@ -1004,11 +1004,11 @@ pub fn vertical_video_filters(plan: &VerticalShortPlan) -> (bool, String) {
             } else {
                 format!("{margin}")
             };
-            // Full-frame gameplay cover — avoid cropping the complement then over-zooming.
+            // Letterboxed full-frame gameplay — preserve natural proportions (no cover over-zoom).
             (
                 true,
                 format!(
-                    "[0:v]split=2[base][cam];[base]{cover}[game];[cam]{},scale={face_w}:-2,setsar=1[face];[game][face]overlay=x={overlay_x}:y={overlay_y}:format=auto[vout]",
+                    "[0:v]split=2[base][cam];[base]{fit}[game];[cam]{},scale={face_w}:-2,setsar=1[face];[game][face]overlay=x={overlay_x}:y={overlay_y}:format=auto[vout]",
                     ratio_crop(cam)
                 ),
             )
@@ -1676,8 +1676,10 @@ mod tests {
         let (_, gameplay) = vertical_video_filters(&top_left);
         assert!(gameplay.contains("split=2"));
         assert!(gameplay.contains("overlay"));
-        // Overlay width in 35–50% band; full-frame gameplay (no complement crop).
+        // Overlay width in 35–50% band; letterboxed full-frame gameplay (no cover over-zoom).
         assert!(gameplay.contains("scale=302:-2") || gameplay.contains("scale=300:-2"));
+        assert!(gameplay.contains("force_original_aspect_ratio=decrease"));
+        assert!(gameplay.contains("pad=720:1280"));
         assert!(!gameplay.contains("crop=iw*0.500000"));
         let none = VerticalShortPlan {
             layout: VerticalShortLayout::Fitted,

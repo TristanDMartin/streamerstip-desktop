@@ -4,7 +4,7 @@
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
 | Branch | `cursor/tippy-guard-scanner-p0-cb23` |
-| **Commit SHA** | `33b302543d49e44268126b6dc0fe2df7f5d07597` |
+| **Commit SHA** | `462c669b99055c847640f921424b88decdd2dffa` |
 | Local checkout | `E:\tippy-vod-guard` (Preview `tippy-runtime/engine` junction) |
 
 `scripts/windows/provision-canonical-runtime.ps1` refuses to stage if HEAD ≠ this SHA.
@@ -14,5 +14,5 @@
 - `E:\tippy-vod-tools` speech/ocr/vision venvs (junctions)
 - Host HF hub cache under `%USERPROFILE%\.cache\huggingface\hub`
 - Host `ffmpeg` / `node` when not already under `tippy-runtime\bin`
-- Optional YuNet face weights (`services/tippy-vod-scanner/face/yunet.onnx` or `TIPPY_YUNET_MODEL`): probe script is present by design; ONNX weights are not installed on this machine (preflight `OPTIONAL-MISSING yunet`). Current provision is reuse-only (no YuNet download; vision venv lacks `cv2`) — packaging backlog. Motion + cached-frame overlay paths cover facecam without YuNet.
+- Optional YuNet face weights (`services/tippy-vod-scanner/face/yunet.onnx` or `TIPPY_YUNET_MODEL`): provisioned at engine `face/yunet.onnx` (SHA256 `8F2383E4DD3CFBB4553EA8718107FC0423210DC964F9F4280604804ED2552FA4`) with `opencv-contrib-python==4.10.0.84` in the tippy-vod-tools vision venv. Set `TIPPY_PYTHON` to vision `Scripts\python.exe` for the probe. Absence still falls back to motion + frame-overlay.
 - Not a customer package; developer tippy-runtime junctions only
