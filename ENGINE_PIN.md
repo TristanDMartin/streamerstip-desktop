@@ -4,7 +4,7 @@
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
 | Branch | `cursor/tippy-guard-scanner-p0-cb23` |
-| **Commit SHA** | `462c669b99055c847640f921424b88decdd2dffa` |
+| **Commit SHA** | `0a75dae6f7a95047580b07c22734555097f749b2` |
 | Local checkout | `E:\tippy-vod-guard` (Preview `tippy-runtime/engine` junction) |
 
 `scripts/windows/provision-canonical-runtime.ps1` refuses to stage if HEAD ≠ this SHA.

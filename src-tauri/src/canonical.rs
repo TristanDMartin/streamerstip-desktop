@@ -288,6 +288,10 @@ pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_tra
         "creator_authorized_local_file".into(),
         "--audio-track".into(),
         audio_track.to_string(),
+        // Enable existing YuNet FaceDetectorYN when weights + vision venv are present.
+        // Falls back to motion inside the engine when YuNet is unavailable.
+        "--face".into(),
+        "yunet".into(),
     ]
 }
 
@@ -655,6 +659,7 @@ mod tests {
         );
         assert_eq!(args[2], "job");
         assert!(args.contains(&"--desktop-local".into()));
+        assert!(args.windows(2).any(|pair| pair[0] == "--face" && pair[1] == "yunet"));
         assert!(!args.iter().any(|arg| arg == "scout_moments"));
         assert!(!args.iter().any(|arg| arg == "transcribe_media"));
     }

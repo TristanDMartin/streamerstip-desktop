@@ -89,7 +89,11 @@ pub fn configure() {
         ("TIPPY_VISION_PYTHON", "vision"),
     ] {
         if let Some(path) = python_provider_path(&runtime, directory) {
-            env::set_var(provider, path);
+            env::set_var(provider, &path);
+            // YuNet probe prefers TIPPY_PYTHON, then TIPPY_VISION_PYTHON.
+            if directory == "vision" {
+                env::set_var("TIPPY_PYTHON", &path);
+            }
         }
     }
     env::set_var("HF_HOME", runtime.join("models/huggingface"));

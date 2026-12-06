@@ -59,6 +59,9 @@ pub struct LibraryItem {
     pub encounter: Option<crate::scanner_library::ScannerEncounter>,
     #[serde(default)]
     pub encounter_id: Option<String>,
+    /// Create Short / sequence export identity (e.g. `enc_job-…-41500`).
+    #[serde(default)]
+    pub moment_id: Option<String>,
     #[serde(default)]
     pub encounter_bounds: Option<EncounterBounds>,
     #[serde(default)]
@@ -422,7 +425,7 @@ impl LibraryStore {
                 duration_ms: Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64),
                 thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
                 missing: !Path::new(source).is_file(), aspect: ASPECT_UNKNOWN.into(),
-                encounter: Some(row), encounter_id: None, encounter_bounds: None, encounter_feedback: None, encounter_decision: None,
+                encounter: Some(row), encounter_id: None, moment_id: None, encounter_bounds: None, encounter_feedback: None, encounter_decision: None,
             });
         }
         for (encounter_id, path, probe) in assets {
@@ -565,6 +568,22 @@ impl LibraryStore {
                 None,
                 None,
             );
+            // Preserve Create Short identity on short-seq library rows (path-unique; no duplicates).
+            if !sequence.moment_id.trim().is_empty() {
+                if let Some(item) = self
+                    .catalog
+                    .items
+                    .iter_mut()
+                    .find(|item| item.kind != "encounter" && same_path(&item.source_path, path))
+                {
+                    item.moment_id = Some(sequence.moment_id.clone());
+                    let encounter_id = sequence
+                        .moment_id
+                        .strip_prefix("enc_")
+                        .unwrap_or(sequence.moment_id.as_str());
+                    item.encounter_id = Some(encounter_id.to_string());
+                }
+            }
         }
         self.persist()
     }
@@ -660,6 +679,7 @@ impl LibraryStore {
             aspect: aspect_from_dimensions(width, height),
             encounter: None,
             encounter_id: None,
+            moment_id: None,
             encounter_bounds: None,
             encounter_feedback: None, encounter_decision: None,
         });
@@ -1068,6 +1088,52 @@ mod tests {
     }
 
     #[test]
+    fn short_sequence_exports_preserve_moment_and_encounter_ids() {
+        use crate::project::{Sequence, SequenceClip};
+        let (dir, mut store) = store();
+        let original = write_video(&dir, "source.mp4");
+        let short = write_video(&dir, "short-seq_abc.mp4");
+        let mut project = project_with_media(&dir, &original, None);
+        let moment_id =
+            "enc_job-35260dce8e5f991db48543737ba9c72b6ba3ac566b93a753063edf7b490b21e9-local-gaming-41500";
+        project.sequences.push(Sequence {
+            sequence_id: "seq_1".into(),
+            name: "Tippy Short".into(),
+            clips: vec![SequenceClip {
+                media_id: "media_1".into(),
+                start_ms: 41_500,
+                end_ms: 51_500,
+            }],
+            moment_id: moment_id.into(),
+            variation: "tippy".into(),
+            aspect_ratio: "9:16".into(),
+            caption_theme: String::new(),
+            export_preset: String::new(),
+            captions: Vec::new(),
+            changes: Vec::new(),
+            preview_path: Some(short.display().to_string()),
+            source_start_ms: 41_500,
+            source_end_ms: 51_500,
+            editor: Default::default(),
+        });
+        store.upsert_project(&project).unwrap();
+        store.upsert_project(&project).unwrap();
+        let exports: Vec<_> = store
+            .catalog
+            .items
+            .iter()
+            .filter(|item| item.kind == KIND_EXPORT)
+            .collect();
+        assert_eq!(exports.len(), 1, "path-unique short-seq must not duplicate");
+        assert_eq!(exports[0].moment_id.as_deref(), Some(moment_id));
+        assert_eq!(
+            exports[0].encounter_id.as_deref(),
+            Some("job-35260dce8e5f991db48543737ba9c72b6ba3ac566b93a753063edf7b490b21e9-local-gaming-41500")
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn generated_export_can_be_permanently_deleted_when_unshared() {
         let (dir, mut store) = store();
         let original = write_video(&dir, "source.mp4");
@@ -1122,6 +1188,7 @@ mod tests {
             aspect: ASPECT_UNKNOWN.into(),
             encounter: None,
             encounter_id: None,
+            moment_id: None,
             encounter_bounds: None,
             encounter_feedback: None, encounter_decision: None,
         });
