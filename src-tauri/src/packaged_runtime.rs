@@ -18,29 +18,31 @@ const FFPROBE_BIN: &str = "bin/ffprobe.exe";
 #[cfg(not(windows))]
 const FFPROBE_BIN: &str = "bin/ffprobe";
 
-#[cfg(windows)]
-const PYTHON_SPEECH: &str = "python/speech/python.exe";
-#[cfg(not(windows))]
-const PYTHON_SPEECH: &str = "python/speech/bin/python";
+fn python_provider_candidates(directory: &str) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        vec![
+            PathBuf::from("python").join(directory).join("python.exe"),
+            PathBuf::from("python")
+                .join(directory)
+                .join("Scripts")
+                .join("python.exe"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        vec![
+            PathBuf::from("python").join(directory).join("bin").join("python"),
+            PathBuf::from("python").join(directory).join("python"),
+        ]
+    }
+}
 
-#[cfg(windows)]
-const PYTHON_OCR: &str = "python/ocr/python.exe";
-#[cfg(not(windows))]
-const PYTHON_OCR: &str = "python/ocr/bin/python";
-
-#[cfg(windows)]
-const PYTHON_VISION: &str = "python/vision/python.exe";
-#[cfg(not(windows))]
-const PYTHON_VISION: &str = "python/vision/bin/python";
-
-fn required_files() -> [&'static str; 9] {
+fn required_relative_files() -> [&'static str; 6] {
     [
         NODE_BIN,
         FFMPEG_BIN,
         FFPROBE_BIN,
-        PYTHON_SPEECH,
-        PYTHON_OCR,
-        PYTHON_VISION,
         "engine/services/tippy-vod-scanner/src/cli.ts",
         "engine/services/tippy-vod-scanner/src/desktopAssembly.ts",
         "engine/services/tippy-vod-scanner/src/desktopDirector.ts",
@@ -49,21 +51,20 @@ fn required_files() -> [&'static str; 9] {
 
 fn runtime_root(executable: &Path) -> Option<PathBuf> {
     let runtime = executable.parent()?.join("tippy-runtime");
-    required_files()
+    let core_ok = required_relative_files()
         .iter()
-        .all(|file| runtime.join(file).is_file())
-        .then_some(runtime)
+        .all(|file| runtime.join(file).is_file());
+    let providers_ok = ["speech", "ocr", "vision"]
+        .iter()
+        .all(|directory| python_provider_path(&runtime, directory).is_some());
+    (core_ok && providers_ok).then_some(runtime)
 }
 
-fn python_provider_path(runtime: &Path, directory: &str) -> PathBuf {
-    #[cfg(windows)]
-    {
-        runtime.join("python").join(directory).join("python.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        runtime.join("python").join(directory).join("bin").join("python")
-    }
+fn python_provider_path(runtime: &Path, directory: &str) -> Option<PathBuf> {
+    python_provider_candidates(directory)
+        .into_iter()
+        .map(|relative| runtime.join(relative))
+        .find(|path| path.is_file())
 }
 
 pub fn configure() {
@@ -87,7 +88,9 @@ pub fn configure() {
         ("TIPPY_OCR_PYTHON", "ocr"),
         ("TIPPY_VISION_PYTHON", "vision"),
     ] {
-        env::set_var(provider, python_provider_path(&runtime, directory));
+        if let Some(path) = python_provider_path(&runtime, directory) {
+            env::set_var(provider, path);
+        }
     }
     env::set_var("HF_HOME", runtime.join("models/huggingface"));
     env::set_var("HUGGINGFACE_HUB_CACHE", runtime.join("models/huggingface/hub"));
@@ -128,10 +131,19 @@ mod tests {
         let executable = sample_executable(&directory);
         let runtime = directory.join("tippy-runtime");
         assert!(runtime_root(&executable).is_none());
-        for name in required_files() {
+        for name in required_relative_files() {
             let path = runtime.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
+        }
+        for directory_name in ["speech", "ocr", "vision"] {
+            let path = runtime
+                .join("python")
+                .join(directory_name)
+                .join("Scripts")
+                .join("python.exe");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
         }
         assert_eq!(runtime_root(&executable), Some(runtime.clone()));
         let model = runtime.join("models/whisper/ggml-tiny.en.bin");

@@ -55,9 +55,10 @@ test('default import excludes full proxy; size alone does not defer', () => {
 
 test('canonical import is one scanner job without scout or duplicate asr', () => {
   assert.equal(importIncludesFullProxy(CANONICAL_IMPORT_STAGES), false)
-  assert.ok(CANONICAL_IMPORT_STAGES.includes('canonical_vod_job'))
-  assert.equal(CANONICAL_IMPORT_STAGES.includes('scout_moments'), false)
-  assert.equal(CANONICAL_IMPORT_STAGES.includes('transcribe_media'), false)
+  const stages: string[] = [...CANONICAL_IMPORT_STAGES]
+  assert.ok(stages.includes('canonical_vod_job'))
+  assert.equal(stages.includes('scout_moments'), false)
+  assert.equal(stages.includes('transcribe_media'), false)
   assert.equal(isIntensiveImportJob('canonical_vod_job'), true)
   assert.equal(stageFromJobType('canonical_vod_job'), 'visual_nomination')
 })

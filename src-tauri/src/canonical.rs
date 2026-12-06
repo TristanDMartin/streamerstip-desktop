@@ -10,22 +10,34 @@ use crate::flags::{self, FeatureFlags};
 use crate::project::{Moment, MomentScores};
 use crate::scanner_library::ScannerEncounter;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// Free VRAM below this → Qwen temporal marked degraded (SigLIP may still run).
+pub const QWEN_MIN_FREE_VRAM_MB: f64 = 4096.0;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CanonicalReadiness {
     pub flag_enabled: bool,
+    /// Full canonical job may start (never falls back to Rust Scout while flag is on).
     pub can_run: bool,
+    pub scout_fallback_forbidden: bool,
+    pub speech_ready: bool,
+    pub ocr_ready: bool,
+    pub vision_ready: bool,
+    pub qwen_ready: bool,
     pub scanner_cli: Option<String>,
     pub speech_python: Option<String>,
     pub ocr_python: Option<String>,
     pub vision_python: Option<String>,
     pub director_worker: Option<String>,
+    pub free_vram_mb: Option<f64>,
+    pub degraded: Vec<String>,
     pub reasons: Vec<String>,
 }
 
 pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
     let flag_enabled = feature_flags.desktop_vod_intelligence;
     let mut reasons = Vec::new();
+    let mut degraded = Vec::new();
     if !flag_enabled {
         reasons.push("desktop_vod_intelligence is off".into());
     }
@@ -40,14 +52,17 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
     let speech_python = env_python("TIPPY_FASTER_WHISPER_PYTHON");
     let ocr_python = env_python("TIPPY_OCR_PYTHON");
     let vision_python = env_python("TIPPY_VISION_PYTHON");
-    if speech_python.is_none() {
+    let speech_ready = speech_python.is_some();
+    let ocr_ready = ocr_python.is_some();
+    let vision_ready = vision_python.is_some();
+    if !speech_ready {
         reasons.push("TIPPY_FASTER_WHISPER_PYTHON missing or not a file (faster-whisper speech)".into());
     }
-    if ocr_python.is_none() {
-        reasons.push("TIPPY_OCR_PYTHON missing or not a file (RapidOCR)".into());
+    if !ocr_ready {
+        degraded.push("RapidOCR unavailable — OCR stage will degrade".into());
     }
-    if vision_python.is_none() {
-        reasons.push("TIPPY_VISION_PYTHON missing or not a file (SigLIP / Qwen vision)".into());
+    if !vision_ready {
+        degraded.push("Vision Python unavailable — SigLIP/Qwen will degrade to histogram nomination".into());
     }
     let director_worker = root.as_ref().and_then(|value| {
         let path = Path::new(value).join("services/tippy-vod-scanner/src/desktopDirector.ts");
@@ -56,21 +71,55 @@ pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
     if director_worker.is_none() {
         reasons.push("desktopDirector.ts missing in scanner checkout".into());
     }
+    let free_vram_mb = free_vram_mb();
+    let mut qwen_ready = vision_ready;
+    if vision_ready {
+        match free_vram_mb {
+            Some(free) if free < QWEN_MIN_FREE_VRAM_MB => {
+                qwen_ready = false;
+                degraded.push(format!(
+                    "Qwen deferred: free VRAM {free:.0} MB < {QWEN_MIN_FREE_VRAM_MB:.0} MB ceiling"
+                ));
+            }
+            None => {
+                degraded.push(
+                    "Qwen VRAM unknown (nvidia-smi unavailable) — temporal path may defer at runtime"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    // Minimum to start the canonical job: flag + CLI + speech + Director.
+    // OCR/vision gaps degrade stages; they do not unlock Rust Scout.
     let can_run = flag_enabled
         && scanner_cli.is_some()
-        && speech_python.is_some()
-        && ocr_python.is_some()
-        && vision_python.is_some()
+        && speech_ready
         && director_worker.is_some();
     CanonicalReadiness {
         flag_enabled,
         can_run,
+        scout_fallback_forbidden: flag_enabled,
+        speech_ready,
+        ocr_ready,
+        vision_ready,
+        qwen_ready,
         scanner_cli,
         speech_python,
         ocr_python,
         vision_python,
         director_worker,
+        free_vram_mb,
+        degraded,
         reasons,
+    }
+}
+
+fn free_vram_mb() -> Option<f64> {
+    let host = crate::resources::read_host_metrics();
+    match (host.vram_total_mb, host.vram_used_mb) {
+        (Some(total), Some(used)) if total >= used => Some(total - used),
+        _ => None,
     }
 }
 
@@ -251,6 +300,19 @@ mod tests {
         assert!(!uses_canonical_import(&flags));
         flags.desktop_vod_intelligence = true;
         assert!(uses_canonical_import(&flags));
+        let ready = readiness(&flags);
+        assert!(ready.scout_fallback_forbidden);
+        assert!(!ready.can_run); // missing CLI/python in unit env is expected
+    }
+
+    #[test]
+    fn flag_on_never_selects_scout_plan() {
+        assert!(crate::runtime::plan_has_canonical(
+            &crate::runtime::plan_import_canonical()
+        ));
+        assert!(!crate::runtime::plan_has_scout(
+            &crate::runtime::plan_import_canonical()
+        ));
     }
 
     #[test]

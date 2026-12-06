@@ -313,11 +313,18 @@ export interface FeatureFlags {
 export interface CanonicalIntelligenceReadiness {
   flagEnabled: boolean;
   canRun: boolean;
+  scoutFallbackForbidden?: boolean;
+  speechReady?: boolean;
+  ocrReady?: boolean;
+  visionReady?: boolean;
+  qwenReady?: boolean;
   scannerCli?: string | null;
   speechPython?: string | null;
   ocrPython?: string | null;
   visionPython?: string | null;
   directorWorker?: string | null;
+  freeVramMb?: number | null;
+  degraded?: string[];
   reasons: string[];
 }
 

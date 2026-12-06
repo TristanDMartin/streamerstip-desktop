@@ -28,6 +28,9 @@ Copy-Item -LiteralPath $src -Destination $dst -Force
 $runtime = Join-Path $previewDir "tippy-runtime"
 & (Join-Path $PSScriptRoot "provision-whisper-runtime.ps1") -RuntimeRoot $runtime
 if ($LASTEXITCODE) { throw "Preview whisper runtime provision failed: $LASTEXITCODE" }
+& (Join-Path $PSScriptRoot "provision-canonical-runtime.ps1") -RuntimeRoot $runtime
+if ($LASTEXITCODE) { throw "Preview canonical runtime provision failed: $LASTEXITCODE" }
 Write-Host "Preview build ready: $dst"
 Write-Host "Whisper runtime: $(Join-Path $runtime 'bin\whisper-cli.exe')"
+Write-Host "Canonical tippy-runtime staged (speech/ocr/vision + engine junctions)."
 Write-Host "Founder app untouched. Launch with launch-preview-idle.ps1 only after Codex safety readiness."
