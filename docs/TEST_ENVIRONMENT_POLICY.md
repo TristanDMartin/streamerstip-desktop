@@ -11,6 +11,8 @@
 4. **Never repeat expensive processing when existing evidence suffices.**
 5. The **+35.6 GB commit spike remains UNRESOLVED** — do not label it fixed.
 6. Preserve Tippy Guard protections and ceilings (including file+8GB import gate until proven otherwise).
+7. **PowerShell live FP10 acceptance harness is RETIRED** (founder Option 2, Dec 6 2026). Do not use `Invoke-TippyFp10Acceptance.ps1 -Mode live` or `tippy-synth-alloc/fp10/fp10-full-provider-10m.ps1` for live acceptance. Live readiness is Tippy Studio native Guard telemetry, job lifecycle, and Job Object assign path only. Offline `-Mode offline` + `Test-TippyFp10Acceptance.ps1` / `Test-TippyFp10Harness.ps1` remain CI regressions only.
+8. **Windows Task Manager** (and Resource Monitor) is an **independent manual observation layer** for humans during authorized runs — it does **not** replace Tippy Guard automated protection, Job Object limits, or fail-closed admission.
 
 ## Three environments
 

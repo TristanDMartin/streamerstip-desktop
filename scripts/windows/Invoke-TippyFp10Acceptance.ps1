@@ -1,15 +1,14 @@
-﻿# CANONICAL FP10 acceptance entry point (live + offline).
-# Live:  powershell -File Invoke-TippyFp10Acceptance.ps1 -Mode live
-# CI:    powershell -File Invoke-TippyFp10Acceptance.ps1 -Mode offline -OfflineScenario <name>
-# Same control flow either way; mocks replace $Deps only.
+﻿# RETIRED as live acceptance (founder Option 2, Dec 6 2026 9:53 PM ET).
+# Live mode REFUSES. Offline StrictMode scenarios remain for CI regression only.
+# Live acceptance uses Tippy native Guard telemetry / JO assign / fail-closed paths —
+# not this PowerShell harness. Do not patch live mode back without founder auth.
 #
-# Simplified vs legacy tippy-synth-alloc harness: essential preflight, launch/import,
-# corrected telemetry, JO containment on real Tippy workers, SAFE_STOP cleanup.
+# Offline CI: powershell -File Invoke-TippyFp10Acceptance.ps1 -Mode offline -OfflineScenario <name>
 
 [CmdletBinding()]
 param(
   [ValidateSet('live', 'offline')]
-  [string]$Mode = 'live',
+  [string]$Mode = 'offline',
   [string]$OfflineScenario = 'normal_complete',
   [string]$DesktopRoot = '',
   [string]$OutDir = '',
@@ -21,6 +20,13 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($Mode -eq 'live') {
+  Write-Host 'RETIRED: PowerShell live FP10 acceptance harness is disabled (founder Option 2).'
+  Write-Host 'Use Tippy Studio native Guard telemetry, job lifecycle, and Job Object assign path.'
+  Write-Host 'Offline -Mode offline remains for CI StrictMode/control-flow regression only.'
+  exit 3
+}
 
 if (-not $DesktopRoot) {
   $DesktopRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path

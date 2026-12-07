@@ -86,7 +86,8 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyFp10Harness.ps1
 
-      - name: Test FP10 acceptance entry (offline scenarios, real entry point)
+      # Offline-only regression: live PowerShell FP10 acceptance is retired (Option 2).
+      - name: Test FP10 acceptance entry (offline scenarios only)
         if: runner.os == 'Windows'
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyFp10Acceptance.ps1

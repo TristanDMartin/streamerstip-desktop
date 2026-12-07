@@ -1,5 +1,5 @@
-# Required CI: run the REAL Invoke-TippyFp10Acceptance.ps1 entry point offline under StrictMode.
-# Mocks injected only via -Mode offline -OfflineScenario (same script/params as live).
+# Required CI (offline only): Invoke-TippyFp10Acceptance.ps1 -Mode offline under StrictMode.
+# Live PowerShell acceptance is RETIRED (founder Option 2). Do not invoke -Mode live.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
