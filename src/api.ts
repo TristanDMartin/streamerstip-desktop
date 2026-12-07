@@ -58,6 +58,15 @@ export interface BackendGuardSnapshot {
   lastIssue: string | null;
   lastHeartbeatAt: string;
   message: string;
+  telemetryHealth?: string;
+  containmentStatus?: string;
+  containmentVerified?: boolean;
+  activeAiProvider?: string | null;
+  processingStage?: string | null;
+  analysisWindowsCompleted?: number | null;
+  analysisWindowsTotal?: number | null;
+  lastVerifiedCheckpoint?: string | null;
+  workerMemoryMb?: number | null;
 }
 
 export interface ProcessKillResult {

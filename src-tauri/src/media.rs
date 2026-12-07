@@ -261,7 +261,14 @@ impl MediaEngine for FfmpegMediaEngine {
             .spawn()
             .map_err(|err| MediaError::Ffprobe(err.to_string()))?;
         let pid = child.id();
-        crate::sidecar::register_external_worker(pid);
+        if let Err(err) = crate::sidecar::register_external_worker(pid) {
+            let _ = child.kill();
+            let _ = child.wait();
+            crate::guard::record_containment_failure(&err);
+            return Err(MediaError::Message(format!(
+                "Tippy Guard refused ffprobe — containment unverified ({err})"
+            )));
+        }
         let output = child
             .wait_with_output()
             .map_err(|err| MediaError::Ffprobe(err.to_string()))?;
@@ -1238,7 +1245,15 @@ fn run_ffmpeg(
         .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     let pid = child.id();
-    crate::sidecar::register_external_worker(pid);
+    if let Err(err) = crate::sidecar::register_external_worker(pid) {
+        terminate_ffmpeg(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::guard::record_containment_failure(&err);
+        return Err(MediaError::Message(format!(
+            "Tippy Guard refused ffmpeg — containment unverified ({err})"
+        )));
+    }
     let stdout = child
         .stdout
         .take()
@@ -1421,7 +1436,15 @@ fn ffmpeg_stderr(args: &[String]) -> Result<String, MediaError> {
         .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     let pid = child.id();
-    crate::sidecar::register_external_worker(pid);
+    if let Err(err) = crate::sidecar::register_external_worker(pid) {
+        terminate_ffmpeg(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::guard::record_containment_failure(&err);
+        return Err(MediaError::Message(format!(
+            "Tippy Guard refused ffmpeg — containment unverified ({err})"
+        )));
+    }
     let stderr = child.stderr.take();
     let status = child.wait().map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     crate::sidecar::unregister_external_worker(pid);

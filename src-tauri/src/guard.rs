@@ -26,6 +26,133 @@ static CANONICAL_SESSION_BLOCK_REASON: Mutex<Option<String>> = Mutex::new(None);
 /// When true, Browse must not silently fall back to Rust Scout.
 static CANONICAL_SCOUT_FALLBACK_FORBIDDEN: AtomicBool = AtomicBool::new(false);
 
+#[derive(Debug, Clone)]
+struct SafetySurface {
+    telemetry_health: String,
+    containment_status: String,
+    containment_verified: bool,
+    active_ai_provider: Option<String>,
+    processing_stage: Option<String>,
+    analysis_windows_completed: Option<u32>,
+    analysis_windows_total: Option<u32>,
+    last_verified_checkpoint: Option<String>,
+    worker_memory_mb: Option<f64>,
+    last_telemetry_ok_ms: u64,
+}
+
+impl Default for SafetySurface {
+    fn default() -> Self {
+        Self {
+            telemetry_health: "unavailable".into(),
+            containment_status: "unverified".into(),
+            containment_verified: false,
+            active_ai_provider: None,
+            processing_stage: None,
+            analysis_windows_completed: None,
+            analysis_windows_total: None,
+            last_verified_checkpoint: None,
+            worker_memory_mb: None,
+            last_telemetry_ok_ms: 0,
+        }
+    }
+}
+
+fn safety_surface() -> &'static Mutex<SafetySurface> {
+    static SURFACE: OnceLock<Mutex<SafetySurface>> = OnceLock::new();
+    SURFACE.get_or_init(|| Mutex::new(SafetySurface::default()))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn record_telemetry_ok() {
+    if let Ok(mut s) = safety_surface().lock() {
+        s.telemetry_health = "ok".into();
+        s.last_telemetry_ok_ms = now_ms();
+    }
+}
+
+pub fn record_telemetry_fault(health: resources::TelemetryHealth) {
+    if let Ok(mut s) = safety_surface().lock() {
+        s.telemetry_health = health.as_str().into();
+    }
+}
+
+pub fn record_containment_status(report: &crate::job_containment::JobContainmentReport) {
+    if let Ok(mut s) = safety_surface().lock() {
+        s.containment_status = report.state.clone();
+        s.containment_verified = report.verified;
+    }
+}
+
+pub fn record_containment_failure(reason: &str) {
+    if let Ok(mut s) = safety_surface().lock() {
+        s.containment_verified = false;
+        s.containment_status = if reason.contains("limits_mismatch") {
+            "limits_mismatch".into()
+        } else if reason.contains("assign_failed") {
+            "assign_failed".into()
+        } else {
+            "unverified".into()
+        };
+    }
+}
+
+pub fn update_processing_visibility(
+    provider: Option<String>,
+    stage: Option<String>,
+    windows_completed: Option<u32>,
+    windows_total: Option<u32>,
+    checkpoint: Option<String>,
+    worker_memory_mb: Option<f64>,
+) {
+    if let Ok(mut s) = safety_surface().lock() {
+        if provider.is_some() {
+            s.active_ai_provider = provider;
+        }
+        if stage.is_some() {
+            s.processing_stage = stage;
+        }
+        if windows_completed.is_some() {
+            s.analysis_windows_completed = windows_completed;
+        }
+        if windows_total.is_some() {
+            s.analysis_windows_total = windows_total;
+        }
+        if checkpoint.is_some() {
+            s.last_verified_checkpoint = checkpoint;
+        }
+        if worker_memory_mb.is_some() {
+            s.worker_memory_mb = worker_memory_mb;
+        }
+    }
+}
+
+pub fn telemetry_allows_intensive() -> bool {
+    let Ok(s) = safety_surface().lock() else {
+        return false;
+    };
+    if s.telemetry_health != "ok" {
+        return false;
+    }
+    if s.last_telemetry_ok_ms == 0 {
+        return false;
+    }
+    now_ms().saturating_sub(s.last_telemetry_ok_ms) <= resources::TELEMETRY_STALE_MS
+}
+
+#[cfg(test)]
+fn force_telemetry_ok_age_ms(age_ms: u64) {
+    if let Ok(mut s) = safety_surface().lock() {
+        s.telemetry_health = "ok".into();
+        s.last_telemetry_ok_ms = now_ms().saturating_sub(age_ms);
+    }
+}
+
 pub fn set_runtime_data_dir(path: PathBuf) {
     let _ = RUNTIME_DATA_DIR.set(path);
 }
@@ -186,6 +313,26 @@ pub struct GuardSnapshotDto {
     pub last_heartbeat_at: String,
     pub message: String,
     pub pressure_level: String,
+    /// ok | unavailable | stale
+    #[serde(default)]
+    pub telemetry_health: String,
+    /// limits_ok | unverified | assign_failed | ...
+    #[serde(default)]
+    pub containment_status: String,
+    #[serde(default)]
+    pub containment_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ai_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_windows_completed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_windows_total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_checkpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_memory_mb: Option<f64>,
 }
 
 /// Live recovery claims for the emergency popup — never invent "verified".
@@ -322,20 +469,34 @@ pub fn resume_safe_mode(data_dir: &Path) -> DesktopResult<GuardPersistedState> {
     #[cfg(test)]
     let live = match state.pressure_level.as_str() {
         "critical" => PressureBand::Critical,
-        "high" => PressureBand::High,
+        "high" | "telemetry_unavailable" => PressureBand::High,
         "elevated" => PressureBand::Elevated,
         _ => PressureBand::Normal,
     };
     #[cfg(not(test))]
     let (live, host) = {
         let host = resources::read_host_metrics();
-        let live = resources::classify_pressure(
-            host.memory_percent,
-            host.commit_percent,
-            host.avail_phys_mb,
-        );
-        (live, host)
+        match resources::assess_host_pressure(&host) {
+            Ok(band) => {
+                record_telemetry_ok();
+                (band, host)
+            }
+            Err(fault) => {
+                record_telemetry_fault(fault);
+                return Err(DesktopError::Message(format!(
+                    "Tippy Guard refused Resume in Safe Mode — host telemetry {}.",
+                    fault.as_str()
+                )));
+            }
+        }
     };
+    #[cfg(not(test))]
+    if !telemetry_allows_intensive() {
+        return Err(DesktopError::Message(
+            "Tippy Guard refused Resume in Safe Mode — telemetry stale or unavailable (fail closed)."
+                .into(),
+        ));
+    }
     if matches!(live, PressureBand::High | PressureBand::Critical) {
         #[cfg(test)]
         {
@@ -521,15 +682,36 @@ pub fn emergency_stop(
 
 pub fn snapshot_dto(state: &GuardPersistedState) -> GuardSnapshotDto {
     let pressure = state.pressure_level.as_str();
+    let surface = safety_surface().lock().ok();
+    let telemetry_health = surface
+        .as_ref()
+        .map(|s| s.telemetry_health.clone())
+        .unwrap_or_else(|| "unavailable".into());
+    // Unit tests drive pressure via persisted state only; live builds fail closed on telemetry.
+    #[cfg(test)]
+    let telemetry_blocks = pressure == "telemetry_unavailable";
+    #[cfg(not(test))]
+    let telemetry_blocks = telemetry_health != "ok" || !telemetry_allows_intensive();
+    let containment_verified = surface
+        .as_ref()
+        .map(|s| s.containment_verified)
+        .unwrap_or(false);
+    let containment_status = surface
+        .as_ref()
+        .map(|s| s.containment_status.clone())
+        .unwrap_or_else(|| "unverified".into());
+    // Intensive blocked when crash/emergency/high/critical OR telemetry unsafe.
+    // JO containment is enforced at spawn (register_external_worker), not idle snapshot.
     let intensive_blocked = state.crash_recovery
         || state.emergency_active
         || state.restart_loop_blocked
-        || matches!(pressure, "high" | "critical");
+        || matches!(pressure, "high" | "critical" | "telemetry_unavailable")
+        || telemetry_blocks;
     let level = if state.restart_loop_blocked || state.crash_recovery {
         "crash_recovery"
     } else if state.emergency_active || pressure == "critical" {
         "critical"
-    } else if pressure == "high" {
+    } else if pressure == "high" || pressure == "telemetry_unavailable" || telemetry_blocks {
         "high"
     } else if pressure == "elevated" {
         "elevated"
@@ -554,6 +736,17 @@ pub fn snapshot_dto(state: &GuardPersistedState) -> GuardSnapshotDto {
             .clone()
             .unwrap_or_else(|| "Tippy Guard ready.".into()),
         pressure_level: state.pressure_level.clone(),
+        telemetry_health,
+        containment_status,
+        containment_verified,
+        active_ai_provider: surface.as_ref().and_then(|s| s.active_ai_provider.clone()),
+        processing_stage: surface.as_ref().and_then(|s| s.processing_stage.clone()),
+        analysis_windows_completed: surface.as_ref().and_then(|s| s.analysis_windows_completed),
+        analysis_windows_total: surface.as_ref().and_then(|s| s.analysis_windows_total),
+        last_verified_checkpoint: surface
+            .as_ref()
+            .and_then(|s| s.last_verified_checkpoint.clone()),
+        worker_memory_mb: surface.as_ref().and_then(|s| s.worker_memory_mb),
     }
 }
 
@@ -580,11 +773,20 @@ pub fn set_pressure_level(
     band: PressureBand,
     issue: Option<&str>,
 ) -> DesktopResult<GuardPersistedState> {
+    set_pressure_label(data_dir, band.as_str(), issue)
+}
+
+/// Persist a pressure label including non-band values like `telemetry_unavailable`.
+pub fn set_pressure_label(
+    data_dir: &Path,
+    label: &str,
+    issue: Option<&str>,
+) -> DesktopResult<GuardPersistedState> {
     let mut state = load_state(data_dir);
-    state.pressure_level = band.as_str().into();
+    state.pressure_level = label.into();
     if let Some(text) = issue {
         state.last_issue = Some(text.to_string());
-    } else if band == PressureBand::Normal {
+    } else if label == "normal" {
         // Clear transient pressure notes only when not in crash/emergency.
         if !state.crash_recovery && !state.emergency_active {
             state.last_issue = None;
@@ -620,27 +822,42 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
     #[cfg(test)]
     let live = match state.pressure_level.as_str() {
         "critical" => PressureBand::Critical,
-        "high" => PressureBand::High,
+        "high" | "telemetry_unavailable" => PressureBand::High,
         "elevated" => PressureBand::Elevated,
         _ => PressureBand::Normal,
     };
     #[cfg(not(test))]
     let live = {
         let host = resources::read_host_metrics();
-        resources::classify_pressure(
-            host.memory_percent,
-            host.commit_percent,
-            host.avail_phys_mb,
-        )
+        match resources::assess_host_pressure(&host) {
+            Ok(band) => {
+                record_telemetry_ok();
+                band
+            }
+            Err(fault) => {
+                record_telemetry_fault(fault);
+                return Err(format!(
+                    "Tippy Guard refused {kind} spawn — host telemetry {} (fail closed).",
+                    fault.as_str()
+                ));
+            }
+        }
     };
+    #[cfg(not(test))]
+    if !telemetry_allows_intensive() {
+        return Err(format!(
+            "Tippy Guard refused {kind} spawn — telemetry stale or unavailable (fail closed)."
+        ));
+    }
     if is_lightweight_media(kind) {
         if snap.emergency_active
             || snap.restart_loop_blocked
             || live == PressureBand::Critical
             || state.pressure_level == "critical"
+            || state.pressure_level == "telemetry_unavailable"
         {
             return Err(
-                "Tippy Guard blocked media spawn under critical pressure or emergency lock.".into(),
+                "Tippy Guard blocked media spawn under critical pressure, telemetry fault, or emergency lock.".into(),
             );
         }
         return Ok(());
@@ -648,7 +865,10 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
     if snap.intensive_blocked
         || live == PressureBand::High
         || live == PressureBand::Critical
-        || matches!(state.pressure_level.as_str(), "high" | "critical")
+        || matches!(
+            state.pressure_level.as_str(),
+            "high" | "critical" | "telemetry_unavailable"
+        )
     {
         return Err(format!(
             "Tippy Guard refused {kind} spawn (pressure={}, intensive_blocked={}).",
@@ -842,6 +1062,62 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_unavailable_pressure_blocks_intensive() {
+        let state = GuardPersistedState {
+            pressure_level: "telemetry_unavailable".into(),
+            ..GuardPersistedState::default()
+        };
+        let snap = snapshot_dto(&state);
+        assert!(snap.intensive_blocked);
+        assert!(!snap.processing_allowed);
+        assert_eq!(snap.level, "high");
+    }
+
+    #[test]
+    fn admit_refuses_intensive_when_telemetry_unavailable_persisted() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-telem-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        set_runtime_data_dir(dir.clone());
+        let mut state = GuardPersistedState::default();
+        state.pressure_level = "telemetry_unavailable".into();
+        save_state(&dir, &state).unwrap();
+        let err = admit_media_spawn("canonical_vod_job").unwrap_err();
+        assert!(
+            err.to_lowercase().contains("telemetry")
+                || err.to_lowercase().contains("refused")
+                || err.to_lowercase().contains("pressure"),
+            "got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_telemetry_is_not_ok_for_intensive() {
+        force_telemetry_ok_age_ms(resources::TELEMETRY_STALE_MS + 5_000);
+        assert!(!telemetry_allows_intensive());
+        record_telemetry_ok();
+        assert!(telemetry_allows_intensive());
+        record_telemetry_fault(resources::TelemetryHealth::Unavailable);
+        assert!(!telemetry_allows_intensive());
+    }
+
+    #[test]
+    fn containment_failure_surface_is_unverified() {
+        record_containment_failure("assign_failed:AssignProcessToJobObject");
+        let snap = snapshot_dto(&GuardPersistedState::default());
+        assert!(!snap.containment_verified);
+        assert_eq!(snap.containment_status, "assign_failed");
+        record_containment_failure("limits_mismatch:process_limit_mismatch");
+        let snap2 = snapshot_dto(&GuardPersistedState::default());
+        assert!(!snap2.containment_verified);
+        assert_eq!(snap2.containment_status, "limits_mismatch");
+    }
+
+    #[test]
     fn critical_available_memory_pressure_still_blocks_intensive() {
         // Production admit_media_spawn classifies live avail_phys; persisted
         // critical mirrors that band and must keep intensive work refused.
@@ -859,7 +1135,7 @@ mod tests {
             Some(96.8),
             Some(1_024.0),
         );
-        assert_eq!(live, crate::resources::PressureBand::Critical);
+        assert_eq!(live, Some(crate::resources::PressureBand::Critical));
         assert!(snap.intensive_blocked);
     }
 

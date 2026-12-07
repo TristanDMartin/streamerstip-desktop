@@ -52,26 +52,83 @@ impl PressureBand {
     }
 }
 
-/// Headroom-aware bands. Leaves room for Windows + OBS before critical.
-pub fn classify_pressure(
-    memory_percent: Option<f64>,
-    commit_percent: Option<f64>,
-    avail_phys_mb: Option<f64>,
-) -> PressureBand {
-    let mem = memory_percent.unwrap_or(0.0);
-    let commit = commit_percent.unwrap_or(0.0);
-    let avail = avail_phys_mb.unwrap_or(f64::MAX);
-    if mem >= 92.0 || commit >= 94.0 || avail < 1536.0 {
+/// Headroom-aware bands when all required samples are present.
+/// Thresholds are unchanged — callers must not invent Normal from missing data.
+pub fn classify_pressure_values(mem: f64, commit: f64, avail_phys_mb: f64) -> PressureBand {
+    if mem >= 92.0 || commit >= 94.0 || avail_phys_mb < 1536.0 {
         return PressureBand::Critical;
     }
-    if mem >= 88.0 || commit >= 90.0 || avail < 2560.0 {
+    if mem >= 88.0 || commit >= 90.0 || avail_phys_mb < 2560.0 {
         return PressureBand::High;
     }
-    if mem >= 80.0 || commit >= 85.0 || avail < 4096.0 {
+    if mem >= 80.0 || commit >= 85.0 || avail_phys_mb < 4096.0 {
         return PressureBand::Elevated;
     }
     PressureBand::Normal
 }
+
+/// Legacy Option wrapper — **only** classifies when all three values are present.
+/// Missing inputs no longer default to Normal (returns None = telemetry unavailable).
+pub fn classify_pressure(
+    memory_percent: Option<f64>,
+    commit_percent: Option<f64>,
+    avail_phys_mb: Option<f64>,
+) -> Option<PressureBand> {
+    match (memory_percent, commit_percent, avail_phys_mb) {
+        (Some(mem), Some(commit), Some(avail)) => {
+            Some(classify_pressure_values(mem, commit, avail))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryHealth {
+    Ok,
+    Unavailable,
+    Stale,
+}
+
+impl TelemetryHealth {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Unavailable => "unavailable",
+            Self::Stale => "stale",
+        }
+    }
+
+    pub fn allows_intensive(self) -> bool {
+        matches!(self, Self::Ok)
+    }
+}
+
+/// Fail-closed host assessment. Unknown / incomplete / unmeasured → Unavailable.
+pub fn assess_host_pressure(sample: &HostResources) -> Result<PressureBand, TelemetryHealth> {
+    if !sample.memory_measured {
+        return Err(TelemetryHealth::Unavailable);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // Windows Guard requires mem + commit + Available — never invent Normal.
+        classify_pressure(
+            sample.memory_percent,
+            sample.commit_percent,
+            sample.avail_phys_mb,
+        )
+        .ok_or(TelemetryHealth::Unavailable)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mem = sample.memory_percent.ok_or(TelemetryHealth::Unavailable)?;
+        let commit = sample.commit_percent.unwrap_or(0.0);
+        let avail = sample.avail_phys_mb.unwrap_or(f64::MAX);
+        Ok(classify_pressure_values(mem, commit, avail))
+    }
+}
+
+/// Stale if last OK sample is older than this (watchdog).
+pub const TELEMETRY_STALE_MS: u64 = 10_000;
 
 /// Files at/above this size must not auto-bind into `<video>` / auto-proxy.
 pub const HEAVY_MEDIA_BYTES: u64 = 8_000_000_000;
@@ -95,10 +152,13 @@ pub fn available_commit_bytes(sample: &HostResources) -> Option<u64> {
     }
 }
 
-/// Pure commit-headroom decision (testable). `None` available → fail open.
+/// Pure commit-headroom decision (testable). `None` available → fail closed.
 pub fn commit_headroom_decision(file_bytes: u64, available_commit: Option<u64>) -> Result<(), String> {
     let Some(available) = available_commit else {
-        return Ok(());
+        return Err(
+            "Tippy Guard deferred media work — commit telemetry unavailable (fail closed)."
+                .into(),
+        );
     };
     let need = file_bytes.saturating_add(COMMIT_RESERVE_BYTES);
     if available >= need {
@@ -617,9 +677,10 @@ fn powershell_number(script: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_decision, classify_pressure, cpu_percent_from_cp_time, cpu_percent_from_stat,
+        append_decision, assess_host_pressure, classify_pressure, classify_pressure_values,
+        commit_headroom_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
         memory_percent_from_available_bytes, memory_percent_from_meminfo, parse_nvidia_smi,
-        PressureBand,
+        HostResources, PressureBand, TelemetryHealth, COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES,
     };
 
     #[test]
@@ -646,7 +707,7 @@ mod tests {
         assert!((percent - 37.5).abs() < 0.01);
         assert_eq!(
             classify_pressure(Some(percent), Some(27.0), Some(20_480.0)),
-            PressureBand::Normal
+            Some(PressureBand::Normal)
         );
         // "Free"/FreeVisibleMemorySize can look nearly empty while Available is healthy.
         let freeish = 64u64 * 1024 * 1024;
@@ -654,7 +715,7 @@ mod tests {
         assert!(false_percent > 99.0);
         assert_eq!(
             classify_pressure(Some(false_percent), Some(false_percent), Some(64.0)),
-            PressureBand::Critical
+            Some(PressureBand::Critical)
         );
     }
 
@@ -666,16 +727,60 @@ mod tests {
         assert!(percent > 92.0);
         assert_eq!(
             classify_pressure(Some(percent), Some(percent), Some(1024.0)),
-            PressureBand::Critical
+            Some(PressureBand::Critical)
         );
         assert_eq!(
             classify_pressure(Some(50.0), Some(50.0), Some(1_000.0)),
-            PressureBand::Critical
+            Some(PressureBand::Critical)
         );
         assert_eq!(
             classify_pressure(Some(50.0), Some(50.0), Some(2_000.0)),
-            PressureBand::High
+            Some(PressureBand::High)
         );
+    }
+
+    #[test]
+    fn missing_telemetry_never_defaults_to_normal() {
+        assert_eq!(classify_pressure(None, Some(10.0), Some(8000.0)), None);
+        assert_eq!(classify_pressure(Some(10.0), None, Some(8000.0)), None);
+        assert_eq!(classify_pressure(Some(10.0), Some(10.0), None), None);
+        assert!(!TelemetryHealth::Unavailable.allows_intensive());
+        assert!(!TelemetryHealth::Stale.allows_intensive());
+        assert!(TelemetryHealth::Ok.allows_intensive());
+        let unmeasured = HostResources {
+            cpu_percent: None,
+            memory_percent: Some(10.0),
+            gpu_util_percent: None,
+            vram_total_mb: None,
+            vram_used_mb: None,
+            encoder_util_percent: None,
+            avail_phys_mb: Some(8000.0),
+            commit_percent: Some(10.0),
+            memory_measured: false,
+        };
+        assert_eq!(
+            assess_host_pressure(&unmeasured),
+            Err(TelemetryHealth::Unavailable)
+        );
+        let partial = HostResources {
+            memory_measured: true,
+            memory_percent: Some(36.0),
+            commit_percent: None,
+            avail_phys_mb: Some(20_000.0),
+            ..unmeasured.clone()
+        };
+        assert_eq!(
+            assess_host_pressure(&partial),
+            Err(TelemetryHealth::Unavailable)
+        );
+        let ok = HostResources {
+            memory_measured: true,
+            memory_percent: Some(36.0),
+            commit_percent: Some(38.0),
+            avail_phys_mb: Some(20_000.0),
+            ..unmeasured.clone()
+        };
+        assert_eq!(assess_host_pressure(&ok), Ok(PressureBand::Normal));
     }
 
     #[test]
@@ -703,37 +808,37 @@ mod tests {
     #[test]
     fn pressure_bands_use_headroom_before_critical() {
         assert_eq!(
-            classify_pressure(Some(50.0), Some(50.0), Some(8192.0)),
+            classify_pressure_values(50.0, 50.0, 8192.0),
             PressureBand::Normal
         );
         assert_eq!(
-            classify_pressure(Some(81.0), Some(50.0), Some(8192.0)),
+            classify_pressure_values(81.0, 50.0, 8192.0),
             PressureBand::Elevated
         );
         assert_eq!(
-            classify_pressure(Some(50.0), Some(50.0), Some(3000.0)),
+            classify_pressure_values(50.0, 50.0, 3000.0),
             PressureBand::Elevated
         );
         assert_eq!(
-            classify_pressure(Some(89.0), Some(50.0), Some(8192.0)),
+            classify_pressure_values(89.0, 50.0, 8192.0),
             PressureBand::High
         );
         assert_eq!(
-            classify_pressure(Some(93.0), Some(50.0), Some(8192.0)),
+            classify_pressure_values(93.0, 50.0, 8192.0),
             PressureBand::Critical
         );
         assert_eq!(
-            classify_pressure(Some(50.0), Some(50.0), Some(1000.0)),
+            classify_pressure_values(50.0, 50.0, 1000.0),
             PressureBand::Critical
         );
     }
 
     #[test]
     fn commit_headroom_gate_uses_file_plus_reserve() {
-        use super::{commit_headroom_decision, COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES};
         assert!(HEAVY_MEDIA_BYTES >= 8_000_000_000);
         assert!(COMMIT_RESERVE_BYTES >= 8_000_000_000);
-        assert!(commit_headroom_decision(37_000_000_000, None).is_ok());
+        let missing = commit_headroom_decision(37_000_000_000, None).unwrap_err();
+        assert!(missing.contains("unavailable"));
         assert!(commit_headroom_decision(1_000, Some(COMMIT_RESERVE_BYTES + 2_000)).is_ok());
         let err = commit_headroom_decision(37_000_000_000, Some(10_000_000_000)).unwrap_err();
         assert!(err.contains("commit headroom"));

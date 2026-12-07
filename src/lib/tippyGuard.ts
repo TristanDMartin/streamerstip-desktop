@@ -66,6 +66,16 @@ export interface TippyGuardSnapshot {
   sampleAtMs: number | null;
   canResumeSafeMode: boolean;
   statusMessage: string;
+  /** Backend safety surface — unavailable values stay measured:false in readings. */
+  telemetryHealth?: string;
+  containmentStatus?: string;
+  containmentVerified?: boolean;
+  activeAiProvider?: string | null;
+  processingStage?: string | null;
+  analysisWindowsCompleted?: number | null;
+  analysisWindowsTotal?: number | null;
+  lastVerifiedCheckpoint?: string | null;
+  workerMemoryMb?: number | null;
 }
 
 export interface EmergencyPauseClaim {
@@ -141,6 +151,10 @@ export function buildGuardReadings(sample: ResourceSample | null): GuardReading[
       : sample.obsProcessDetected
         ? "Detected"
         : "Not active";
+  const sampleExt = sample as ResourceSample & {
+    commitPercent?: number | null;
+    availPhysMb?: number | null;
+  };
   return [
     {
       label: "CPU",
@@ -151,6 +165,22 @@ export function buildGuardReadings(sample: ResourceSample | null): GuardReading[
       label: "Memory",
       value: sample.memoryPercent === null ? null : `${Math.round(sample.memoryPercent)}%`,
       measured: sample.memoryPercent !== null,
+    },
+    {
+      label: "Commit",
+      value:
+        sampleExt.commitPercent == null || !Number.isFinite(sampleExt.commitPercent)
+          ? null
+          : `${Math.round(sampleExt.commitPercent)}%`,
+      measured: sampleExt.commitPercent != null && Number.isFinite(sampleExt.commitPercent),
+    },
+    {
+      label: "Available",
+      value:
+        sampleExt.availPhysMb == null || !Number.isFinite(sampleExt.availPhysMb)
+          ? null
+          : `${Math.round(sampleExt.availPhysMb)} MB`,
+      measured: sampleExt.availPhysMb != null && Number.isFinite(sampleExt.availPhysMb),
     },
     {
       label: "GPU",
@@ -420,6 +450,9 @@ export function emptyHostReading(): HostReading {
     vramTotalMb: null,
     vramUsedMb: null,
     encoderUtilPercent: null,
+    availPhysMb: null,
+    commitPercent: null,
+    memoryMeasured: false,
   };
 }
 

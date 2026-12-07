@@ -24,18 +24,50 @@ fn external_pids() -> &'static Mutex<HashMap<u32, ()>> {
 }
 
 /// Track FFmpeg (and similar) children that are not sidecar.js workers so Guard can kill them.
-pub fn register_external_worker(pid: u32) {
+/// Returns Err when Job Object assign/verify fails — caller must not continue intensive work.
+pub fn register_external_worker(pid: u32) -> Result<crate::job_containment::JobContainmentReport, String> {
     if pid == 0 {
-        return;
+        return Err("assign_failed:pid_zero".into());
     }
-    assign_to_kill_job(pid);
+    let report = assign_to_kill_job(pid)?;
+    crate::guard::record_containment_status(&report);
     if let Ok(mut map) = external_pids().lock() {
         map.insert(pid, ());
+    }
+    Ok(report)
+}
+
+/// Assign worker to Tippy kill-job, read back 8/10 GiB limits, verify membership.
+/// Never silently ignores failures — caller must refuse / kill on Err.
+pub fn assign_and_verify_worker_job(
+    pid: u32,
+) -> Result<crate::job_containment::JobContainmentReport, String> {
+    #[cfg(windows)]
+    {
+        windows_assign_and_verify_worker_job(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        // Job Objects are Windows-only; non-Windows CI uses this explicit marker.
+        Ok(crate::job_containment::JobContainmentReport {
+            verified: true,
+            state: "platform_no_job_object".into(),
+            process_limit_bytes: Some(crate::job_containment::EXPECT_PROCESS_LIMIT_BYTES),
+            job_limit_bytes: Some(crate::job_containment::EXPECT_JOB_LIMIT_BYTES),
+            in_job: false,
+            note: "Job Object containment is Windows-only; non-Windows build skips JO".into(),
+        })
     }
 }
 
 #[cfg(windows)]
-fn assign_to_kill_job(pid: u32) {
+fn windows_assign_and_verify_worker_job(
+    pid: u32,
+) -> Result<crate::job_containment::JobContainmentReport, String> {
+    use crate::job_containment::{
+        evaluate_job_limits, report_limits_ok, EXPECT_JOB_LIMIT_BYTES, EXPECT_PROCESS_LIMIT_BYTES,
+    };
     use std::ptr;
     #[link(name = "kernel32")]
     extern "system" {
@@ -46,76 +78,187 @@ fn assign_to_kill_job(pid: u32) {
             info: *mut std::ffi::c_void,
             length: u32,
         ) -> i32;
+        fn QueryInformationJobObject(
+            job: *mut std::ffi::c_void,
+            info_class: u32,
+            info: *mut std::ffi::c_void,
+            length: u32,
+            ret_len: *mut u32,
+        ) -> i32;
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
         fn AssignProcessToJobObject(
             job: *mut std::ffi::c_void,
             process: *mut std::ffi::c_void,
         ) -> i32;
+        fn IsProcessInJob(
+            process: *mut std::ffi::c_void,
+            job: *mut std::ffi::c_void,
+            result: *mut i32,
+        ) -> i32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
-    // JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
-    // JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
-    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
     const LIMIT_PROCESS_MEMORY: u32 = 0x100;
     const LIMIT_JOB_MEMORY: u32 = 0x200;
     const LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
-    /// Per-process soft ceiling so one runaway ffmpeg/sidecar cannot commit tens of GB alone.
-    const MAX_WORKER_PROCESS_BYTES: usize = 8 * 1024 * 1024 * 1024;
-    /// Aggregate ceiling across the worker job (parent + descendants).
-    const MAX_JOB_MEMORY_BYTES: usize = 10 * 1024 * 1024 * 1024;
+    // JOBOBJECT_BASIC_LIMIT_INFORMATION is 64 bytes on x64 (LimitFlags @ 16).
+    // IO_COUNTERS is 48 bytes. Extended limit info is therefore 144 bytes.
     #[repr(C)]
     struct JobObjectExtendedLimitInformation {
-        basic: [u8; 48],
-        io_info: [u8; 32],
+        basic: [u8; 64],
+        io_info: [u8; 48],
         max_process_memory: usize,
         max_job_memory: usize,
         peak_process_memory: usize,
         peak_job_memory: usize,
     }
+    fn empty_job_info() -> JobObjectExtendedLimitInformation {
+        JobObjectExtendedLimitInformation {
+            basic: [0; 64],
+            io_info: [0; 48],
+            max_process_memory: 0,
+            max_job_memory: 0,
+            peak_process_memory: 0,
+            peak_job_memory: 0,
+        }
+    }
+    if pid == 0 {
+        return Err("assign_failed:pid_zero".into());
+    }
+    debug_assert_eq!(
+        std::mem::size_of::<JobObjectExtendedLimitInformation>(),
+        144,
+        "JO extended limit layout must match Windows x64"
+    );
     static JOB: OnceLock<usize> = OnceLock::new();
     let job_ptr = *JOB.get_or_init(|| unsafe {
         let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
         if job.is_null() {
             return 0;
         }
-        let mut info = JobObjectExtendedLimitInformation {
-            basic: [0; 48],
-            io_info: [0; 32],
-            max_process_memory: MAX_WORKER_PROCESS_BYTES,
-            max_job_memory: MAX_JOB_MEMORY_BYTES,
-            peak_process_memory: 0,
-            peak_job_memory: 0,
-        };
-        // BasicLimitInformation.LimitFlags at offset 16 on x64 for JOBOBJECT_BASIC_LIMIT_INFORMATION
-        let flags_offset = 16usize;
+        let mut info = empty_job_info();
+        info.max_process_memory = EXPECT_PROCESS_LIMIT_BYTES as usize;
+        info.max_job_memory = EXPECT_JOB_LIMIT_BYTES as usize;
         let flags: u32 = LIMIT_PROCESS_MEMORY | LIMIT_JOB_MEMORY | LIMIT_KILL_ON_JOB_CLOSE;
-        info.basic[flags_offset..flags_offset + 4].copy_from_slice(&flags.to_le_bytes());
-        // JobObjectExtendedLimitInformation = 9
-        let _ = SetInformationJobObject(
+        info.basic[16..20].copy_from_slice(&flags.to_le_bytes());
+        let ok = SetInformationJobObject(
             job,
             9,
             &mut info as *mut _ as *mut std::ffi::c_void,
             std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
         );
+        if ok == 0 {
+            let _ = CloseHandle(job);
+            return 0;
+        }
+        // Read back limits immediately after set — refuse silent misconfig.
+        let mut verify = empty_job_info();
+        let mut ret = 0u32;
+        let qok = QueryInformationJobObject(
+            job,
+            9,
+            &mut verify as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            &mut ret,
+        );
+        if qok == 0 {
+            let _ = CloseHandle(job);
+            return 0;
+        }
+        let flag_bytes = &verify.basic[16..20];
+        let got_flags = u32::from_le_bytes([flag_bytes[0], flag_bytes[1], flag_bytes[2], flag_bytes[3]]);
+        let has_proc = (got_flags & LIMIT_PROCESS_MEMORY) != 0;
+        let has_job = (got_flags & LIMIT_JOB_MEMORY) != 0;
+        if evaluate_job_limits(
+            verify.max_process_memory as u64,
+            verify.max_job_memory as u64,
+            has_proc,
+            has_job,
+        )
+        .is_err()
+        {
+            let _ = CloseHandle(job);
+            return 0;
+        }
         job as usize
     });
-    if job_ptr == 0 || pid == 0 {
-        return;
+    if job_ptr == 0 {
+        return Err("limits_mismatch_or_job_create_failed".into());
     }
     unsafe {
-        // PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_DUP_HANDLE | SYNCHRONIZE ≈ 0x1F0FFF is overkill;
-        // PROCESS_ALL_ACCESS varies — use 0x1FFFFF
         let process = OpenProcess(0x1F0FFF, 0, pid);
         if process.is_null() {
-            return;
+            return Err("assign_failed:open_process".into());
         }
-        let _ = AssignProcessToJobObject(job_ptr as *mut std::ffi::c_void, process);
+        let assigned = AssignProcessToJobObject(job_ptr as *mut std::ffi::c_void, process);
+        if assigned == 0 {
+            let _ = CloseHandle(process);
+            return Err("assign_failed:AssignProcessToJobObject".into());
+        }
+        let mut in_job: i32 = 0;
+        let ok = IsProcessInJob(process, job_ptr as *mut std::ffi::c_void, &mut in_job);
         let _ = CloseHandle(process);
+        if ok == 0 || in_job == 0 {
+            return Err("containment_unverified:IsProcessInJob".into());
+        }
+        // Re-query job limits after assign.
+        let mut verify = empty_job_info();
+        let mut ret = 0u32;
+        let qok = QueryInformationJobObject(
+            job_ptr as *mut std::ffi::c_void,
+            9,
+            &mut verify as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            &mut ret,
+        );
+        if qok == 0 {
+            return Err("query_failed:QueryInformationJobObject".into());
+        }
+        let flag_bytes = &verify.basic[16..20];
+        let got_flags = u32::from_le_bytes([flag_bytes[0], flag_bytes[1], flag_bytes[2], flag_bytes[3]]);
+        evaluate_job_limits(
+            verify.max_process_memory as u64,
+            verify.max_job_memory as u64,
+            (got_flags & LIMIT_PROCESS_MEMORY) != 0,
+            (got_flags & LIMIT_JOB_MEMORY) != 0,
+        )
+        .map_err(|e| format!("limits_mismatch:{e}"))?;
+        Ok(report_limits_ok(
+            verify.max_process_memory as u64,
+            verify.max_job_memory as u64,
+        ))
     }
 }
 
-#[cfg(not(windows))]
-fn assign_to_kill_job(_pid: u32) {}
+fn assign_to_kill_job(pid: u32) -> Result<crate::job_containment::JobContainmentReport, String> {
+    assign_and_verify_worker_job(pid)
+}
+
+#[cfg(windows)]
+fn resume_suspended_process(pid: u32) -> Result<(), String> {
+    use std::ptr;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe {
+        let process = OpenProcess(0x1F0FFF, 0, pid);
+        if process.is_null() {
+            return Err("open_process_for_resume".into());
+        }
+        let status = NtResumeProcess(process);
+        let _ = CloseHandle(process);
+        if status < 0 {
+            return Err(format!("NtResumeProcess_ntstatus=0x{:08X}", status as u32));
+        }
+        let _ = ptr::null::<()>();
+        Ok(())
+    }
+}
 
 pub fn unregister_external_worker(pid: u32) {
     if let Ok(mut map) = external_pids().lock() {
@@ -165,18 +308,38 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     // authorize/review/label stay lightweight but still refused under emergency/critical).
     let admit_kind = sidecar_admit_kind(args.get(2).map(String::as_str));
     crate::guard::admit_media_spawn(admit_kind).map_err(|err| format!("guard_refused:{err}"))?;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "sidecar_failed".to_string())?;
+        .stderr(Stdio::piped());
+    // Windows: start suspended so containment is verified before the worker runs.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_SUSPENDED: u32 = 0x00000004;
+        command.creation_flags(CREATE_SUSPENDED);
+    }
+    let mut child = command.spawn().map_err(|_| "sidecar_failed".to_string())?;
     let pid = child.id();
-    assign_to_kill_job(pid);
-    register_external_worker(pid);
+    match register_external_worker(pid) {
+        Ok(_report) => {
+            #[cfg(windows)]
+            if let Err(err) = resume_suspended_process(pid) {
+                terminate_tree(&mut child);
+                crate::guard::record_containment_failure(&err);
+                return Err(format!("guard_refused:containment_resume:{err}"));
+            }
+        }
+        Err(err) => {
+            terminate_tree(&mut child);
+            crate::guard::record_containment_failure(&err);
+            return Err(format!("guard_refused:containment:{err}"));
+        }
+    }
     let mut stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let progress = Arc::new(Mutex::new(None));
@@ -184,9 +347,35 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if let Some(stage) = line.strip_prefix("progress ") {
+                let trimmed: String = stage.chars().take(500).collect();
                 if let Ok(mut current) = update.lock() {
-                    *current = Some(stage.chars().take(500).collect());
+                    *current = Some(trimmed.clone());
                 }
+                let provider = if trimmed.to_ascii_lowercase().contains("whisper")
+                    || trimmed.to_ascii_lowercase().contains("speech")
+                {
+                    Some("fasterWhisper".into())
+                } else if trimmed.to_ascii_lowercase().contains("ocr") {
+                    Some("rapidOcr".into())
+                } else if trimmed.to_ascii_lowercase().contains("siglip") {
+                    Some("siglip".into())
+                } else if trimmed.to_ascii_lowercase().contains("yunet")
+                    || trimmed.to_ascii_lowercase().contains("face")
+                {
+                    Some("yunet".into())
+                } else if trimmed.to_ascii_lowercase().contains("qwen") {
+                    Some("qwen".into())
+                } else {
+                    None
+                };
+                crate::guard::update_processing_visibility(
+                    provider,
+                    Some(trimmed),
+                    None,
+                    None,
+                    None,
+                    None,
+                );
             }
         }
     });

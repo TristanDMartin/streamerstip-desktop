@@ -53,6 +53,52 @@ export function snapshotFromBackend(
 ): TippyGuardSnapshot {
   const profile = isResourceProfile(remote.profile) ? remote.profile : "automatic";
   const pressureLevel = levelFromBackend(remote.level);
+  const safetyReadings: TippyGuardSnapshot["readings"] = [
+    {
+      label: "Telemetry",
+      value: remote.telemetryHealth ?? "unavailable",
+      measured: remote.telemetryHealth === "ok",
+    },
+    {
+      label: "Containment",
+      value: remote.containmentVerified
+        ? remote.containmentStatus ?? "verified"
+        : remote.containmentStatus ?? "unverified",
+      measured: Boolean(remote.containmentVerified),
+    },
+    {
+      label: "AI provider",
+      value: remote.activeAiProvider ?? null,
+      measured: Boolean(remote.activeAiProvider),
+    },
+    {
+      label: "Stage",
+      value: remote.processingStage ?? null,
+      measured: Boolean(remote.processingStage),
+    },
+    {
+      label: "Windows",
+      value:
+        remote.analysisWindowsCompleted != null && remote.analysisWindowsTotal != null
+          ? `${remote.analysisWindowsCompleted}/${remote.analysisWindowsTotal}`
+          : null,
+      measured:
+        remote.analysisWindowsCompleted != null && remote.analysisWindowsTotal != null,
+    },
+    {
+      label: "Checkpoint",
+      value: remote.lastVerifiedCheckpoint ?? null,
+      measured: Boolean(remote.lastVerifiedCheckpoint),
+    },
+    {
+      label: "Worker memory",
+      value:
+        remote.workerMemoryMb != null && Number.isFinite(remote.workerMemoryMb)
+          ? `${Math.round(remote.workerMemoryMb)} MB`
+          : null,
+      measured: remote.workerMemoryMb != null && Number.isFinite(remote.workerMemoryMb),
+    },
+  ];
   return {
     policy: "tippy.guard.v1",
     requestedProfile: profile,
@@ -70,16 +116,19 @@ export function snapshotFromBackend(
     restartLoopBlocked: remote.restartLoopBlocked,
     uncleanExitCount: remote.uncleanExitCount,
     reasons: remote.lastIssue ? [remote.lastIssue] : remote.message ? [remote.message] : [],
-    readings: readingsHost ?? [
-      { label: "CPU", value: null, measured: false },
-      { label: "Memory", value: null, measured: false },
-      { label: "GPU", value: null, measured: false },
-      { label: "VRAM free", value: null, measured: false },
-      { label: "OBS", value: null, measured: false },
-    ],
+    readings: [...(readingsHost ?? []), ...safetyReadings],
     sampleAtMs: Date.parse(remote.lastHeartbeatAt) || Date.now(),
     canResumeSafeMode: !remote.restartLoopBlocked,
     statusMessage: remote.message || remote.lastIssue || "Backend Tippy Guard is active.",
+    telemetryHealth: remote.telemetryHealth,
+    containmentStatus: remote.containmentStatus,
+    containmentVerified: remote.containmentVerified,
+    activeAiProvider: remote.activeAiProvider,
+    processingStage: remote.processingStage,
+    analysisWindowsCompleted: remote.analysisWindowsCompleted,
+    analysisWindowsTotal: remote.analysisWindowsTotal,
+    lastVerifiedCheckpoint: remote.lastVerifiedCheckpoint,
+    workerMemoryMb: remote.workerMemoryMb,
   };
 }
 

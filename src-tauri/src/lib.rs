@@ -9,6 +9,7 @@ mod error;
 mod flags;
 mod guard;
 mod http_framing;
+mod job_containment;
 mod jobs;
 mod keychain;
 mod library;
@@ -1057,11 +1058,19 @@ pub fn run() {
                             let _ = std::fs::remove_file(data_dir.join("force-pressure.txt"));
                         }
                         let host = resources::read_host_metrics();
-                        let mut band = resources::classify_pressure(
-                            host.memory_percent,
-                            host.commit_percent,
-                            host.avail_phys_mb,
-                        );
+                        let assessed = resources::assess_host_pressure(&host);
+                        let mut band = match assessed {
+                            Ok(b) => {
+                                guard::record_telemetry_ok();
+                                b
+                            }
+                            Err(fault) => {
+                                guard::record_telemetry_fault(fault);
+                                // Fail closed: treat unavailable/stale like High (pause intensive).
+                                resources::PressureBand::High
+                            }
+                        };
+                        let telemetry_fault = assessed.is_err();
                         if let Some(raw) = forced.as_deref() {
                             band = match raw {
                                 "elevated" => resources::PressureBand::Elevated,
@@ -1073,6 +1082,49 @@ pub fn run() {
                         }
                         let line = resources::native_monitor_line(&host, band);
                         let _ = resources::append_decision(&monitor_path, &line);
+                        if telemetry_fault {
+                            let issue = "Tippy Guard paused intensive work — host telemetry unavailable or invalid (fail closed).";
+                            let _ = guard::set_pressure_label(
+                                &data_dir,
+                                "telemetry_unavailable",
+                                Some(issue),
+                            );
+                            let app_state = handle.state::<AppState>();
+                            let mut projects = Vec::new();
+                            if let Ok(ids) = app_state
+                                .store
+                                .lock()
+                                .map_err(|_| ())
+                                .and_then(|store| store.list_ids().map_err(|_| ()))
+                            {
+                                for id in &ids {
+                                    if let Ok(project) = app_state
+                                        .store
+                                        .lock()
+                                        .map_err(|_| ())
+                                        .and_then(|store| store.load_project(id).map_err(|_| ()))
+                                    {
+                                        projects.push(project);
+                                    }
+                                }
+                            }
+                            let paused = guard::soft_pause_intensive(&mut projects, issue);
+                            if let Ok(store) = app_state.store.lock() {
+                                for project in &projects {
+                                    let _ = store.save_project(project, true);
+                                }
+                            }
+                            let persisted = guard::load_state(&data_dir);
+                            let snap = guard::snapshot_dto(&persisted);
+                            let _ = handle.emit("tippy://guard/snapshot", &snap);
+                            log::log_line(
+                                &log_path,
+                                "warn",
+                                &format!("Tippy Guard telemetry fault pause intensive paused={paused}"),
+                            );
+                            last_band = band;
+                            continue;
+                        }
                         if band == last_band && band != resources::PressureBand::Critical {
                             continue;
                         }

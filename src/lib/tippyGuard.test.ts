@@ -150,4 +150,42 @@ describe("tippyGuard", () => {
       "GPU memory critically low · Host metrics not measured yet",
     );
   });
+
+  it("maps backend safety surface and keeps unverified values unmeasured", () => {
+    const remote: BackendGuardSnapshot = {
+      schemaVersion: 1,
+      policy: "tippy.guard.v1",
+      profile: "streaming_safe",
+      level: "high",
+      crashRecovery: false,
+      emergencyActive: false,
+      processingAllowed: false,
+      intensiveBlocked: true,
+      restartLoopBlocked: false,
+      uncleanExitCount: 0,
+      lastIssue: "Tippy Guard paused intensive work — host telemetry unavailable or invalid (fail closed).",
+      lastHeartbeatAt: "2026-12-06T22:00:00.000Z",
+      message: "Tippy Guard paused intensive work — host telemetry unavailable or invalid (fail closed).",
+      telemetryHealth: "unavailable",
+      containmentStatus: "unverified",
+      containmentVerified: false,
+      activeAiProvider: null,
+      processingStage: null,
+      analysisWindowsCompleted: null,
+      analysisWindowsTotal: null,
+      lastVerifiedCheckpoint: null,
+      workerMemoryMb: null,
+    };
+    const mapped = snapshotFromBackend(remote);
+    expect(mapped.intensiveBlocked).toBe(true);
+    expect(mapped.telemetryHealth).toBe("unavailable");
+    expect(mapped.containmentVerified).toBe(false);
+    const telem = mapped.readings.find((r) => r.label === "Telemetry");
+    const contain = mapped.readings.find((r) => r.label === "Containment");
+    const provider = mapped.readings.find((r) => r.label === "AI provider");
+    expect(telem?.measured).toBe(false);
+    expect(contain?.measured).toBe(false);
+    expect(provider?.measured).toBe(false);
+    expect(provider?.value).toBeNull();
+  });
 });
