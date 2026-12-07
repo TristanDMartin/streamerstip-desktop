@@ -1919,6 +1919,7 @@ fn run_director_worker(
         let mut command = std::process::Command::new("node");
         command.arg("--experimental-strip-types").arg(worker).arg(request)
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(stderr);
+        crate::win_cmd::apply_create_no_window(&mut command);
         #[cfg(unix)] {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
@@ -2198,7 +2199,8 @@ pub fn export_scanner_encounter(
     let transcript = job_dir.join("transcript.json");
     let transcript_arg = if transcript.is_file() { transcript.as_os_str() } else { std::ffi::OsStr::new("-") };
     // The scanner worker validates the local edit grant and transcript against the selected recording.
-    let result = std::process::Command::new("node")
+    let mut node_cmd = std::process::Command::new("node");
+    node_cmd
         .arg("--experimental-strip-types").arg(runner).arg(&item.source_path).arg(&out).arg(consent)
         .arg("-").arg("ffmpeg").arg("ffprobe").arg(&row.id).arg(&row.outcome)
         .arg(start.to_string()).arg(end.to_string()).arg(orientation)
@@ -2206,7 +2208,9 @@ pub fn export_scanner_encounter(
         .arg(if region.trim().is_empty() { "-" } else { region.trim() })
         .arg(row.audio_track.unwrap_or(0).to_string()).arg(transcript_arg)
         .env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1")
-        .stdin(std::process::Stdio::null()).output()?;
+        .stdin(std::process::Stdio::null());
+    crate::win_cmd::apply_create_no_window(&mut node_cmd);
+    let result = node_cmd.output()?;
     if !result.status.success() {
         let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
         return Err(DesktopError::Message(format!("Director export failed: {detail}")));

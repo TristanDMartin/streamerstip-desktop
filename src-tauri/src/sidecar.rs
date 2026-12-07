@@ -274,12 +274,14 @@ fn terminate_pid_tree(pid: u32) {
     #[cfg(windows)]
     if let Ok(root) = std::env::var("SystemRoot") {
         let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
-        let _ = Command::new(taskkill)
+        let mut kill_cmd = Command::new(taskkill);
+        kill_cmd
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        crate::win_cmd::apply_create_no_window(&mut kill_cmd);
+        let _ = kill_cmd.status();
     }
     #[cfg(unix)]
     {
@@ -317,13 +319,8 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Windows: start suspended so containment is verified before the worker runs.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_SUSPENDED: u32 = 0x00000004;
-        command.creation_flags(CREATE_SUSPENDED);
-    }
+    // Windows: hidden + suspended so containment is verified before the worker runs.
+    crate::win_cmd::apply_create_no_window_suspended(&mut command);
     let mut child = command.spawn().map_err(|_| "sidecar_failed".to_string())?;
     let pid = child.id();
     match register_external_worker(pid) {
@@ -425,10 +422,10 @@ fn process_is_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        let output = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output();
-        match output {
+        let mut list_cmd = Command::new("tasklist");
+        list_cmd.args(["/FI", &format!("PID eq {pid}"), "/NH"]);
+        crate::win_cmd::apply_create_no_window(&mut list_cmd);
+        match list_cmd.output() {
             Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()),
             Err(_) => false,
         }
@@ -455,13 +452,18 @@ fn process_is_alive(pid: u32) -> bool {
 /// Caller must gate on TIPPY_GUARD_SIMULATE.
 pub fn spawn_harmless_dummy() -> Result<(String, u32), String> {
     #[cfg(windows)]
-    let child = Command::new("cmd")
-        .args(["/C", "ping", "-n", "180", "127.0.0.1", ">NUL"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| format!("dummy_spawn_failed:{err}"))?;
+    let child = {
+        let mut dummy = Command::new("cmd");
+        dummy
+            .args(["/C", "ping", "-n", "180", "127.0.0.1", ">NUL"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        crate::win_cmd::apply_create_no_window(&mut dummy);
+        dummy
+            .spawn()
+            .map_err(|err| format!("dummy_spawn_failed:{err}"))?
+    };
     #[cfg(not(windows))]
     let child = Command::new("sleep")
         .arg("180")

@@ -20,6 +20,7 @@ mod preview;
 mod project;
 mod runtime;
 mod resources;
+mod win_cmd;
 mod scout;
 mod service;
 mod scanner_library;
@@ -690,11 +691,12 @@ async fn sample_source_layout(app: AppHandle, project_id: String) -> Result<Vec<
         let mut frames = Vec::new();
         for fraction in [0.12, 0.38, 0.64, 0.88] {
             let seek = format!("{:.3}", probe.duration_ms as f64 / 1000.0 * fraction);
-            let sample = std::process::Command::new("ffmpeg")
-                .args(["-nostdin", "-v", "error", "-timelimit", "8", "-ss", &seek, "-i", &media.original_path,
+            let mut sample_cmd = std::process::Command::new("ffmpeg");
+            sample_cmd.args(["-nostdin", "-v", "error", "-timelimit", "8", "-ss", &seek, "-i", &media.original_path,
                     "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=160:90,format=gray",
-                    "-threads", "1", "-f", "rawvideo", "-"])
-                .output().map_err(|err| err.to_string())?;
+                    "-threads", "1", "-f", "rawvideo", "-"]);
+            crate::win_cmd::apply_create_no_window(&mut sample_cmd);
+            let sample = sample_cmd.output().map_err(|err| err.to_string())?;
             if !sample.status.success() || sample.stdout.len() != 160 * 90 {
                 return Err("Studio could not sample the recording layout.".into());
             }

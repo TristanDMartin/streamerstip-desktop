@@ -97,8 +97,8 @@ impl SpeechEngine for WhisperCli {
         let binary = self.binary.as_ref().ok_or_else(missing_transcriber)?;
         let model = self.model.as_ref().ok_or_else(missing_transcriber)?;
         let output = std::env::temp_dir().join(format!("tippy-whisper-{}", uuid_tail()));
-        let status = Command::new(binary)
-            .args([
+        let mut whisper_cmd = Command::new(binary);
+        whisper_cmd.args([
                 "-m",
                 &model.display().to_string(),
                 "-f",
@@ -109,7 +109,9 @@ impl SpeechEngine for WhisperCli {
                 "-np",
                 "-of",
                 &output.display().to_string(),
-            ])
+            ]);
+        crate::win_cmd::apply_create_no_window(&mut whisper_cmd);
+        let status = whisper_cmd
             .output()
             .map_err(|err| format!("could not start {}: {err}", binary.display()))?;
         let json_path = PathBuf::from(format!("{}.json", output.display()));
@@ -583,20 +585,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let raw = dir.join("raw.wav");
         let wav = dir.join("speech.wav");
-        let spoken = Command::new(&espeak)
+        let mut espeak_cmd = Command::new(&espeak);
+        espeak_cmd
             .args(["-s", "140", "-w"])
             .arg(&raw)
-            .arg("I was talking about GTA six")
-            .status()
-            .expect("espeak");
+            .arg("I was talking about GTA six");
+        crate::win_cmd::apply_create_no_window(&mut espeak_cmd);
+        let spoken = espeak_cmd.status().expect("espeak");
         assert!(spoken.success());
-        let converted = Command::new(&ffmpeg)
+        let mut ffmpeg_cmd = Command::new(&ffmpeg);
+        ffmpeg_cmd
             .args(["-y", "-i"])
             .arg(&raw)
             .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
-            .arg(&wav)
-            .status()
-            .expect("ffmpeg");
+            .arg(&wav);
+        crate::win_cmd::apply_create_no_window(&mut ffmpeg_cmd);
+        let converted = ffmpeg_cmd.status().expect("ffmpeg");
         assert!(converted.success());
         let segments = segments_from(engine.transcribe(&wav).expect("local whisper"));
         let (message, hits) =

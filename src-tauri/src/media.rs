@@ -255,7 +255,8 @@ impl MediaEngine for FfmpegMediaEngine {
                 path.display()
             )));
         }
-        let mut child = Command::new("ffprobe")
+        let mut probe_cmd = Command::new("ffprobe");
+        probe_cmd
             .args([
                 "-v",
                 "error",
@@ -271,7 +272,9 @@ impl MediaEngine for FfmpegMediaEngine {
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::win_cmd::apply_create_no_window(&mut probe_cmd);
+        let mut child = probe_cmd
             .spawn()
             .map_err(|err| MediaError::Ffprobe(err.to_string()))?;
         let pid = child.id();
@@ -1323,11 +1326,14 @@ fn run_ffmpeg(
         "-nostats".into(),
     ];
     command_args.extend(args.iter().cloned());
-    let mut child = Command::new("ffmpeg")
+    let mut ffmpeg_cmd = Command::new("ffmpeg");
+    ffmpeg_cmd
         .args(&command_args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::win_cmd::apply_create_no_window(&mut ffmpeg_cmd);
+    let mut child = ffmpeg_cmd
         .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     let pid = child.id();
@@ -1396,12 +1402,14 @@ fn terminate_ffmpeg(pid: u32) {
     #[cfg(windows)]
     if let Ok(root) = std::env::var("SystemRoot") {
         let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
-        let _ = Command::new(taskkill)
+        let mut kill_cmd = Command::new(taskkill);
+        kill_cmd
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        crate::win_cmd::apply_create_no_window(&mut kill_cmd);
+        let _ = kill_cmd.status();
     }
     #[cfg(unix)]
     {
@@ -1514,11 +1522,14 @@ fn ffmpeg_stderr(args: &[String]) -> Result<String, MediaError> {
         ffmpeg_thread_limit().to_string(),
     ];
     command_args.extend(args.iter().cloned());
-    let mut child = Command::new("ffmpeg")
+    let mut ffmpeg_cmd = Command::new("ffmpeg");
+    ffmpeg_cmd
         .args(&command_args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::win_cmd::apply_create_no_window(&mut ffmpeg_cmd);
+    let mut child = ffmpeg_cmd
         .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     let pid = child.id();
@@ -1642,11 +1653,12 @@ fn seconds_token(value: &str) -> u64 {
 }
 
 fn binary_ok(name: &str) -> bool {
-    Command::new(name)
-        .arg("-version")
+    let mut cmd = Command::new(name);
+    cmd.arg("-version")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stderr(Stdio::null());
+    crate::win_cmd::apply_create_no_window(&mut cmd);
+    cmd.status()
         .map(|status| status.success())
         .unwrap_or(false)
 }
@@ -1683,7 +1695,8 @@ pub fn render_color_bars(output: &Path) -> Result<(), MediaError> {
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|err| MediaError::Message(err.to_string()))?;
     }
-    let status = Command::new("ffmpeg")
+    let mut bars_cmd = Command::new("ffmpeg");
+    bars_cmd
         .args([
             "-y",
             "-f",
@@ -1704,7 +1717,9 @@ pub fn render_color_bars(output: &Path) -> Result<(), MediaError> {
         ])
         .arg(output)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    crate::win_cmd::apply_create_no_window(&mut bars_cmd);
+    let status = bars_cmd
         .status()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     if status.success() {

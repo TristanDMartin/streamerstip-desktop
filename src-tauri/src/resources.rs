@@ -255,8 +255,25 @@ pub fn top_process_memory_snapshot(limit: usize) -> String {
     }
 }
 
+/// Minimum gap between nvidia-smi helper spawns (watchdog is 2s; GPU need not match).
+pub const NVIDIA_PROBE_MIN_INTERVAL: Duration = Duration::from_secs(15);
+
+struct NvidiaCacheEntry {
+    sample: HostResources,
+    at: Instant,
+}
+
+static NVIDIA_CACHE: Mutex<Option<NvidiaCacheEntry>> = Mutex::new(None);
+
+#[cfg(test)]
+pub fn clear_nvidia_cache_for_test() {
+    let mut guard = NVIDIA_CACHE.lock().unwrap_or_else(|err| err.into_inner());
+    *guard = None;
+}
+
 pub fn read_host_metrics() -> HostResources {
-    let mut sample = read_nvidia();
+    // GPU via cached nvidia-smi (hidden window); mem/CPU are native Win32 — no shell.
+    let mut sample = read_nvidia_cached();
     #[cfg(target_os = "windows")]
     {
         if let Some(win) = windows_memory_sample() {
@@ -465,29 +482,136 @@ fn windows_available_commit_bytes() -> Option<u64> {
 }
 
 #[cfg(target_os = "windows")]
+#[repr(C)]
+struct ProcessEntry32W {
+    size: u32,
+    usage: u32,
+    process_id: u32,
+    default_heap_id: usize,
+    module_id: u32,
+    threads: u32,
+    parent_process_id: u32,
+    pri_class_base: i32,
+    flags: u32,
+    exe_file: [u16; 260],
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut std::ffi::c_void;
+    fn Process32FirstW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> *mut std::ffi::c_void;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "psapi")]
+extern "system" {
+    fn GetProcessMemoryInfo(
+        process: *mut std::ffi::c_void,
+        counters: *mut ProcessMemoryCounters,
+        size: u32,
+    ) -> i32;
+}
+
+/// Native Toolhelp32 + GetProcessMemoryInfo — never PowerShell (console flash).
+#[cfg(target_os = "windows")]
 fn windows_top_process_snapshot(limit: usize) -> String {
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED: u32 = 0x1000;
     let cap = limit.clamp(1, 12);
-    // Concatenate so PowerShell braces are not interpreted by Rust format!.
-    let script = [
-        "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First ",
-        &cap.to_string(),
-        " | ForEach-Object { [pscustomobject]@{Name=$_.Name;Id=$_.Id;WS_MB=[math]::Round($_.WorkingSet64/1MB,1);PM_MB=[math]::Round($_.PagedMemorySize64/1MB,1)} } | ConvertTo-Json -Compress",
-    ]
-    .concat();
-    let mut command = Command::new("powershell");
-    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-    match command_output_deadline(command, HOST_PROBE_TIMEOUT) {
-        Some(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                "process_snapshot=[]".into()
-            } else {
-                format!("process_snapshot={trimmed}")
-            }
+    let mut rows: Vec<(String, u32, f64, f64)> = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == (-1isize as *mut std::ffi::c_void) {
+            return "process_snapshot=unavailable".into();
         }
-        _ => "process_snapshot=unavailable".into(),
+        let mut entry = ProcessEntry32W {
+            size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            usage: 0,
+            process_id: 0,
+            default_heap_id: 0,
+            module_id: 0,
+            threads: 0,
+            parent_process_id: 0,
+            pri_class_base: 0,
+            flags: 0,
+            exe_file: [0; 260],
+        };
+        let mut ok = Process32FirstW(snap, &mut entry);
+        while ok != 0 {
+            let pid = entry.process_id;
+            if pid != 0 {
+                let handle = OpenProcess(PROCESS_QUERY_LIMITED, 0, pid);
+                if !handle.is_null() {
+                    let mut counters = ProcessMemoryCounters {
+                        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                        page_fault_count: 0,
+                        peak_working_set_size: 0,
+                        working_set_size: 0,
+                        quota_peak_paged_pool_usage: 0,
+                        quota_paged_pool_usage: 0,
+                        quota_peak_non_paged_pool_usage: 0,
+                        quota_non_paged_pool_usage: 0,
+                        pagefile_usage: 0,
+                        peak_pagefile_usage: 0,
+                    };
+                    if GetProcessMemoryInfo(handle, &mut counters, counters.cb) != 0 {
+                        let name_len = entry
+                            .exe_file
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(entry.exe_file.len());
+                        let name = String::from_utf16_lossy(&entry.exe_file[..name_len]);
+                        let ws_mb = counters.working_set_size as f64 / (1024.0 * 1024.0);
+                        let pm_mb = counters.pagefile_usage as f64 / (1024.0 * 1024.0);
+                        rows.push((name, pid, ws_mb, pm_mb));
+                    }
+                    CloseHandle(handle);
+                }
+            }
+            entry.size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            ok = Process32NextW(snap, &mut entry);
+        }
+        CloseHandle(snap);
     }
+    rows.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rows.truncate(cap);
+    if rows.is_empty() {
+        return "process_snapshot=[]".into();
+    }
+    let mut json = String::from("[");
+    for (i, (name, pid, ws, pm)) in rows.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        let safe = name.replace('\\', "\\\\").replace('"', "\\\"");
+        json.push_str(&format!(
+            "{{\"Name\":\"{safe}\",\"Id\":{pid},\"WS_MB\":{ws:.1},\"PM_MB\":{pm:.1}}}"
+        ));
+    }
+    json.push(']');
+    format!("process_snapshot={json}")
 }
 
 fn parse_cell(cell: &str) -> Option<f64> {
@@ -766,18 +890,13 @@ fn parse_cp_time(text: &str) -> Option<CpuTimes> {
     Some(CpuTimes { idle, total })
 }
 
-/// Bound external host probes so a wedged nvidia-smi / PowerShell cannot hang
+/// Bound external host probes so a wedged nvidia-smi cannot hang
 /// import_video (or any caller of read_host_metrics) forever.
 const HOST_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn command_output_deadline(mut command: Command, timeout: Duration) -> Option<Output> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    crate::win_cmd::apply_create_no_window(&mut command);
     let mut child = command.spawn().ok()?;
     let deadline = Instant::now() + timeout;
     loop {
@@ -812,7 +931,7 @@ fn command_output_deadline(mut command: Command, timeout: Duration) -> Option<Ou
     }
 }
 
-fn read_nvidia() -> HostResources {
+fn read_nvidia_uncached() -> HostResources {
     let mut command = Command::new("nvidia-smi");
     command.args([
         "--query-gpu=utilization.gpu,memory.total,memory.used,utilization.encoder",
@@ -826,17 +945,22 @@ fn read_nvidia() -> HostResources {
     }
 }
 
-#[cfg(target_os = "windows")]
-#[allow(dead_code)]
-fn powershell_number(script: &str) -> Option<f64> {
-    let mut command = Command::new("powershell");
-    command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-    let output = command_output_deadline(command, HOST_PROBE_TIMEOUT)?;
-    if !output.status.success() {
-        return None;
+fn read_nvidia_cached() -> HostResources {
+    {
+        let guard = NVIDIA_CACHE.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(entry) = guard.as_ref() {
+            if entry.at.elapsed() < NVIDIA_PROBE_MIN_INTERVAL {
+                return entry.sample.clone();
+            }
+        }
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.trim().parse::<f64>().ok()
+    let sample = read_nvidia_uncached();
+    let mut guard = NVIDIA_CACHE.lock().unwrap_or_else(|err| err.into_inner());
+    *guard = Some(NvidiaCacheEntry {
+        sample: sample.clone(),
+        at: Instant::now(),
+    });
+    sample
 }
 
 #[cfg(test)]
@@ -871,6 +995,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn host_metrics_hot_path_never_spawns_powershell() {
+        // Founder P0: visible PowerShell console flash over Tippy during idle poll.
+        let src = include_str!("resources.rs");
+        let start = src
+            .find("pub fn read_host_metrics")
+            .expect("read_host_metrics missing");
+        let end = src[start..]
+            .find("\npub fn native_monitor_line")
+            .map(|i| start + i)
+            .unwrap_or(src.len());
+        let body = &src[start..end];
+        assert!(
+            !body.contains("powershell") && !body.contains("Get-CimInstance"),
+            "read_host_metrics must not shell out to PowerShell"
+        );
+        assert!(
+            body.contains("read_nvidia_cached") && body.contains("read_cpu_percent"),
+            "expected cached GPU + native CPU path"
+        );
+        let top = src
+            .find("fn windows_top_process_snapshot")
+            .map(|i| &src[i..i.saturating_add(2500).min(src.len())])
+            .unwrap_or("");
+        assert!(
+            !top.contains("powershell") && top.contains("CreateToolhelp32Snapshot"),
+            "top-process snapshot must be native Toolhelp32, not PowerShell"
+        );
+        assert!(
+            src.contains("apply_create_no_window") && src.contains("NVIDIA_PROBE_MIN_INTERVAL"),
+            "helper spawns must hide consoles and cache nvidia-smi"
+        );
+        let deadline = src
+            .find("fn command_output_deadline")
+            .map(|i| &src[i..i.saturating_add(600).min(src.len())])
+            .unwrap_or("");
+        assert!(
+            deadline.contains("apply_create_no_window"),
+            "command_output_deadline must always set CREATE_NO_WINDOW"
+        );
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_cpu_percent_samples_without_powershell() {
@@ -884,6 +1050,21 @@ mod tests {
         );
         let value = second.unwrap();
         assert!((0.0..=100.0).contains(&value), "cpu percent out of range: {value}");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_top_process_snapshot_is_native_and_nonempty() {
+        use super::windows_top_process_snapshot;
+        let snap = windows_top_process_snapshot(5);
+        assert!(
+            snap.starts_with("process_snapshot="),
+            "unexpected snapshot prefix: {snap}"
+        );
+        assert!(
+            !snap.contains("unavailable") || snap.contains('['),
+            "native snapshot should not hard-fail on a healthy host: {snap}"
+        );
     }
 
     #[test]
