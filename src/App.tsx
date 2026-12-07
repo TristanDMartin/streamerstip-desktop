@@ -844,6 +844,32 @@ export function App() {
               previewOrigin={meta?.previewOrigin ?? ""}
               onOpen={(id) => void handleOpen(id)}
               onEdit={handleEdit}
+              onRequestPreviewWindow={async (mediaId, startMs) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPreviewWindow(
+                    project.projectId,
+                    mediaId,
+                    startMs,
+                  );
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onRequestPlaybackProxy={async (mediaId) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPlaybackProxy(project.projectId, mediaId);
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
               onExportAssembly={async (orientation, settings, previewOnly) => {
                 if (!project) {
                   return;
@@ -987,11 +1013,15 @@ export function App() {
                   setError(err instanceof Error ? err.message : String(err));
                 }
               }}
-              onRequestPreviewWindow={async (mediaId) => {
+              onRequestPreviewWindow={async (mediaId, startMs) => {
                 if (!project) return;
                 setError(null);
                 try {
-                  const next = await requestPreviewWindow(project.projectId, mediaId);
+                  const next = await requestPreviewWindow(
+                    project.projectId,
+                    mediaId,
+                    startMs,
+                  );
                   setProject(next);
                   await refreshWorkspace();
                 } catch (err) {

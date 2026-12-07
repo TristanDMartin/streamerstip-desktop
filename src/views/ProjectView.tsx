@@ -37,7 +37,7 @@ interface ProjectViewProps {
   onSeek: (ms: number) => void;
   onImport: () => Promise<void>;
   onAnalyze?: (mediaId: string) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onExport: (mediaId: string) => Promise<void>;
   onCreateShort: (momentId: string) => Promise<void>;
@@ -252,7 +252,7 @@ function MediaStage({
   onUndoShort: (sequenceId: string) => Promise<void>;
   onAcceptShort: (sequenceId: string) => Promise<void>;
   onExportShort: (sequenceId: string) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);

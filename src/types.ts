@@ -17,6 +17,8 @@ export interface MediaAsset {
   thumbnailPath: string | null;
   /** Bounded preview window path (not full-length). */
   previewPath?: string | null;
+  /** Source timeline offset (ms) covered by previewPath. */
+  previewWindowStartMs?: number;
   waveform: number[];
   probe: ProbeInfo | null;
   importedAt: string;

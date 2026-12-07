@@ -409,9 +409,11 @@ fn request_preview_window(
     state: State<'_, AppState>,
     project_id: String,
     media_id: String,
+    start_ms: Option<u64>,
 ) -> Result<Project, String> {
-    let project = service::request_preview_window(state.inner(), &project_id, &media_id)
-        .map_err(|err| err.to_string())?;
+    let project =
+        service::request_preview_window(state.inner(), &project_id, &media_id, start_ms)
+            .map_err(|err| err.to_string())?;
     kick(&app, &project_id);
     Ok(project)
 }

@@ -945,6 +945,7 @@ mod tests {
             audio_path: None,
             thumbnail_path: None,
             preview_path: None,
+            preview_window_start_ms: 0,
             waveform: Vec::new(),
             probe: None,
             imported_at: now_iso(),

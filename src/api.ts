@@ -218,8 +218,13 @@ export function startMediaAnalysis(
 export function requestPreviewWindow(
   projectId: string,
   mediaId: string,
+  startMs?: number,
 ): Promise<Project> {
-  return invoke<Project>("request_preview_window", { projectId, mediaId });
+  return invoke<Project>("request_preview_window", {
+    projectId,
+    mediaId,
+    startMs: startMs ?? null,
+  });
 }
 
 export function requestPlaybackProxy(

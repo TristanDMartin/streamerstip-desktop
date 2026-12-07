@@ -25,6 +25,9 @@ pub struct MediaAsset {
     /// Bounded preview window (not full-length); scrub-safe for heavy sources.
     #[serde(default)]
     pub preview_path: Option<String>,
+    /// Source timeline offset (ms) covered by `preview_path`.
+    #[serde(default)]
+    pub preview_window_start_ms: u64,
     pub waveform: Vec<f32>,
     pub probe: Option<ProbeInfo>,
     pub imported_at: String,

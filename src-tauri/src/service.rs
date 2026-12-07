@@ -380,23 +380,47 @@ pub fn start_media_analysis(
 }
 
 /// Guard-admitted bounded preview window for heavy sources (not full-length proxy).
+/// `start_ms` is the desired source timeline position to cover (window starts nearby).
 pub fn request_preview_window(
     state: &AppState,
     project_id: &str,
     media_id: &str,
+    start_ms: Option<u64>,
 ) -> DesktopResult<Project> {
     crate::guard::admit_media_spawn("create_preview_window").map_err(|err| {
         DesktopError::Message(format!("Tippy Guard refused preview window: {err}"))
     })?;
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
-    let media = project
+    let duration_ms = project
         .media
         .iter()
         .find(|media| media.media_id == media_id)
-        .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
-    if media.preview_path.as_ref().is_some_and(|path| Path::new(path).is_file()) {
-        return Ok(project);
+        .and_then(|media| media.probe.as_ref().map(|probe| probe.duration_ms))
+        .unwrap_or(0);
+    let target_ms = start_ms.unwrap_or(0);
+    let aligned = align_preview_window_start(target_ms, duration_ms);
+    let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(duration_ms.max(1_000));
+    {
+        let media = project
+            .media
+            .iter_mut()
+            .find(|media| media.media_id == media_id)
+            .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+        let covers = media
+            .preview_path
+            .as_ref()
+            .is_some_and(|path| Path::new(path).is_file())
+            && target_ms >= media.preview_window_start_ms
+            && target_ms < media.preview_window_start_ms.saturating_add(window_ms);
+        if covers {
+            return Ok(project);
+        }
+        if let Some(path) = media.preview_path.as_ref() {
+            let _ = std::fs::remove_file(path);
+        }
+        media.preview_path = None;
+        media.preview_window_start_ms = aligned;
     }
     let already = project.jobs.iter().any(|job| {
         job.media_id == media_id
@@ -413,6 +437,32 @@ pub fn request_preview_window(
     record_version(&mut project, "Requested preview window");
     store.save_project(&project, true)?;
     Ok(project)
+}
+
+fn align_preview_window_start(target_ms: u64, duration_ms: u64) -> u64 {
+    let window = crate::runtime::PREVIEW_WINDOW_MS.min(duration_ms.max(1_000));
+    if duration_ms <= window {
+        return 0;
+    }
+    target_ms.min(duration_ms.saturating_sub(window))
+}
+
+#[cfg(test)]
+mod preview_window_align_tests {
+    use super::align_preview_window_start;
+    use crate::runtime::PREVIEW_WINDOW_MS;
+
+    #[test]
+    fn short_media_aligns_to_zero() {
+        assert_eq!(align_preview_window_start(5_000, 60_000), 0);
+    }
+
+    #[test]
+    fn long_media_clamps_near_end() {
+        let duration = 7_609_115;
+        let start = align_preview_window_start(7_500_000, duration);
+        assert_eq!(start, duration - PREVIEW_WINDOW_MS);
+    }
 }
 
 /// Guard-admitted full/compatible proxy — never auto-started for heavy sources.
@@ -464,6 +514,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         audio_path: None,
         thumbnail_path: None,
         preview_path: None,
+        preview_window_start_ms: 0,
         waveform: Vec::new(),
         probe: None,
         imported_at: now_iso(),
@@ -993,17 +1044,29 @@ fn execute(
         }
         "create_preview_window" => {
             let output = folder.join("preview_window.mp4");
-            if output.is_file() {
-                report(1.0);
-                return Ok(Execution::PreviewWindow(output));
-            }
+            let start_ms = lock(&state.store)
+                .load_project(project_id)
+                .ok()
+                .and_then(|project| {
+                    project
+                        .media
+                        .iter()
+                        .find(|media| media.media_id == claimed.media_id)
+                        .map(|media| media.preview_window_start_ms)
+                })
+                .unwrap_or(0);
             let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(claimed.duration_ms.max(1_000));
+            let start_ms = align_preview_window_start(start_ms, claimed.duration_ms);
+            if output.is_file() {
+                // Stale file from a different offset — rebuild.
+                let _ = std::fs::remove_file(&output);
+            }
             state
                 .engine
                 .create_preview_window(
                     &claimed.input,
                     &output,
-                    0,
+                    start_ms,
                     window_ms,
                     claimed.has_audio,
                     &mut report,
@@ -1537,6 +1600,7 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 .find(|item| item.media_id == media_id)
             {
                 media.preview_path = Some(path.display().to_string());
+                // preview_window_start_ms was set when the window was requested.
             }
         }
         Execution::Audio { path, peaks } => {

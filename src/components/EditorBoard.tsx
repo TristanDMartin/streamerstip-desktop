@@ -1,5 +1,11 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { isHeavyProjectMedia } from "../lib/clipPlayback";
+import {
+  PREVIEW_WINDOW_MS,
+  previewTimeSecToSourceMs,
+  previewWindowCovers,
+  sourceMsToPreviewTimeSec,
+} from "../lib/previewWindow";
 import { CompatibleVideo } from "./CompatibleVideo";
 import { TippyMascot } from "./TippyMascot";
 import { Waveform } from "./Waveform";
@@ -31,12 +37,22 @@ interface EditorBoardProps {
   project: Project;
   previewOrigin: string;
   onEdit: (edit: TimelineEdit) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
   /** Full Edit Clip workspace chrome (dual previews + side tools). */
   studio?: boolean;
 }
 
-export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, studio = false }: EditorBoardProps) {
+export function EditorBoard({
+  project,
+  previewOrigin,
+  onEdit,
+  onRequestPreviewWindow,
+  onRequestPlaybackProxy,
+  onExportAssembly,
+  studio = false,
+}: EditorBoardProps) {
   const sequence =
     project.sequences.find(
       (item) => item.variation === "" && item.momentId === "",
@@ -78,6 +94,7 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
   const primaryClips = clips.filter((clip) => clip.track === "v1" && clip.sourceOutMs > clip.sourceInMs)
     .sort((a, b) => a.timelineInMs - b.timelineInMs);
   const [exporting, setExporting] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const [composition, setComposition] = useState<AssemblyLayout>(() => {
     try { return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") }; }
@@ -156,6 +173,8 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
   });
   const hasProxy = Boolean(media?.proxyPath);
   const hasPreviewWindow = Boolean(media?.previewPath);
+  const usesBoundedWindow = Boolean(hasPreviewWindow && !hasProxy);
+  const previewWindowStartMs = usesBoundedWindow ? (media?.previewWindowStartMs ?? 0) : 0;
   const managedPath = media
     ? hasProxy
       ? media.proxyPath!
@@ -171,7 +190,32 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
         : convertFileSrc(media.originalPath)
     : "";
   const previewSourcePath = media ? managedPath ?? media.originalPath : "";
+  const previewPreparing = project.jobs.some(
+    (job) =>
+      job.mediaId === media?.mediaId &&
+      job.type === "create_preview_window" &&
+      job.state !== "completed" &&
+      job.state !== "failed" &&
+      job.state !== "cancelled",
+  );
   const latest = project.tippyContext.versions.at(-1);
+
+  async function ensurePreviewWindow(sourceMs: number) {
+    if (!media || !onRequestPreviewWindow) {
+      setNote("Open Media panel or enable Prepare preview to scrub this large recording.");
+      return;
+    }
+    setPreviewBusy(true);
+    setNote("Preparing bounded preview window…");
+    try {
+      await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(sourceMs)));
+      setNote("Bounded preview ready — play and scrub inside the prepared window.");
+    } catch (err: unknown) {
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (videoRef.current && audio) {
@@ -212,7 +256,9 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
   }
 
   function syncPlayback(video: HTMLVideoElement) {
-    const sourceMs = video.currentTime * 1000;
+    const sourceMs = usesBoundedWindow
+      ? previewTimeSecToSourceMs(video.currentTime, previewWindowStartMs)
+      : video.currentTime * 1000;
     const clip = primaryClips.find((item) => sourceMs >= item.sourceInMs - 1 && sourceMs < item.sourceOutMs - 1);
     if (clip) {
       setPlayhead(clip.timelineInMs + Math.max(0, sourceMs - clip.sourceInMs));
@@ -220,7 +266,18 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     }
     const next = primaryClips.find((item) => item.sourceInMs >= sourceMs);
     if (next) {
-      video.currentTime = next.sourceInMs / 1000;
+      if (usesBoundedWindow && !previewWindowCovers(next.sourceInMs, previewWindowStartMs)) {
+        video.pause();
+        setIsPlaying(false);
+        void ensurePreviewWindow(next.sourceInMs);
+        setPlayhead(next.timelineInMs);
+        return;
+      }
+      if (usesBoundedWindow) {
+        video.currentTime = sourceMsToPreviewTimeSec(next.sourceInMs, previewWindowStartMs);
+      } else {
+        video.currentTime = next.sourceInMs / 1000;
+      }
       setPlayhead(next.timelineInMs);
     } else if (primaryClips.length > 0) {
       video.pause();
@@ -244,6 +301,13 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
   function togglePlay() {
     const video = videoRef.current;
     if (!video) {
+      if (heavySource && !managedPath && media) {
+        const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
+        const sourceMs = clip
+          ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
+          : playhead;
+        void ensurePreviewWindow(sourceMs);
+      }
       return;
     }
     if (video.paused) {
@@ -325,9 +389,20 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     const clip = active ?? primaryClips.at(-1);
     const mapped = clip ? Math.max(clip.timelineInMs, Math.min(clipEnd(clip), next)) : next;
     setPlayhead(mapped);
+    if (!clip) return;
+    const sourceMs = clip.sourceInMs + mapped - clip.timelineInMs;
+    if (heavySource && !hasProxy) {
+      if (!managedPath || (usesBoundedWindow && !previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS))) {
+        void ensurePreviewWindow(sourceMs);
+        return;
+      }
+    }
     const video = videoRef.current;
-    if (video && clip) {
-      video.currentTime = (clip.sourceInMs + mapped - clip.timelineInMs) / 1000;
+    if (!video) return;
+    if (usesBoundedWindow) {
+      video.currentTime = sourceMsToPreviewTimeSec(sourceMs, previewWindowStartMs);
+    } else {
+      video.currentTime = sourceMs / 1000;
     }
   }
 
@@ -510,8 +585,48 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
             ) : null}
             <p className="empty">
-              Large recording referenced in place. Tippy Guard blocks auto full-length playback transcode — prepare a preview window or proxy from the Media panel when the PC has headroom.
+              {previewPreparing || previewBusy
+                ? "Preparing a bounded preview window (not the full recording)…"
+                : "Large recording kept offline. Prepare a Guard-admitted bounded preview window to play and scrub without loading the whole file."}
             </p>
+            <div className="header-meta">
+              {onRequestPreviewWindow ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  data-testid="editor-request-preview-window"
+                  disabled={previewBusy || previewPreparing}
+                  onClick={() => {
+                    const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
+                    const sourceMs = clip
+                      ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
+                      : playhead;
+                    void ensurePreviewWindow(sourceMs);
+                  }}
+                >
+                  {previewBusy || previewPreparing ? "Preparing…" : "Prepare preview window"}
+                </button>
+              ) : null}
+              {onRequestPlaybackProxy ? (
+                <button
+                  type="button"
+                  className="ghost"
+                  data-testid="editor-request-playback-proxy"
+                  disabled={previewBusy || previewPreparing}
+                  onClick={() => {
+                    setPreviewBusy(true);
+                    setNote("Requesting Guard-admitted full proxy…");
+                    void onRequestPlaybackProxy(media.mediaId)
+                      .catch((err: unknown) =>
+                        setNote(err instanceof Error ? err.message : String(err)),
+                      )
+                      .finally(() => setPreviewBusy(false));
+                  }}
+                >
+                  Prepare full proxy
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : (
           <p className="empty">Import a video to preview the recording.</p>

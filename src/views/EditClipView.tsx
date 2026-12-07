@@ -15,6 +15,8 @@ interface EditClipViewProps {
   previewOrigin: string;
   onOpen: (projectId: string) => void;
   onEdit: (edit: TimelineEdit) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onExportAssembly: (
     orientation: "horizontal" | "vertical",
     settings: AssemblyLayout,
@@ -80,6 +82,8 @@ export function EditClipView({
   project,
   previewOrigin,
   onEdit,
+  onRequestPreviewWindow,
+  onRequestPlaybackProxy,
   onExportAssembly,
   onBrowseFiles,
   onConnectObs,
@@ -92,6 +96,8 @@ export function EditClipView({
           project={project}
           previewOrigin={previewOrigin}
           onEdit={onEdit}
+          onRequestPreviewWindow={onRequestPreviewWindow}
+          onRequestPlaybackProxy={onRequestPlaybackProxy}
           onExportAssembly={onExportAssembly}
           studio
         />
