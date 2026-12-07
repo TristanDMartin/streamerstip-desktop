@@ -1,8 +1,9 @@
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -656,15 +657,60 @@ fn parse_cp_time(text: &str) -> Option<CpuTimes> {
     Some(CpuTimes { idle, total })
 }
 
+/// Bound external host probes so a wedged nvidia-smi / PowerShell cannot hang
+/// import_video (or any caller of read_host_metrics) forever.
+const HOST_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn command_output_deadline(mut command: Command, timeout: Duration) -> Option<Output> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                if let Some(mut out) = child.stdout.take() {
+                    let _ = out.read_to_end(&mut stdout);
+                }
+                if let Some(mut err) = child.stderr.take() {
+                    let _ = err.read_to_end(&mut stderr);
+                }
+                return Some(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 fn read_nvidia() -> HostResources {
-    let output = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=utilization.gpu,memory.total,memory.used,utilization.encoder",
-            "--format=csv,noheader,nounits",
-        ])
-        .output();
-    match output {
-        Ok(output) if output.status.success() => {
+    let mut command = Command::new("nvidia-smi");
+    command.args([
+        "--query-gpu=utilization.gpu,memory.total,memory.used,utilization.encoder",
+        "--format=csv,noheader,nounits",
+    ]);
+    match command_output_deadline(command, HOST_PROBE_TIMEOUT) {
+        Some(output) if output.status.success() => {
             parse_nvidia_smi(&String::from_utf8_lossy(&output.stdout))
         }
         _ => empty_host(),
@@ -673,10 +719,9 @@ fn read_nvidia() -> HostResources {
 
 #[cfg(target_os = "windows")]
 fn powershell_number(script: &str) -> Option<f64> {
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .ok()?;
+    let mut command = Command::new("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    let output = command_output_deadline(command, HOST_PROBE_TIMEOUT)?;
     if !output.status.success() {
         return None;
     }
@@ -688,10 +733,40 @@ fn powershell_number(script: &str) -> Option<f64> {
 mod tests {
     use super::{
         append_decision, assess_host_pressure, classify_pressure, classify_pressure_values,
-        commit_headroom_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
-        memory_percent_from_available_bytes, memory_percent_from_meminfo, parse_nvidia_smi,
-        HostResources, PressureBand, TelemetryHealth, COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES,
+        command_output_deadline, commit_headroom_decision, cpu_percent_from_cp_time,
+        cpu_percent_from_stat, memory_percent_from_available_bytes, memory_percent_from_meminfo,
+        parse_nvidia_smi, HostResources, PressureBand, TelemetryHealth, COMMIT_RESERVE_BYTES,
+        HEAVY_MEDIA_BYTES, HOST_PROBE_TIMEOUT,
     };
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn host_probe_deadline_kills_wedged_command() {
+        let command = if cfg!(windows) {
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        };
+        let started = Instant::now();
+        let output = command_output_deadline(command, Duration::from_millis(400));
+        assert!(output.is_none(), "wedged probe must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "probe timeout must return promptly, took {:?}",
+            started.elapsed()
+        );
+        assert!(HOST_PROBE_TIMEOUT >= Duration::from_secs(1));
+    }
 
     #[test]
     fn memory_and_cpu_parsers_use_host_counters() {

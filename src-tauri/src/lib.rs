@@ -316,15 +316,43 @@ fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) 
 }
 
 #[tauri::command]
-async fn pick_video(app: AppHandle, audio: Option<bool>) -> Result<Option<String>, String> {
-    let picker = app.dialog().file();
-    let picked = if audio.unwrap_or(false) {
-        picker.add_filter("Audio", &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mkv"])
-            .set_title("Choose audio source").blocking_pick_file()
+async fn pick_video(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    audio: Option<bool>,
+) -> Result<Option<String>, String> {
+    // Never call blocking_pick_file from a command: on Windows it deadlocks the
+    // UI thread (run_on_main_thread + sync recv) so the dialog never appears and
+    // the window goes Not Responding. Use the callback API and wait off-thread.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut picker = app.dialog().file();
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        picker = picker.set_parent(&window);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = &window;
+    }
+    let picker = if audio.unwrap_or(false) {
+        picker
+            .add_filter(
+                "Audio",
+                &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mkv"],
+            )
+            .set_title("Choose audio source")
     } else {
-        picker.add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v"])
-            .set_title("Import video").blocking_pick_file()
+        picker
+            .add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v"])
+            .set_title("Import video")
     };
+    picker.pick_file(move |file| {
+        let _ = tx.send(file);
+    });
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|_| "pick_video_channel_closed".to_string())?;
     match picked {
         Some(path) => Ok(Some(
             path.into_path()
@@ -337,14 +365,26 @@ async fn pick_video(app: AppHandle, audio: Option<bool>) -> Result<Option<String
 }
 
 #[tauri::command]
-fn import_video(
+async fn import_video(
     app: AppHandle,
-    state: State<'_, AppState>,
     project_id: String,
     path: String,
 ) -> Result<Project, String> {
-    let project = service::import_video(state.inner(), &project_id, std::path::Path::new(&path))
-        .map_err(|err| err.to_string())?;
+    // Keep host metrics / store work off the UI and async executor so a wedged
+    // nvidia-smi / probe path cannot freeze the WebView invoke channel.
+    let app_for_work = app.clone();
+    let project_id_for_work = project_id.clone();
+    let project = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_work.state::<AppState>();
+        service::import_video(
+            state.inner(),
+            &project_id_for_work,
+            std::path::Path::new(&path),
+        )
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     kick(&app, &project_id);
     Ok(project)
 }
@@ -1427,5 +1467,50 @@ mod hotkey_tests {
         let builder = tauri_plugin_global_shortcut::Builder::<tauri::Wry>::new();
         let _ = builder;
         assert_eq!(crate::resources::CAPTURE_ACCELERATOR, "CommandOrControl+Shift+F9");
+    }
+}
+
+#[cfg(test)]
+mod pick_video_regression_tests {
+    #[test]
+    fn pick_video_must_not_call_blocking_pick_file() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("async fn pick_video")
+            .expect("pick_video command missing");
+        let body = &src[start..];
+        let end = body
+            .find("async fn import_video")
+            .expect("import_video should follow pick_video");
+        let pick_video = &body[..end];
+        assert!(
+            !pick_video.contains(".blocking_pick_file"),
+            "pick_video must not call .blocking_pick_file (UI-thread deadlock on Windows)"
+        );
+        assert!(
+            pick_video.contains(".pick_file("),
+            "pick_video must use the non-blocking pick_file callback API"
+        );
+        assert!(
+            pick_video.contains("set_parent") && pick_video.contains("spawn_blocking"),
+            "pick_video must set a parent window and wait off the UI thread"
+        );
+    }
+
+    #[test]
+    fn import_video_command_must_run_off_executor_via_spawn_blocking() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("async fn import_video")
+            .expect("import_video command must be async");
+        let body = &src[start..];
+        let end = body
+            .find("#[tauri::command]")
+            .expect("next command after import_video");
+        let import_video = &body[..end];
+        assert!(
+            import_video.contains("spawn_blocking"),
+            "import_video must use spawn_blocking so host probes cannot hang the UI invoke path"
+        );
     }
 }
