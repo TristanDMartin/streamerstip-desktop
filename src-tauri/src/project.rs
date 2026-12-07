@@ -122,6 +122,8 @@ pub struct EditorSnapshot {
     pub overlay_text: String,
     pub overlay_start_ms: u64,
     pub overlay_end_ms: u64,
+    #[serde(default)]
+    pub aspect_ratio: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

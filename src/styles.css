@@ -2670,23 +2670,72 @@ textarea:focus,
 }
 .preview-frame-h .adaptive-preview,
 .preview-frame-h .adaptive-preview-viewport,
+.preview-frame-h .adaptive-preview-frame,
 .preview-frame-h .editor-stage,
 .preview-frame-v .adaptive-preview,
 .preview-frame-v .adaptive-preview-viewport,
+.preview-frame-v .adaptive-preview-frame,
 .preview-frame-v .editor-stage {
   width: 100%;
   height: 100%;
   min-height: 0;
   max-height: none;
 }
+.preview-frame-h .adaptive-preview.embedded,
+.preview-frame-v .adaptive-preview.embedded {
+  display: block;
+  height: 100%;
+}
+.preview-frame-h .adaptive-preview.embedded .preview-toolbar,
+.preview-frame-v .adaptive-preview.embedded .preview-toolbar {
+  display: none;
+}
 .preview-frame-h video,
-.preview-frame-v video,
-.preview-frame-h .editor-video,
-.preview-frame-v .editor-video {
+.preview-frame-h .editor-video {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  object-position: center;
   background: #000;
+}
+.preview-frame-v video,
+.preview-frame-v .editor-video,
+.preview-frame-v .editor-video.vertical-composition {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  background: #000;
+}
+.preview-frame-h.crop-active .editor-video {
+  /* Preview scaling stays contain; crop guides are composition overlays only. */
+  object-fit: contain;
+}
+.edit-clip-previews[data-canvas-aspect="1:1"] .edit-preview-pane.horizontal {
+  aspect-ratio: 1 / 1;
+}
+.edit-clip-previews[data-canvas-aspect="4:5"] .edit-preview-pane.horizontal {
+  aspect-ratio: 4 / 5;
+}
+.edit-clip-previews[data-canvas-aspect="1:1"] .edit-preview-pane.horizontal,
+.edit-clip-previews[data-canvas-aspect="4:5"] .edit-preview-pane.horizontal,
+.edit-clip-previews[data-canvas-aspect="9:16"] .edit-preview-pane.vertical.is-canvas,
+.edit-clip-previews[data-canvas-aspect="16:9"] .edit-preview-pane.horizontal.is-canvas {
+  outline: 2px solid rgba(146, 72, 210, 0.55);
+  outline-offset: 2px;
+}
+.snap-toggle.on {
+  color: var(--accent, #9b59d0);
+  font-weight: 700;
+}
+.track.track-hidden {
+  opacity: 0.55;
+}
+.track.track-locked .clip-bar {
+  cursor: not-allowed;
+}
+.track-icon.on {
+  color: var(--accent, #9b59d0);
 }
 .edit-preview-portrait-proxy {
   position: relative;

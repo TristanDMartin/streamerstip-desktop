@@ -20,6 +20,16 @@ import {
   isMediaOnlyImportJobType,
   isOpenImportJobState,
 } from "../lib/mediaOnlyImport";
+import {
+  STUDIO_ASPECTS,
+  collectSnapPoints,
+  isPlaceholderCaption,
+  normalizeStudioAspect,
+  readTrackFlags,
+  snapTimelineMs,
+  type StudioAspect,
+  type TrackFlagMap,
+} from "../lib/studioControls";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
@@ -65,6 +75,7 @@ export function EditorBoard({
     ) ?? null;
   const media = project.media[0] ?? null;
   const videoRef = useRef<HTMLVideoElement>(null);
+  const verticalVideoRef = useRef<HTMLVideoElement>(null);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
@@ -76,6 +87,22 @@ export function EditorBoard({
   const [playhead, setPlayhead] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [note, setNote] = useState("");
+  const snapKey = `tippy-snap-${project.projectId}`;
+  const trackKey = `tippy-tracks-${project.projectId}`;
+  const [snapEnabled, setSnapEnabled] = useState(() => localStorage.getItem(snapKey) === "1");
+  const [trackFlags, setTrackFlags] = useState<TrackFlagMap>(() => {
+    try {
+      return readTrackFlags(JSON.parse(localStorage.getItem(trackKey) ?? "{}"));
+    } catch {
+      return readTrackFlags(null);
+    }
+  });
+  useEffect(() => {
+    localStorage.setItem(snapKey, snapEnabled ? "1" : "0");
+  }, [snapKey, snapEnabled]);
+  useEffect(() => {
+    localStorage.setItem(trackKey, JSON.stringify(trackFlags));
+  }, [trackKey, trackFlags]);
   const caption = sequence?.captions[0] ?? null;
   const [captionText, setCaptionText] = useState(caption?.text ?? "");
   const [captionStart, setCaptionStart] = useState(caption?.startMs ?? 0);
@@ -168,11 +195,13 @@ export function EditorBoard({
     playhead < (sequence?.editor.punchInMs ?? 0) + PUNCH_MS;
   const showCaption =
     caption != null &&
+    !isPlaceholderCaption(caption.text) &&
+    trackFlags.captions.visible &&
     playhead >= caption.startMs &&
-    playhead < caption.endMs &&
-    caption.text.trim().length > 0;
+    playhead < caption.endMs;
   const showOverlay =
     (sequence?.editor.overlayText.trim().length ?? 0) > 0 &&
+    trackFlags.overlay.visible &&
     playhead >= (sequence?.editor.overlayStartMs ?? 0) &&
     playhead < (sequence?.editor.overlayEndMs ?? 0);
   const heavySource = isHeavyProjectMedia({
@@ -300,8 +329,29 @@ export function EditorBoard({
     }
   }, [audio?.clipId, audio?.volume, composition.audioMuted, volume]);
 
-  async function run(edit: TimelineEdit) {
+  function pausePlaybackClock() {
     videoRef.current?.pause();
+    verticalVideoRef.current?.pause();
+    cancelAnimationFrame(playbackFrame.current);
+    setIsPlaying(false);
+  }
+
+  function syncFollowerVideo(sourceSec: number, playing: boolean) {
+    const follower = verticalVideoRef.current;
+    if (!follower) return;
+    follower.muted = true;
+    if (Math.abs(follower.currentTime - sourceSec) > 0.085) {
+      follower.currentTime = Math.max(0, sourceSec);
+    }
+    if (playing && follower.paused) {
+      void follower.play().catch(() => undefined);
+    } else if (!playing && !follower.paused) {
+      follower.pause();
+    }
+  }
+
+  async function run(edit: TimelineEdit) {
+    pausePlaybackClock();
     setNote("");
     try {
       await onEdit(edit);
@@ -368,8 +418,15 @@ export function EditorBoard({
   function monitorPlayback(video: HTMLVideoElement) {
     cancelAnimationFrame(playbackFrame.current);
     const tick = () => {
-      if (video.paused || video.ended) return;
-      if (!video.seeking) syncFrame.current(video);
+      if (video.paused || video.ended) {
+        setIsPlaying(false);
+        syncFollowerVideo(video.currentTime, false);
+        return;
+      }
+      if (!video.seeking) {
+        syncFrame.current(video);
+        syncFollowerVideo(video.currentTime, true);
+      }
       playbackFrame.current = requestAnimationFrame(tick);
     };
     playbackFrame.current = requestAnimationFrame(tick);
@@ -385,17 +442,27 @@ export function EditorBoard({
           : playhead;
         void ensurePreviewWindow(sourceMs);
       }
+      setNote(heavySource && !managedPath ? "Preparing preview before playback…" : "Preview is not ready yet.");
       return;
     }
     if (video.paused) {
       if (primaryClips.length === 0) return;
       if (playhead >= clipEnd(primaryClips.at(-1)!)) seek(0);
+      video.muted = composition.audioMuted || volume <= 0;
       video.volume = volume;
-      void video.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+      syncFollowerVideo(video.currentTime, true);
+      void video
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          monitorPlayback(video);
+        })
+        .catch(() => {
+          pausePlaybackClock();
+        });
       return;
     }
-    video.pause();
-    setIsPlaying(false);
+    pausePlaybackClock();
   }
 
   function toggleFullscreen() {
@@ -461,7 +528,11 @@ export function EditorBoard({
   });
 
   function seek(ms: number) {
-    const next = Math.max(0, Math.min(duration, ms));
+    const threshold = Math.max(40, Math.round(12000 / Math.max(100, timelineZoom)));
+    const snapped = snapEnabled
+      ? snapTimelineMs(ms, collectSnapPoints(clips, duration), threshold)
+      : ms;
+    const next = Math.max(0, Math.min(duration, snapped));
     const active = primaryClips.find((clip) => next < clipEnd(clip));
     const clip = active ?? primaryClips.at(-1);
     const mapped = clip ? Math.max(clip.timelineInMs, Math.min(clipEnd(clip), next)) : next;
@@ -476,11 +547,11 @@ export function EditorBoard({
     }
     const video = videoRef.current;
     if (!video) return;
-    if (usesBoundedWindow) {
-      video.currentTime = sourceMsToPreviewTimeSec(sourceMs, previewWindowStartMs);
-    } else {
-      video.currentTime = sourceMs / 1000;
-    }
+    const sourceSec = usesBoundedWindow
+      ? sourceMsToPreviewTimeSec(sourceMs, previewWindowStartMs)
+      : sourceMs / 1000;
+    video.currentTime = sourceSec;
+    syncFollowerVideo(sourceSec, isPlaying && !video.paused);
   }
 
   if (!sequence) {
@@ -540,6 +611,10 @@ export function EditorBoard({
     sequence.previewPath && previewOrigin
       ? `${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`
       : preview;
+  const verticalUsesComposedPath = Boolean(sequence.previewPath && previewOrigin);
+  const realCaption =
+    caption && !isPlaceholderCaption(caption.text) ? caption : null;
+  const hasOverlayContent = (sequence.editor.overlayText.trim().length ?? 0) > 0;
 
   const toolbar = (
     <div className="editor-tools edit-clip-toolbar">
@@ -638,10 +713,15 @@ export function EditorBoard({
     </div>
   );
 
+  const canvasAspect: StudioAspect = normalizeStudioAspect(sequence.aspectRatio);
   const sourceStage = (
-    <AdaptivePreview label="Source playback" mediaKey={preview || media?.thumbnailPath || media?.mediaId || "empty"}>
+    <AdaptivePreview
+      label="Source playback"
+      mediaKey={preview || media?.thumbnailPath || media?.mediaId || "empty"}
+      embedded={studio}
+    >
       <div className={stageClass}>
-        {media && preview ? (
+        {media && preview && trackFlags.v1.visible ? (
           <CompatibleVideo
             sourcePath={previewSourcePath}
             ref={videoRef}
@@ -650,12 +730,25 @@ export function EditorBoard({
             src={preview}
             preload="none"
             deferRepair={heavySource && !managedPath}
-            onLoadedMetadata={() => seek(0)}
-            onPlay={(event) => monitorPlayback(event.currentTarget)}
-            onPause={() => cancelAnimationFrame(playbackFrame.current)}
-            onSeeked={(event) => syncPlayback(event.currentTarget)}
+            onLoadedMetadata={() => seek(playhead)}
+            onPlay={(event) => {
+              setIsPlaying(true);
+              monitorPlayback(event.currentTarget);
+            }}
+            onPause={() => {
+              cancelAnimationFrame(playbackFrame.current);
+              setIsPlaying(false);
+              syncFollowerVideo(videoRef.current?.currentTime ?? 0, false);
+            }}
+            onEnded={() => pausePlaybackClock()}
+            onSeeked={(event) => {
+              syncPlayback(event.currentTarget);
+              syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
+            }}
             onClick={togglePlay}
           />
+        ) : media && preview && !trackFlags.v1.visible ? (
+          <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
         ) : media && heavySource && !managedPath ? (
           <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
             {media.thumbnailPath ? (
@@ -750,9 +843,13 @@ export function EditorBoard({
           <div className="fidelity-main">
             <div className="fidelity-upper">
               <div className="fidelity-preview-stack">
-                <div className="edit-clip-previews">
-                  <div className="edit-preview-pane horizontal">
-                    <div className="preview-frame-h">
+                <div
+                  className="edit-clip-previews"
+                  data-canvas-aspect={canvasAspect}
+                  style={{ ["--studio-canvas-aspect" as string]: canvasAspect.replace(":", " / ") }}
+                >
+                  <div className={`edit-preview-pane horizontal${canvasAspect === "16:9" ? " is-canvas" : ""}`}>
+                    <div className={`preview-frame-h${sequence.editor.crop === "center" ? " crop-active" : ""}`}>
                       {sourceStage}
                       {sequence.editor.crop === "center" ? (
                         <>
@@ -762,23 +859,27 @@ export function EditorBoard({
                       ) : null}
                     </div>
                   </div>
-                  <div className="edit-preview-pane vertical">
+                  <div className={`edit-preview-pane vertical${canvasAspect === "9:16" ? " is-canvas" : ""}`}>
                     <div className="preview-frame-v">
-                      {verticalPreview && media ? (
-                        sequence.previewPath && previewOrigin ? (
+                      {verticalPreview && media && trackFlags.v1.visible ? (
+                        verticalUsesComposedPath ? (
                           <CompatibleVideo
-                            sourcePath={sequence.previewPath}
-                            className="editor-video"
+                            ref={verticalVideoRef}
+                            sourcePath={sequence.previewPath!}
+                            className="editor-video vertical-composition"
                             data-testid="editor-vertical-preview"
                             preload="none"
+                            muted
                             src={verticalPreview}
                           />
                         ) : preview ? (
                           <CompatibleVideo
+                            ref={verticalVideoRef}
                             sourcePath={previewSourcePath}
-                            className="editor-video"
+                            className="editor-video vertical-composition"
                             data-testid="editor-vertical-preview"
                             preload="none"
+                            muted
                             src={preview}
                           />
                         ) : (
@@ -790,14 +891,16 @@ export function EditorBoard({
                             <span>
                               {previewPreparing || previewBusy
                                 ? "Preparing preview…"
-                                : "Vertical source preview waits for the bounded window"}
+                                : "Vertical 9:16 waits for the Guard-admitted preview window"}
                             </span>
                           </div>
                         )
                       ) : (
                         <div className="edit-preview-vertical-idle">
                           <span className="edit-preview-idle-label">9:16</span>
-                          <p className="empty">Vertical preview</p>
+                          <p className="empty">
+                            {trackFlags.v1.visible ? "Vertical preview" : "Gameplay track hidden"}
+                          </p>
                         </div>
                       )}
                     </div>
@@ -808,24 +911,43 @@ export function EditorBoard({
                     type="button"
                     className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
                     data-testid="crop-toggle"
+                    title="Non-destructive composition crop guides (separate from preview fit)"
                     onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
                   >
                     + Add Crop
                   </button>
-                  <label className="snap-toggle">
-                    <input type="checkbox" checked={Boolean(sequence.editor.punchIn)} onChange={() =>
-                      void run({ op: "set_punch_in", enabled: !sequence.editor.punchIn, atMs: Math.round(playhead) })} />
+                  <label className={`snap-toggle${snapEnabled ? " on" : ""}`} title="Snap playhead and edits to clip edges">
+                    <input
+                      type="checkbox"
+                      checked={snapEnabled}
+                      data-testid="snap-toggle"
+                      onChange={(event) => setSnapEnabled(event.currentTarget.checked)}
+                    />
                     Snap
                   </label>
                   <div className="aspect-presets" role="group" aria-label="Aspect ratio">
-                    {["16:9", "9:16", "1:1", "4:5"].map((ratio) => (
-                      <button key={ratio} type="button" className={ratio === "16:9" ? "ghost on" : "ghost"} disabled={ratio !== "16:9" && ratio !== "9:16"}>
+                    {STUDIO_ASPECTS.map((ratio) => (
+                      <button
+                        key={ratio}
+                        type="button"
+                        className={canvasAspect === ratio ? "ghost on" : "ghost"}
+                        data-testid={`aspect-${ratio.replace(":", "-")}`}
+                        aria-pressed={canvasAspect === ratio}
+                        title={`Set composition canvas to ${ratio}`}
+                        onClick={() => void run({ op: "set_aspect", kind: ratio })}
+                      >
                         {ratio}
                       </button>
                     ))}
                   </div>
                   <div className="playback-cluster">
-                    <button type="button" className="ghost icon-button" aria-label={isPlaying ? "Pause" : "Play"} onClick={togglePlay}>
+                    <button
+                      type="button"
+                      className="ghost icon-button"
+                      aria-label={isPlaying ? "Pause" : "Play"}
+                      data-testid="studio-play-pause"
+                      onClick={togglePlay}
+                    >
                       {isPlaying ? "❚❚" : "▶"}
                     </button>
                     <span data-testid="editor-clip-duration">{durationLabel}</span>
@@ -978,19 +1100,36 @@ export function EditorBoard({
             />
             <div className="fidelity-timeline-span" style={{ minHeight: timelineHeight }}>
               <div className="editor-tools studio-timeline-tools">
-                <button type="button" className="primary" data-testid="split-clip" disabled={!selected}
-                  onClick={() => selected && void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) })}>
+                <button
+                  type="button"
+                  className="primary"
+                  data-testid="split-clip"
+                  disabled={!selected || Boolean(trackFlags[selected?.track ?? ""]?.locked)}
+                  title={trackFlags[selected?.track ?? ""]?.locked ? "Track is locked" : undefined}
+                  onClick={() => selected && void run({ op: "split", clipId: selected.clipId, atMs: Math.round(playhead) })}
+                >
                   Split
                 </button>
-                <button type="button" className="primary" disabled={!selected || sourceDuration < 40}
-                  onClick={() => selected && commitTrim(trimStart, trimEnd)}>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!selected || sourceDuration < 40 || Boolean(trackFlags[selected?.track ?? ""]?.locked)}
+                  title={trackFlags[selected?.track ?? ""]?.locked ? "Track is locked" : undefined}
+                  onClick={() => selected && commitTrim(trimStart, trimEnd)}
+                >
                   Trim
                 </button>
-                <button type="button" className="ghost" data-testid="delete-clip" disabled={!selected}
-                  onClick={() => selected && void run({ op: "delete", clipId: selected.clipId })}>
+                <button
+                  type="button"
+                  className="ghost"
+                  data-testid="delete-clip"
+                  disabled={!selected || Boolean(trackFlags[selected?.track ?? ""]?.locked)}
+                  title={trackFlags[selected?.track ?? ""]?.locked ? "Track is locked" : undefined}
+                  onClick={() => selected && void run({ op: "delete", clipId: selected.clipId })}
+                >
                   Delete
                 </button>
-                <button type="button" className="ghost" disabled title="Not wired as a separate editor op in this build">
+                <button type="button" className="ghost" disabled title="Duplicate is not available in this build">
                   Duplicate
                 </button>
                 <button type="button" className="ghost" data-testid="undo-edit" onClick={() => void run({ op: "undo" })}>Undo</button>
@@ -1010,42 +1149,93 @@ export function EditorBoard({
               <div className="timeline-scroll" style={{ height: timelineHeight }} data-testid="timeline">
                 <div className="timeline" style={{ minWidth: `${timelineZoom}%` }}>
                   <div className="playhead-line" style={{ left: `${duration ? (playhead / duration) * 100 : 0}%` }} />
-                  {sequence.editor.overlayText ? (
-                    <TrackLane
-                      label="Text / Stickers"
-                      tone="overlay"
-                      clips={[]}
-                      duration={duration}
-                      selectedId=""
-                      transition=""
-                      caption={{ startMs: sequence.editor.overlayStartMs, endMs: sequence.editor.overlayEndMs, text: sequence.editor.overlayText }}
-                      onSelect={(_clipId, ms) => seek(ms)}
-                    />
-                  ) : (
-                    <div className="track sample-track tone-overlay">
-                      <span className="track-meta">
-                        <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
-                        <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
-                        Text / Stickers
-                      </span>
-                      <div className="track-lane" />
-                    </div>
-                  )}
-                  {TRACKS.filter((track) => track.id === "v1" || (track.id === "a1" && Boolean(media?.probe?.audioCodec))).map((track) => (
-                    <TrackLane
-                      key={track.id}
-                      label={track.label}
-                      tone={track.id === "v1" ? "video" : "audio"}
-                      clips={clips.filter((clip) => clip.track === track.id)}
-                      duration={duration}
-                      selectedId={selected?.clipId ?? ""}
-                      transition={track.id === "v1" ? sequence.editor.transition : ""}
-                      onSelect={(clipId, ms) => {
-                        setSelectedId(clipId);
-                        seek(ms);
-                      }}
-                    />
-                  ))}
+                  <TrackLane
+                    label="Text / Stickers"
+                    tone="overlay"
+                    clips={[]}
+                    duration={duration}
+                    selectedId=""
+                    transition=""
+                    caption={
+                      hasOverlayContent && trackFlags.overlay.visible
+                        ? {
+                            startMs: sequence.editor.overlayStartMs,
+                            endMs: sequence.editor.overlayEndMs,
+                            text: sequence.editor.overlayText,
+                          }
+                        : null
+                    }
+                    visible={trackFlags.overlay.visible}
+                    locked={trackFlags.overlay.locked}
+                    emptyHint={hasOverlayContent ? undefined : "No text or stickers yet"}
+                    onToggleVisible={() =>
+                      setTrackFlags((prev) => ({
+                        ...prev,
+                        overlay: { ...prev.overlay, visible: !prev.overlay.visible },
+                      }))
+                    }
+                    onToggleLocked={() =>
+                      setTrackFlags((prev) => ({
+                        ...prev,
+                        overlay: { ...prev.overlay, locked: !prev.overlay.locked },
+                      }))
+                    }
+                    onSelect={(_clipId, ms) => {
+                      if (trackFlags.overlay.locked) {
+                        setNote("Text / Stickers track is locked.");
+                        return;
+                      }
+                      seek(ms);
+                      setStudioTool("captions");
+                    }}
+                  />
+                  {TRACKS.filter((track) => track.id === "v1" || (track.id === "a1" && Boolean(media?.probe?.audioCodec))).map((track) => {
+                    const flags = trackFlags[track.id] ?? { visible: true, locked: false };
+                    return (
+                      <TrackLane
+                        key={track.id}
+                        label={track.label}
+                        tone={track.id === "v1" ? "video" : "audio"}
+                        clips={flags.visible ? clips.filter((clip) => clip.track === track.id) : []}
+                        duration={duration}
+                        selectedId={selected?.clipId ?? ""}
+                        transition={track.id === "v1" ? sequence.editor.transition : ""}
+                        visible={flags.visible}
+                        locked={flags.locked}
+                        emptyHint={flags.visible ? undefined : `${track.label} hidden`}
+                        onToggleVisible={() => {
+                          setTrackFlags((prev) => ({
+                            ...prev,
+                            [track.id]: { ...flags, visible: !flags.visible },
+                          }));
+                          if (track.id === "a1") {
+                            setComposition((previous) => ({
+                              ...previous,
+                              audioMuted: flags.visible,
+                            }));
+                            if (videoRef.current) {
+                              videoRef.current.muted = flags.visible || volume <= 0;
+                            }
+                          }
+                        }}
+                        onToggleLocked={() =>
+                          setTrackFlags((prev) => ({
+                            ...prev,
+                            [track.id]: { ...flags, locked: !flags.locked },
+                          }))
+                        }
+                        onSelect={(clipId, ms) => {
+                          if (flags.locked) {
+                            setNote(`${track.label} track is locked.`);
+                            seek(ms);
+                            return;
+                          }
+                          setSelectedId(clipId);
+                          seek(ms);
+                        }}
+                      />
+                    );
+                  })}
                   {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
                     const layer = composition[key];
                     return layer ? (
@@ -1055,7 +1245,7 @@ export function EditorBoard({
                             onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
                             {key === "cameraSource" ? (layer.hidden ? "◌" : "◉") : (layer.muted ? "◌" : "◉")}
                           </button>
-                          <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+                          <button type="button" className="ghost track-icon" disabled title="Lock is not available for imported layers yet" aria-label="Lock">▣</button>
                           {label}
                         </span>
                         <div className="track-lane layer-lane">
@@ -1071,8 +1261,31 @@ export function EditorBoard({
                     duration={duration}
                     selectedId=""
                     transition=""
-                    caption={caption}
-                    onSelect={(_clipId, ms) => seek(ms)}
+                    caption={trackFlags.captions.visible ? realCaption : null}
+                    visible={trackFlags.captions.visible}
+                    locked={trackFlags.captions.locked}
+                    emptyHint={realCaption ? undefined : "No captions yet"}
+                    onToggleVisible={() =>
+                      setTrackFlags((prev) => ({
+                        ...prev,
+                        captions: { ...prev.captions, visible: !prev.captions.visible },
+                      }))
+                    }
+                    onToggleLocked={() =>
+                      setTrackFlags((prev) => ({
+                        ...prev,
+                        captions: { ...prev.captions, locked: !prev.captions.locked },
+                      }))
+                    }
+                    onSelect={(_clipId, ms) => {
+                      if (trackFlags.captions.locked) {
+                        setNote("Captions track is locked.");
+                        seek(ms);
+                        return;
+                      }
+                      seek(ms);
+                      setStudioTool("captions");
+                    }}
                   />
                   {media && media.waveform.length > 0 ? <Waveform peaks={media.waveform} progress={playhead / duration} /> : null}
                 </div>
@@ -1583,6 +1796,11 @@ function TrackLane({
   selectedId,
   transition,
   caption,
+  visible = true,
+  locked = false,
+  emptyHint,
+  onToggleVisible,
+  onToggleLocked,
   onSelect,
 }: {
   label: string;
@@ -1592,13 +1810,46 @@ function TrackLane({
   selectedId: string;
   transition: string;
   caption?: { startMs: number; endMs: number; text: string } | null;
+  visible?: boolean;
+  locked?: boolean;
+  emptyHint?: string;
+  onToggleVisible?: () => void;
+  onToggleLocked?: () => void;
   onSelect: (clipId: string, ms: number) => void;
 }) {
   return (
-    <div className={`track tone-${tone}`}>
+    <div className={`track tone-${tone}${visible ? "" : " track-hidden"}${locked ? " track-locked" : ""}`}>
       <span className="track-meta">
-        <button type="button" className="ghost track-icon" disabled aria-label="Visibility">◉</button>
-        <button type="button" className="ghost track-icon" disabled aria-label="Lock">▣</button>
+        <button
+          type="button"
+          className={`ghost track-icon${visible ? " on" : ""}`}
+          aria-label="Visibility"
+          aria-pressed={visible}
+          title={visible ? "Hide track" : "Show track"}
+          data-testid={`track-visibility-${tone}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleVisible?.();
+          }}
+          disabled={!onToggleVisible}
+        >
+          {visible ? "◉" : "◌"}
+        </button>
+        <button
+          type="button"
+          className={`ghost track-icon${locked ? " on" : ""}`}
+          aria-label="Lock"
+          aria-pressed={locked}
+          title={locked ? "Unlock track" : "Lock track"}
+          data-testid={`track-lock-${tone}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleLocked?.();
+          }}
+          disabled={!onToggleLocked}
+        >
+          {locked ? "▣" : "□"}
+        </button>
         {label}
       </span>
       <div
@@ -1609,6 +1860,9 @@ function TrackLane({
           onSelect("", Math.round(ratio * duration));
         }}
       >
+        {emptyHint && clips.length === 0 && !caption ? (
+          <span className="empty-track-hint">{emptyHint}</span>
+        ) : null}
         {clips.map((clip) => {
           const span = Math.max(40, clip.sourceOutMs - clip.sourceInMs);
           const left = (clip.timelineInMs / duration) * 100;
