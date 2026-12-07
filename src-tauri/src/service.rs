@@ -229,7 +229,9 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         )));
     }
     let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
-    let host = crate::resources::read_host_metrics();
+    // Prefer cache (fail-closed if stale). import_video already runs off the UI
+    // executor via spawn_blocking; still avoid a second nvidia-smi on this path.
+    let host = crate::resources::cached_host_metrics();
     let commit_gate = crate::resources::commit_headroom_allows(source_bytes, &host);
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
@@ -349,7 +351,7 @@ pub fn start_media_analysis(
     {
         let root = store.root().to_path_buf();
         let guard = crate::guard::snapshot_dto(&crate::guard::load_state(&root));
-        let memory = crate::resources::read_host_metrics().memory_percent;
+        let memory = crate::resources::cached_host_metrics().memory_percent;
         let _ = crate::runtime::admit_discovery_after_probe(
             &mut project,
             duration_ms,
@@ -1371,7 +1373,7 @@ fn finalize(
                 project.jobs[index].completed_at = Some(now_iso());
                 if let Some(duration_ms) = probed_duration {
                     let guard = crate::guard::snapshot_dto(&crate::guard::load_state(store.root()));
-                    let memory = crate::resources::read_host_metrics().memory_percent;
+                    let memory = crate::resources::cached_host_metrics().memory_percent;
                     let profile = guard.profile.clone();
                     let admitted = crate::runtime::admit_discovery_after_probe(
                         &mut project,

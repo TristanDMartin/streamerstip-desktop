@@ -221,7 +221,8 @@ fn hf_hub_model_present(folder: &str) -> bool {
 }
 
 fn free_vram_mb() -> Option<f64> {
-    let host = crate::resources::read_host_metrics();
+    // Readiness/preflight can run on the UI thread — use cache only.
+    let host = crate::resources::cached_host_metrics();
     match (host.vram_total_mb, host.vram_used_mb) {
         (Some(total), Some(used)) if total >= used => Some(total - used),
         _ => None,

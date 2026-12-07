@@ -133,6 +133,57 @@ pub fn assess_host_pressure(sample: &HostResources) -> Result<PressureBand, Tele
 /// Stale if last OK sample is older than this (watchdog).
 pub const TELEMETRY_STALE_MS: u64 = 10_000;
 
+struct HostMetricsCacheEntry {
+    sample: HostResources,
+    sampled_at_ms: u64,
+}
+
+/// Filled only by the backend watchdog (or tests). IPC must read via
+/// `cached_host_metrics` — never `read_host_metrics` on the UI/invoke path.
+static HOST_METRICS_CACHE: Mutex<Option<HostMetricsCacheEntry>> = Mutex::new(None);
+
+fn monotonic_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Publish a freshly probed sample for IPC/Guard readers (watchdog only).
+pub fn publish_host_metrics_cache(sample: HostResources) {
+    let mut guard = HOST_METRICS_CACHE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    *guard = Some(HostMetricsCacheEntry {
+        sample,
+        sampled_at_ms: monotonic_ms(),
+    });
+}
+
+/// Non-blocking IPC snapshot. Missing or older than `TELEMETRY_STALE_MS` →
+/// unmeasured (fail closed) — never invent Normal from stale numbers.
+pub fn cached_host_metrics() -> HostResources {
+    let guard = HOST_METRICS_CACHE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    match guard.as_ref() {
+        Some(entry)
+            if monotonic_ms().saturating_sub(entry.sampled_at_ms) <= TELEMETRY_STALE_MS =>
+        {
+            entry.sample.clone()
+        }
+        _ => empty_host(),
+    }
+}
+
+#[cfg(test)]
+pub fn clear_host_metrics_cache_for_test() {
+    let mut guard = HOST_METRICS_CACHE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    *guard = None;
+}
+
 /// Files at/above this size must not auto-bind into `<video>` / auto-proxy.
 pub const HEAVY_MEDIA_BYTES: u64 = 8_000_000_000;
 /// Keep this much commit free above the source size (Windows + Tippy + OBS).
@@ -791,11 +842,12 @@ fn powershell_number(script: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_decision, assess_host_pressure, classify_pressure, classify_pressure_values,
-        command_output_deadline, commit_headroom_decision, cpu_percent_from_cp_time,
-        cpu_percent_from_stat, memory_percent_from_available_bytes, memory_percent_from_meminfo,
-        parse_nvidia_smi, HostResources, PressureBand, TelemetryHealth, COMMIT_RESERVE_BYTES,
-        HEAVY_MEDIA_BYTES, HOST_PROBE_TIMEOUT,
+        append_decision, assess_host_pressure, cached_host_metrics, classify_pressure,
+        classify_pressure_values, clear_host_metrics_cache_for_test, command_output_deadline,
+        commit_headroom_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
+        memory_percent_from_available_bytes, memory_percent_from_meminfo, parse_nvidia_smi,
+        publish_host_metrics_cache, HostResources, PressureBand, TelemetryHealth,
+        COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES, HOST_PROBE_TIMEOUT, TELEMETRY_STALE_MS,
     };
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -1025,5 +1077,41 @@ mod tests {
         let err = commit_headroom_decision(37_000_000_000, Some(10_000_000_000)).unwrap_err();
         assert!(err.contains("commit headroom"));
         assert!(err.contains("GB"));
+    }
+
+    #[test]
+    fn cached_host_metrics_fail_closed_when_empty() {
+        clear_host_metrics_cache_for_test();
+        let sample = cached_host_metrics();
+        assert!(!sample.memory_measured);
+        assert!(sample.memory_percent.is_none());
+        assert_eq!(
+            assess_host_pressure(&sample),
+            Err(TelemetryHealth::Unavailable)
+        );
+    }
+
+    #[test]
+    fn cached_host_metrics_returns_published_sample_within_ttl() {
+        clear_host_metrics_cache_for_test();
+        let published = HostResources {
+            cpu_percent: Some(12.0),
+            memory_percent: Some(40.0),
+            gpu_util_percent: None,
+            vram_total_mb: None,
+            vram_used_mb: None,
+            encoder_util_percent: None,
+            avail_phys_mb: Some(16_000.0),
+            commit_percent: Some(42.0),
+            memory_measured: true,
+        };
+        publish_host_metrics_cache(published.clone());
+        let cached = cached_host_metrics();
+        assert!(cached.memory_measured);
+        assert_eq!(cached.memory_percent, Some(40.0));
+        assert_eq!(cached.commit_percent, Some(42.0));
+        assert_eq!(assess_host_pressure(&cached), Ok(PressureBand::Normal));
+        clear_host_metrics_cache_for_test();
+        let _ = TELEMETRY_STALE_MS;
     }
 }

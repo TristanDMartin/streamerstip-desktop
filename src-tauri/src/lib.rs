@@ -905,22 +905,9 @@ fn index_project_media(
 }
 
 #[tauri::command]
-async fn host_resources() -> resources::HostResources {
-    // Keep PowerShell/nvidia probes (and any future host I/O) off the UI/async
-    // executor so WebView2 init cannot deadlock with WMI/COM message waits.
-    tauri::async_runtime::spawn_blocking(resources::read_host_metrics)
-        .await
-        .unwrap_or_else(|_| resources::HostResources {
-            cpu_percent: None,
-            memory_percent: None,
-            gpu_util_percent: None,
-            vram_total_mb: None,
-            vram_used_mb: None,
-            encoder_util_percent: None,
-            avail_phys_mb: None,
-            commit_percent: None,
-            memory_measured: false,
-        })
+fn host_resources() -> resources::HostResources {
+    // Cached-only IPC read. Probes run on the watchdog thread and publish here.
+    resources::cached_host_metrics()
 }
 
 #[tauri::command]
@@ -1141,7 +1128,6 @@ pub fn run() {
                     let mut last_band = resources::PressureBand::Normal;
                     let mut critical_tripped = false;
                     loop {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
                         // Test hook: force pressure without UI (survives WebView kill).
                         let forced = std::fs::read_to_string(data_dir.join("force-pressure.txt"))
                             .ok()
@@ -1150,7 +1136,9 @@ pub fn run() {
                         if forced.as_deref() == Some("clear") {
                             let _ = std::fs::remove_file(data_dir.join("force-pressure.txt"));
                         }
+                        // Probe on this non-UI thread only, then publish for IPC.
                         let host = resources::read_host_metrics();
+                        resources::publish_host_metrics_cache(host.clone());
                         let assessed = resources::assess_host_pressure(&host);
                         let mut band = match assessed {
                             Ok(b) => {
@@ -1216,9 +1204,11 @@ pub fn run() {
                                 &format!("Tippy Guard telemetry fault pause intensive paused={paused}"),
                             );
                             last_band = band;
+                            std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         }
                         if band == last_band && band != resources::PressureBand::Critical {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         }
                         let state = handle.state::<AppState>();
@@ -1228,6 +1218,7 @@ pub fn run() {
                             .map_err(|_| ())
                             .and_then(|store| store.list_ids().map_err(|_| ()))
                         else {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         };
                         let mut projects = Vec::new();
@@ -1307,6 +1298,7 @@ pub fn run() {
                             resources::PressureBand::Critical => {
                                 if critical_tripped {
                                     last_band = band;
+                                    std::thread::sleep(std::time::Duration::from_secs(2));
                                     continue;
                                 }
                                 critical_tripped = true;
@@ -1346,6 +1338,7 @@ pub fn run() {
                             }
                         }
                         last_band = band;
+                        std::thread::sleep(std::time::Duration::from_secs(2));
                     }
                 });
             }
@@ -1529,18 +1522,64 @@ mod pick_video_regression_tests {
     }
 
     #[test]
-    fn host_resources_command_must_be_async_spawn_blocking() {
+    fn host_resources_command_must_be_cached_only_no_blocking_join() {
         let src = include_str!("lib.rs");
         let start = src
-            .find("async fn host_resources")
-            .expect("host_resources must be async");
+            .find("fn host_resources")
+            .expect("host_resources command missing");
         let body = &src[start..];
         let end = body.find("#[tauri::command]").unwrap_or(400);
         let host_resources = &body[..end.min(body.len())];
         assert!(
-            host_resources.contains("spawn_blocking")
-                && host_resources.contains("read_host_metrics"),
-            "host_resources must spawn_blocking read_host_metrics off the UI path"
+            !host_resources.contains("spawn_blocking"),
+            "host_resources must not spawn_blocking on the IPC path"
         );
+        assert!(
+            !host_resources.contains("read_host_metrics"),
+            "host_resources must not call read_host_metrics on the IPC/UI thread"
+        );
+        assert!(
+            !host_resources.contains("block_on") && !host_resources.contains(".await"),
+            "host_resources must not await/block_on on the IPC thread"
+        );
+        assert!(
+            host_resources.contains("cached_host_metrics"),
+            "host_resources must return the watchdog cache only"
+        );
+        assert!(
+            src.contains("publish_host_metrics_cache"),
+            "watchdog must publish_host_metrics_cache for IPC readers"
+        );
+    }
+
+    #[test]
+    fn startup_idle_commands_must_not_probe_host_metrics_inline() {
+        // Commands polled at idle / startup must not call read_host_metrics.
+        let src = include_str!("lib.rs");
+        for name in [
+            "fn host_resources",
+            "fn log_resource_decision",
+            "fn guard_get_snapshot",
+            "fn list_workspace",
+            "fn app_meta",
+        ] {
+            let start = src.find(name).unwrap_or_else(|| panic!("{name} missing"));
+            let body = &src[start..];
+            // Bound to this function only (next top-level fn / attribute).
+            let end = body[1..]
+                .find("\nfn ")
+                .map(|i| i + 1)
+                .or_else(|| body.find("\n#[tauri::command]"))
+                .unwrap_or(500);
+            let cmd = &body[..end.min(body.len()).min(600)];
+            assert!(
+                !cmd.contains("read_host_metrics"),
+                "{name} must not call read_host_metrics on the IPC thread"
+            );
+            assert!(
+                !cmd.contains("nvidia-smi") && !cmd.contains("powershell"),
+                "{name} must not spawn nvidia-smi/powershell on the IPC thread"
+            );
+        }
     }
 }

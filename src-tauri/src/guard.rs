@@ -475,7 +475,8 @@ pub fn resume_safe_mode(data_dir: &Path) -> DesktopResult<GuardPersistedState> {
     };
     #[cfg(not(test))]
     let (live, host) = {
-        let host = resources::read_host_metrics();
+        // IPC/UI command path: use watchdog cache only (never read_host_metrics).
+        let host = resources::cached_host_metrics();
         match resources::assess_host_pressure(&host) {
             Ok(band) => {
                 record_telemetry_ok();
@@ -828,7 +829,8 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
     };
     #[cfg(not(test))]
     let live = {
-        let host = resources::read_host_metrics();
+        // Called from IPC/job paths — never probe on this thread; stale → Unavailable.
+        let host = resources::cached_host_metrics();
         match resources::assess_host_pressure(&host) {
             Ok(band) => {
                 record_telemetry_ok();
