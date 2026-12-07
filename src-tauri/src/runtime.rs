@@ -53,8 +53,15 @@ pub enum PlanError {
 /// creators can still resume manually after Tippy Guard admits the work.
 pub const AUTO_DISCOVERY_MAX_DURATION_MS: u64 = 30 * 60 * 1000;
 
-/// Default import is lightweight discovery — not a full-length proxy transcode.
-/// Full proxies are planned only via [`plan_proxy_on_demand`] when playback needs them.
+/// Milestone 1 default: metadata + thumbnail only. No AI / discovery enqueue.
+pub fn plan_import_media_only() -> Vec<TaskNode> {
+    vec![
+        node("probe", "probe_media", "media_analyst", vec![]),
+        node("thumb", "create_thumbnail", "media_analyst", vec!["probe"]),
+    ]
+}
+
+/// Explicit analysis plan (Scout). Never auto-started by media-only import.
 pub fn plan_import() -> Vec<TaskNode> {
     vec![
         node("probe", "probe_media", "media_analyst", vec![]),
@@ -77,8 +84,7 @@ pub fn plan_import() -> Vec<TaskNode> {
     ]
 }
 
-/// Canonical Browse import: probe + thumb only, then one tippy-vod-scanner job.
-/// No Rust Whisper / scout_moments — avoids duplicate transcription and dual pipelines.
+/// Explicit canonical analysis. Probe+thumb may already exist from media-only import.
 pub fn plan_import_canonical() -> Vec<TaskNode> {
     vec![
         node("probe", "probe_media", "media_analyst", vec![]),
@@ -90,6 +96,18 @@ pub fn plan_import_canonical() -> Vec<TaskNode> {
             vec!["probe"],
         ),
     ]
+}
+
+/// Bounded preview window (not full-length proxy). Default window length is applied in the job handler.
+pub const PREVIEW_WINDOW_MS: u64 = 120_000;
+
+pub fn plan_preview_window_on_demand() -> Vec<TaskNode> {
+    vec![node(
+        "preview_window",
+        "create_preview_window",
+        "media_analyst",
+        vec![],
+    )]
 }
 
 pub fn plan_has_scout(plan: &[TaskNode]) -> bool {
@@ -119,6 +137,7 @@ pub fn is_intensive_discovery(action_id: &str) -> bool {
     matches!(
         action_id,
         "create_proxy"
+            | "create_preview_window"
             | "extract_audio"
             | "detect_silence"
             | "detect_scenes"
@@ -128,6 +147,14 @@ pub fn is_intensive_discovery(action_id: &str) -> bool {
             | "create_short"
             | "create_export"
             | "package_content"
+    )
+}
+
+#[allow(dead_code)]
+pub fn is_media_foundation_job(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        "probe_media" | "create_thumbnail" | "create_preview_window" | "create_proxy"
     )
 }
 
@@ -830,6 +857,22 @@ mod tests {
         assert!(plan.iter().any(|n| n.action_id == "extract_audio"));
         assert!(plan.iter().any(|n| n.action_id == "detect_scenes"));
         assert!(import_includes_full_proxy(&plan_proxy_on_demand()));
+    }
+
+    #[test]
+    fn media_only_import_excludes_ai_and_proxy() {
+        let plan = plan_import_media_only();
+        assert_eq!(plan.len(), 2);
+        assert!(plan.iter().any(|n| n.action_id == "probe_media"));
+        assert!(plan.iter().any(|n| n.action_id == "create_thumbnail"));
+        assert!(!plan_has_scout(&plan));
+        assert!(!plan_has_canonical(&plan));
+        assert!(!import_includes_full_proxy(&plan));
+        assert!(!plan.iter().any(|n| n.action_id == "extract_audio"));
+        assert!(!plan.iter().any(|n| n.action_id == "create_preview_window"));
+        assert!(plan_preview_window_on_demand()
+            .iter()
+            .any(|n| n.action_id == "create_preview_window"));
     }
 
     #[test]

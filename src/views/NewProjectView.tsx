@@ -207,7 +207,11 @@ export function NewProjectView({
           <TippyMascot mood="done" size="lg" />
           <p className="eyebrow">New Project</p>
           <h1>Your content is ready!</h1>
-          <p className="lede">Tippy finished analyzing your recording.</p>
+          <p className="lede">
+            {moments > 0
+              ? "Tippy finished analyzing your recording."
+              : "Import finished. Open the project to review media or start analysis when ready."}
+          </p>
         </header>
         <div className="new-project-stats">
           <article><strong>{moments}</strong><span>Moments found</span></article>
@@ -215,8 +219,17 @@ export function NewProjectView({
           <article><strong>{needReview}</strong><span>Need review</span></article>
         </div>
         <ul className="new-project-checklist">
-          <li>Recording analyzed</li>
-          <li>Highlight previews created</li>
+          {moments > 0 ? (
+            <>
+              <li>Recording analyzed</li>
+              <li>Highlight previews created</li>
+            </>
+          ) : (
+            <>
+              <li>Recording imported (metadata + thumbnail)</li>
+              <li>Analysis available on demand</li>
+            </>
+          )}
           <li>Completed videos organized</li>
           <li>Ready for creator review</li>
         </ul>

@@ -15,6 +15,8 @@ export interface MediaAsset {
   proxyPath: string | null;
   audioPath: string | null;
   thumbnailPath: string | null;
+  /** Bounded preview window path (not full-length). */
+  previewPath?: string | null;
   waveform: number[];
   probe: ProbeInfo | null;
   importedAt: string;
@@ -398,6 +400,8 @@ export interface LibraryItem {
   width: number | null;
   height: number | null;
   durationMs: number | null;
+  /** Source file size when known (metadata only). */
+  sizeBytes?: number | null;
   favorite: boolean;
   trashedAt: string | null;
   createdAt: string;

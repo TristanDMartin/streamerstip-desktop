@@ -99,6 +99,16 @@ pub trait MediaEngine: Send + Sync {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError>;
+    /// Bounded scrub window — never full-VOD. `window_ms` caps encoded length.
+    fn create_preview_window(
+        &self,
+        input: &Path,
+        output: &Path,
+        start_ms: u64,
+        window_ms: u64,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError>;
     fn extract_audio(&self, input: &Path, output: &Path) -> Result<(), MediaError>;
     fn extract_audio_with_progress(
         &self,
@@ -249,6 +259,10 @@ impl MediaEngine for FfmpegMediaEngine {
             .args([
                 "-v",
                 "error",
+                "-probesize",
+                "5M",
+                "-analyzeduration",
+                "10M",
                 "-print_format",
                 "json",
                 "-show_format",
@@ -321,6 +335,78 @@ impl MediaEngine for FfmpegMediaEngine {
             fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
         });
         if result.is_err() { let _ = fs::remove_file(&temporary); }
+        result
+    }
+
+    fn create_preview_window(
+        &self,
+        input: &Path,
+        output: &Path,
+        start_ms: u64,
+        window_ms: u64,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
+        let window_ms = window_ms.max(1_000);
+        if output.is_file() {
+            if let Ok(probe) = self.probe(output) {
+                if probe.video_codec == "h264"
+                    && probe.width > 0
+                    && probe.duration_ms > 0
+                    && probe.duration_ms <= window_ms.saturating_add(1_000)
+                {
+                    progress(1.0);
+                    return Ok(());
+                }
+            }
+        }
+        ensure_parent(output)?;
+        let temporary =
+            output.with_extension(format!("{}.partial.mp4", uuid::Uuid::new_v4().simple()));
+        let start_sec = format!("{:.3}", start_ms as f64 / 1000.0);
+        let dur_sec = format!("{:.3}", window_ms as f64 / 1000.0);
+        let mut args = vec![
+            "-y".into(),
+            "-ss".into(),
+            start_sec,
+            "-i".into(),
+            input.display().to_string(),
+            "-t".into(),
+            dur_sec,
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "0:a?".into(),
+            "-vf".into(),
+            "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2".into(),
+        ];
+        if cfg!(windows) {
+            args.extend([
+                "-c:v".into(),
+                "h264_mf".into(),
+                "-b:v".into(),
+                "2500k".into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "128k".into(),
+            ]);
+        } else {
+            args.extend(encode_args(has_audio, 6));
+        }
+        args.extend([
+            "-movflags".into(),
+            "+faststart".into(),
+            temporary.display().to_string(),
+        ]);
+        let result = run_ffmpeg(&args, window_ms, progress).and_then(|()| {
+            fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
         result
     }
 

@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { isHeavyProjectMedia } from "../lib/clipPlayback";
 import { CompatibleVideo } from "./CompatibleVideo";
 import { TippyMascot } from "./TippyMascot";
 import { Waveform } from "./Waveform";
@@ -148,22 +149,28 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
     (sequence?.editor.overlayText.trim().length ?? 0) > 0 &&
     playhead >= (sequence?.editor.overlayStartMs ?? 0) &&
     playhead < (sequence?.editor.overlayEndMs ?? 0);
-  const heavySource =
-    (media?.probe?.durationMs ?? 0) > 30 * 60 * 1000 ||
-    (media?.probe?.sizeBytes ?? media?.sourceBytes ?? 0) >= 8_000_000_000;
+  const heavySource = isHeavyProjectMedia({
+    durationMs: media?.probe?.durationMs,
+    sizeBytes: media?.probe?.sizeBytes,
+    sourceBytes: media?.sourceBytes,
+  });
   const hasProxy = Boolean(media?.proxyPath);
-  const preview = media
+  const hasPreviewWindow = Boolean(media?.previewPath);
+  const managedPath = media
     ? hasProxy
-      ? convertFileSrc(media.proxyPath!)
+      ? media.proxyPath!
+      : hasPreviewWindow
+        ? media.previewPath!
+        : null
+    : null;
+  const preview = media
+    ? managedPath
+      ? convertFileSrc(managedPath)
       : heavySource
         ? ""
         : convertFileSrc(media.originalPath)
     : "";
-  const previewSourcePath = media
-    ? hasProxy
-      ? media.proxyPath!
-      : media.originalPath
-    : "";
+  const previewSourcePath = media ? managedPath ?? media.originalPath : "";
   const latest = project.tippyContext.versions.at(-1);
 
   useEffect(() => {
@@ -490,20 +497,20 @@ export function EditorBoard({ project, previewOrigin, onEdit, onExportAssembly, 
             data-testid="editor-preview"
             src={preview}
             preload="none"
-            deferRepair={heavySource && !hasProxy}
+            deferRepair={heavySource && !managedPath}
             onLoadedMetadata={() => seek(0)}
             onPlay={(event) => monitorPlayback(event.currentTarget)}
             onPause={() => cancelAnimationFrame(playbackFrame.current)}
             onSeeked={(event) => syncPlayback(event.currentTarget)}
             onClick={togglePlay}
           />
-        ) : media && heavySource && !hasProxy ? (
+        ) : media && heavySource && !managedPath ? (
           <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
             {media.thumbnailPath ? (
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
             ) : null}
             <p className="empty">
-              Large recording referenced in place. Tippy Guard blocks auto full-length playback transcode — prepare a proxy when the PC has headroom.
+              Large recording referenced in place. Tippy Guard blocks auto full-length playback transcode — prepare a preview window or proxy from the Media panel when the PC has headroom.
             </p>
           </div>
         ) : (

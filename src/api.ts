@@ -208,6 +208,27 @@ export function importVideo(projectId: string, path: string): Promise<Project> {
   return invoke<Project>("import_video", { projectId, path });
 }
 
+export function startMediaAnalysis(
+  projectId: string,
+  mediaId: string,
+): Promise<Project> {
+  return invoke<Project>("start_media_analysis", { projectId, mediaId });
+}
+
+export function requestPreviewWindow(
+  projectId: string,
+  mediaId: string,
+): Promise<Project> {
+  return invoke<Project>("request_preview_window", { projectId, mediaId });
+}
+
+export function requestPlaybackProxy(
+  projectId: string,
+  mediaId: string,
+): Promise<Project> {
+  return invoke<Project>("request_playback_proxy", { projectId, mediaId });
+}
+
 export function cancelDirectorRender(projectId: string): Promise<void> {
   return invoke<void>("cancel_director_render", { projectId });
 }

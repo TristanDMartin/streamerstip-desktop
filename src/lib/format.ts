@@ -41,6 +41,8 @@ export function jobLabel(jobType: string): string {
   switch (jobType) {
     case "probe_media":
       return "Probe media";
+    case "create_preview_window":
+      return "Preparing preview window";
     case "create_proxy":
       return "Create proxy";
     case "extract_audio":

@@ -237,42 +237,11 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         media.source_bytes = source_bytes;
     }
     record_version(&mut project, "Imported video");
-    // One pipeline only: canonical scanner job XOR Rust Scout — never both.
-    // If canonical was requested/authorized but blocked, fail closed (no silent Scout).
-    if let Some(reason) = crate::canonical::refuse_scout_fallback(&state.flags) {
-        return Err(DesktopError::Message(format!(
-            "Canonical intelligence blocked (no Scout fallback): {reason}"
-        )));
-    }
-    let plan = if commit_gate.is_err() {
-        // Metadata-only: enqueue Scout plan structure but every job stays paused.
-        crate::runtime::plan_import()
-    } else if crate::canonical::uses_canonical_import(&state.flags) {
-        let ready = crate::canonical::readiness(&state.flags);
-        if !ready.can_run {
-            return Err(DesktopError::Message(format!(
-                "Canonical intelligence is not runnable: {}",
-                ready.reasons.join("; ")
-            )));
-        }
-        // Guard admission is required before enqueuing intensive canonical work.
-        crate::guard::admit_media_spawn("canonical_vod_job").map_err(|err| {
-            DesktopError::Message(format!(
-                "Tippy Guard refused canonical import (no Scout fallback): {err}"
-            ))
-        })?;
-        crate::runtime::plan_import_canonical()
-    } else {
-        crate::runtime::plan_import()
-    };
-    debug_assert!(
-        !(crate::runtime::plan_has_scout(&plan) && crate::runtime::plan_has_canonical(&plan))
-    );
+    // Milestone 1: import is media foundation only (probe + thumbnail). AI analysis is explicit.
+    let plan = crate::runtime::plan_import_media_only();
     Orchestrator.enqueue(&mut project, &media_id, &plan);
-    // Hold full-file discovery until probe + Tippy Guard resource admission.
-    let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
     if let Err(reason) = &commit_gate {
-        // Metadata-only import: do not touch the media bytes / spawn workers.
+        // Keep the temporary file-size / commit admission gate — pause probe too when short.
         let _ = crate::runtime::pause_all_jobs_for_commit_headroom(&mut project, reason);
         log_line(&state.log_path, "warn", reason);
     }
@@ -284,12 +253,178 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         &state.log_path,
         "info",
         &format!(
-            "imported {} into {} source_bytes={source_bytes} commit_gate={}",
+            "imported {} into {} source_bytes={source_bytes} commit_gate={} plan=media_only",
             source.display(),
             project.project_id,
             if commit_gate.is_ok() { "ok" } else { "deferred" }
         ),
     );
+    Ok(project)
+}
+
+/// Explicit AI analysis after media-only import. One pipeline only (canonical XOR Scout).
+pub fn start_media_analysis(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Project> {
+    if let Some(reason) = crate::canonical::refuse_scout_fallback(&state.flags) {
+        return Err(DesktopError::Message(format!(
+            "Canonical intelligence blocked (no Scout fallback): {reason}"
+        )));
+    }
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    if !project.media.iter().any(|media| media.media_id == media_id) {
+        return Err(DesktopError::Message(
+            "that video is not in the project".into(),
+        ));
+    }
+    let already_analyzing = project.jobs.iter().any(|job| {
+        job.media_id == media_id
+            && crate::runtime::is_intensive_discovery(&job.job_type)
+            && matches!(
+                job.job_type.as_str(),
+                "extract_audio"
+                    | "transcribe_media"
+                    | "scout_moments"
+                    | "canonical_vod_job"
+                    | "detect_scenes"
+                    | "detect_silence"
+            )
+            && !job.state.is_terminal()
+    });
+    if already_analyzing {
+        return Ok(project);
+    }
+    let mut plan = if crate::canonical::uses_canonical_import(&state.flags) {
+        let ready = crate::canonical::readiness(&state.flags);
+        if !ready.can_run {
+            return Err(DesktopError::Message(format!(
+                "Canonical intelligence is not runnable: {}",
+                ready.reasons.join("; ")
+            )));
+        }
+        crate::guard::admit_media_spawn("canonical_vod_job").map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused analysis (no Scout fallback): {err}"
+            ))
+        })?;
+        crate::runtime::plan_import_canonical()
+    } else {
+        crate::guard::admit_media_spawn("scout_moments").map_err(|err| {
+            DesktopError::Message(format!("Tippy Guard refused analysis: {err}"))
+        })?;
+        crate::runtime::plan_import()
+    };
+    // Media-only import may already have completed probe/thumb — do not re-enqueue.
+    plan.retain(|node| {
+        if !matches!(node.action_id.as_str(), "probe_media" | "create_thumbnail") {
+            return true;
+        }
+        !project.jobs.iter().any(|job| {
+            job.media_id == media_id
+                && job.job_type == node.action_id
+                && job.state == JobState::Completed
+        })
+    });
+    debug_assert!(
+        !(crate::runtime::plan_has_scout(&plan) && crate::runtime::plan_has_canonical(&plan))
+    );
+    Orchestrator.enqueue(&mut project, media_id, &plan);
+    let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
+    // Media-only import may already have completed probe — admit discovery now
+    // so analysis does not wait forever for a second probe event.
+    if let Some(duration_ms) = project
+        .media
+        .iter()
+        .find(|media| media.media_id == media_id)
+        .and_then(|media| media.probe.as_ref())
+        .map(|probe| probe.duration_ms)
+    {
+        let root = store.root().to_path_buf();
+        let guard = crate::guard::snapshot_dto(&crate::guard::load_state(&root));
+        let memory = crate::resources::read_host_metrics().memory_percent;
+        let _ = crate::runtime::admit_discovery_after_probe(
+            &mut project,
+            duration_ms,
+            memory,
+            guard.intensive_blocked || !guard.processing_allowed,
+            &guard.profile,
+        );
+    }
+    record_version(&mut project, "Started media analysis");
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+/// Guard-admitted bounded preview window for heavy sources (not full-length proxy).
+pub fn request_preview_window(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Project> {
+    crate::guard::admit_media_spawn("create_preview_window").map_err(|err| {
+        DesktopError::Message(format!("Tippy Guard refused preview window: {err}"))
+    })?;
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let media = project
+        .media
+        .iter()
+        .find(|media| media.media_id == media_id)
+        .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+    if media.preview_path.as_ref().is_some_and(|path| Path::new(path).is_file()) {
+        return Ok(project);
+    }
+    let already = project.jobs.iter().any(|job| {
+        job.media_id == media_id
+            && job.job_type == "create_preview_window"
+            && !job.state.is_terminal()
+    });
+    if !already {
+        Orchestrator.enqueue(
+            &mut project,
+            media_id,
+            &crate::runtime::plan_preview_window_on_demand(),
+        );
+    }
+    record_version(&mut project, "Requested preview window");
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+/// Guard-admitted full/compatible proxy — never auto-started for heavy sources.
+pub fn request_playback_proxy(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Project> {
+    crate::guard::admit_media_spawn("create_proxy").map_err(|err| {
+        DesktopError::Message(format!("Tippy Guard refused playback proxy: {err}"))
+    })?;
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let media = project
+        .media
+        .iter()
+        .find(|media| media.media_id == media_id)
+        .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+    if media.proxy_path.as_ref().is_some_and(|path| Path::new(path).is_file()) {
+        return Ok(project);
+    }
+    let already = project.jobs.iter().any(|job| {
+        job.media_id == media_id && job.job_type == "create_proxy" && !job.state.is_terminal()
+    });
+    if !already {
+        Orchestrator.enqueue(
+            &mut project,
+            media_id,
+            &crate::runtime::plan_proxy_on_demand(),
+        );
+    }
+    record_version(&mut project, "Requested playback proxy");
+    store.save_project(&project, true)?;
     Ok(project)
 }
 
@@ -307,6 +442,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         proxy_path: None,
         audio_path: None,
         thumbnail_path: None,
+        preview_path: None,
         waveform: Vec::new(),
         probe: None,
         imported_at: now_iso(),
@@ -793,16 +929,21 @@ fn execute(
     match claimed.job_type.as_str() {
         "probe_media" => {
             // Reuse a valid prior probe for the same media to avoid repeated ffprobe I/O.
-            if let Ok(project) = lock(&state.store).load_project(project_id) {
-                if let Some(existing) = project
-                    .media
-                    .iter()
-                    .find(|media| media.media_id == claimed.media_id)
-                    .and_then(|media| media.probe.clone())
-                {
-                    report(1.0);
-                    return Ok(Execution::Probe(existing));
-                }
+            // Drop the store lock before report() — holding it across report deadlocks
+            // (report re-locks the same Mutex; if-let temporaries live for the whole block).
+            let existing = lock(&state.store)
+                .load_project(project_id)
+                .ok()
+                .and_then(|project| {
+                    project
+                        .media
+                        .iter()
+                        .find(|media| media.media_id == claimed.media_id)
+                        .and_then(|media| media.probe.clone())
+                });
+            if let Some(existing) = existing {
+                report(1.0);
+                return Ok(Execution::Probe(existing));
             }
             let probe = state
                 .engine
@@ -828,6 +969,26 @@ fn execute(
                 )
                 .map_err(|err| err.to_string())?;
             Ok(Execution::Proxy(output))
+        }
+        "create_preview_window" => {
+            let output = folder.join("preview_window.mp4");
+            if output.is_file() {
+                report(1.0);
+                return Ok(Execution::PreviewWindow(output));
+            }
+            let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(claimed.duration_ms.max(1_000));
+            state
+                .engine
+                .create_preview_window(
+                    &claimed.input,
+                    &output,
+                    0,
+                    window_ms,
+                    claimed.has_audio,
+                    &mut report,
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(Execution::PreviewWindow(output))
         }
         "extract_audio" => {
             if !claimed.has_audio {
@@ -1062,6 +1223,7 @@ fn execute(
 enum Execution {
     Probe(ProbeInfo),
     Proxy(PathBuf),
+    PreviewWindow(PathBuf),
     Audio { path: Option<PathBuf>, peaks: Vec<f32> },
     Thumbnail(PathBuf),
     Scenes(Vec<crate::media::SceneSpan>),
@@ -1340,6 +1502,15 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 media.proxy_path = Some(path.display().to_string());
             }
         }
+        Execution::PreviewWindow(path) => {
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.preview_path = Some(path.display().to_string());
+            }
+        }
         Execution::Audio { path, peaks } => {
             if let Some(media) = project
                 .media
@@ -1500,6 +1671,7 @@ fn running_message(job_type: &str) -> &'static str {
     match job_type {
         "probe_media" => "Reading media",
         "create_proxy" => "Creating proxy",
+        "create_preview_window" => "Preparing preview window",
         "extract_audio" => "Building waveform",
         "create_thumbnail" => "Creating thumbnail",
         "detect_scenes" => "Detecting scenes",
@@ -2082,10 +2254,10 @@ pub fn prepare_playback(state: &AppState, source_path: &str) -> DesktopResult<Pa
     // Never auto full-length proxy long/large sources from the UI repair path —
     // that path previously froze the host by transcoding entire multi-hour VODs.
     let long_form = probe.duration_ms > crate::runtime::AUTO_DISCOVERY_MAX_DURATION_MS;
-    let heavy_bytes = metadata.len() >= 8_000_000_000;
+    let heavy_bytes = metadata.len() >= crate::resources::HEAVY_MEDIA_BYTES;
     if long_form || heavy_bytes {
         return Err(DesktopError::Message(
-            "Tippy Guard blocked automatic full-length playback transcode. Resume a Guard-admitted proxy job when the PC has headroom."
+            "Tippy Guard blocked automatic full-length playback transcode. Request a Guard-admitted preview window or proxy when the PC has headroom."
                 .into(),
         ));
     }
@@ -2714,6 +2886,23 @@ mod tests {
             Ok(())
         }
 
+        fn create_preview_window(
+            &self,
+            _input: &Path,
+            output: &Path,
+            _start_ms: u64,
+            _window_ms: u64,
+            _has_audio: bool,
+            progress: &mut dyn FnMut(f64),
+        ) -> Result<(), MediaError> {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(output, b"preview-window").unwrap();
+            progress(1.0);
+            Ok(())
+        }
+
         fn extract_audio(&self, _input: &Path, output: &Path) -> Result<(), MediaError> {
             let mut samples = vec![0i16; 96];
             samples[4] = 22000;
@@ -2842,22 +3031,30 @@ mod tests {
         std::fs::write(&source, b"original-bytes").unwrap();
         let created = create_project(&state, "Evening stream").unwrap();
         let imported = import_video(&state, &created.project_id, &source).unwrap();
-        // Lightweight import: 7 discovery jobs; full proxy is on-demand only.
-        // Intensive stages stay paused until post-probe Guard admission.
-        assert_eq!(imported.jobs.len(), 7);
+        // Milestone 1 media-only: probe + thumbnail. No AI / proxy on import.
+        assert_eq!(imported.jobs.len(), 2);
         assert!(!imported
             .jobs
             .iter()
             .any(|job| job.job_type == "create_proxy"));
+        assert!(!imported
+            .jobs
+            .iter()
+            .any(|job| job.job_type == "scout_moments" || job.job_type == "extract_audio"));
         assert!(imported
             .jobs
             .iter()
             .any(|job| job.job_type == "probe_media" && job.state == JobState::Queued));
-        assert!(imported
-            .jobs
-            .iter()
-            .filter(|job| crate::runtime::is_intensive_discovery(&job.job_type))
-            .all(|job| job.state == JobState::Paused));
+        run_pending(&state, &created.project_id, &mut |_project, event| {
+            assert!(crate::runtime::event_is_small(event));
+        })
+        .unwrap();
+        let media_id = open_project(&state, &created.project_id)
+            .unwrap()
+            .media[0]
+            .media_id
+            .clone();
+        start_media_analysis(&state, &created.project_id, &media_id).unwrap();
         run_pending(&state, &created.project_id, &mut |_project, event| {
             assert!(crate::runtime::event_is_small(event));
         })
@@ -2940,6 +3137,13 @@ mod tests {
         std::fs::write(&source, b"original-bytes").unwrap();
         let created = create_project(&state, "Shorts").unwrap();
         import_video(&state, &created.project_id, &source).unwrap();
+        run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
+        let media_id = open_project(&state, &created.project_id)
+            .unwrap()
+            .media[0]
+            .media_id
+            .clone();
+        start_media_analysis(&state, &created.project_id, &media_id).unwrap();
         run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
         let reply = ask_tippy(&state, Some(&created.project_id), "Create 4 Shorts");
         assert!(reply.handled);
@@ -3140,6 +3344,14 @@ mod tests {
         std::fs::write(&source, b"bytes").unwrap();
         let project = create_project(&state, "Emergency").unwrap();
         import_video(&state, &project.project_id, &source).unwrap();
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        let media_id = open_project(&state, &project.project_id)
+            .unwrap()
+            .media[0]
+            .media_id
+            .clone();
+        // Analysis is explicit after media-only import — that is what enqueues intensive jobs.
+        start_media_analysis(&state, &project.project_id, &media_id).unwrap();
         {
             let store = lock(&state.store);
             let mut saved = store.load_project(&project.project_id).unwrap();
@@ -3206,11 +3418,20 @@ mod tests {
         let media = &loaded.media[0];
         assert!(media.probe.as_ref().unwrap().duration_ms >= 1500);
         assert!(media.proxy_path.is_none());
+        assert!(media.thumbnail_path.is_some());
+        assert!(media.waveform.is_empty());
         assert!(!loaded
             .jobs
             .iter()
-            .any(|job| job.job_type == "create_proxy"));
-        assert!(media.waveform.iter().any(|peak| *peak > 0.0));
+            .any(|job| job.job_type == "create_proxy" || job.job_type == "scout_moments"));
+        assert_eq!(
+            loaded
+                .jobs
+                .iter()
+                .filter(|job| job.job_type == "probe_media" || job.job_type == "create_thumbnail")
+                .count(),
+            2
+        );
         export_video(&state, &loaded.project_id, &media.media_id).unwrap();
         run_pending(&state, &loaded.project_id, &mut |_, _| {}).unwrap();
         let exported = open_project(&state, &loaded.project_id).unwrap();

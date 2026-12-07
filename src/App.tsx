@@ -22,6 +22,9 @@ import {
   openProject,
   projectFromHighlight,
   pickVideo,
+  requestPlaybackProxy,
+  requestPreviewWindow,
+  startMediaAnalysis,
   undoShortChange,
 } from "./api";
 import { isVideoFile } from "./lib/library";
@@ -925,7 +928,39 @@ export function App() {
               seekMs={seek?.ms ?? null}
               onSeek={requestSeek}
               onImport={handleImport}
-              onAnalyze={meta?.flags.desktopVodIntelligence && meta.vodScannerCli ? () => setRoute({ name: "capture" }) : undefined}
+              onAnalyze={async (mediaId) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await startMediaAnalysis(project.projectId, mediaId);
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onRequestPreviewWindow={async (mediaId) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPreviewWindow(project.projectId, mediaId);
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onRequestPlaybackProxy={async (mediaId) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPlaybackProxy(project.projectId, mediaId);
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
               onExport={handleExport}
               onCreateShort={handleCreateShort}
               onPauseJob={async (jobId) => {

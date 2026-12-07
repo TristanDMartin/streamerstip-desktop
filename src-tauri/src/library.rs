@@ -44,6 +44,9 @@ pub struct LibraryItem {
     pub height: Option<u32>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// Source file size when known (metadata only; not a decoded buffer).
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
     #[serde(default)]
     pub thumbnail_path: Option<String>,
     #[serde(default)]
@@ -423,6 +426,7 @@ impl LibraryStore {
                 id, kind: "encounter".into(), title,
                 source_path: source.into(), project_id: None, media_id: None, width: None, height: None,
                 duration_ms: Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64),
+                size_bytes: fs::metadata(source).ok().map(|meta| meta.len()),
                 thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
                 missing: !Path::new(source).is_file(), aspect: ASPECT_UNKNOWN.into(),
                 encounter: Some(row), encounter_id: None, moment_id: None, encounter_bounds: None, encounter_feedback: None, encounter_decision: None,
@@ -521,6 +525,17 @@ impl LibraryStore {
                 media.probe.as_ref().map(|probe| probe.height),
                 media.probe.as_ref().map(|probe| probe.duration_ms),
             );
+            if let Some(item) = self.catalog.items.iter_mut().find(|item| {
+                item.kind == KIND_ORIGINAL && same_path(&item.source_path, &media.original_path)
+            }) {
+                let from_probe = media.probe.as_ref().map(|probe| probe.size_bytes);
+                let size = media
+                    .source_bytes
+                    .max(from_probe.unwrap_or(0));
+                if size > 0 {
+                    item.size_bytes = Some(size);
+                }
+            }
         }
         for media in &project.media {
             if let Some(path) = &media.thumbnail_path {
@@ -649,6 +664,9 @@ impl LibraryStore {
             if existing.duration_ms.is_none() {
                 existing.duration_ms = duration_ms;
             }
+            if existing.size_bytes.is_none() {
+                existing.size_bytes = fs::metadata(source_path).ok().map(|meta| meta.len());
+            }
             if width.is_some() || height.is_some() {
                 existing.aspect =
                     aspect_from_dimensions(existing.width.or(width), existing.height.or(height));
@@ -671,6 +689,7 @@ impl LibraryStore {
             width,
             height,
             duration_ms,
+            size_bytes: fs::metadata(source_path).ok().map(|meta| meta.len()),
             thumbnail_path: None,
             favorite: false,
             trashed_at: None,
@@ -925,6 +944,7 @@ mod tests {
             proxy_path: None,
             audio_path: None,
             thumbnail_path: None,
+            preview_path: None,
             waveform: Vec::new(),
             probe: None,
             imported_at: now_iso(),
@@ -1181,6 +1201,7 @@ mod tests {
             width: None,
             height: None,
             duration_ms: None,
+            size_bytes: None,
             thumbnail_path: None,
             favorite: false,
             trashed_at: None,

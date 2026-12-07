@@ -350,6 +350,45 @@ fn import_video(
 }
 
 #[tauri::command]
+fn start_media_analysis(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Project, String> {
+    let project = service::start_media_analysis(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn request_preview_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Project, String> {
+    let project = service::request_preview_window(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn request_playback_proxy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Project, String> {
+    let project = service::request_playback_proxy(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
 fn export_video(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1328,6 +1367,9 @@ pub fn run() {
             open_project,
             pick_video,
             import_video,
+            start_media_analysis,
+            request_preview_window,
+            request_playback_proxy,
             export_video,
             cancel_job,
             pause_job,

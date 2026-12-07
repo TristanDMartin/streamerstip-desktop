@@ -79,7 +79,7 @@ describe("resolveClipPlayback", () => {
 });
 
 describe("isHeavyLibraryPreviewSource", () => {
-  it("blocks long original recordings but not exports", () => {
+  it("blocks long or huge original recordings but not exports", () => {
     expect(
       isHeavyLibraryPreviewSource({
         kind: "original",
@@ -98,5 +98,12 @@ describe("isHeavyLibraryPreviewSource", () => {
         durationMs: 10 * 60 * 1000,
       }),
     ).toBe(false);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 10 * 60 * 1000,
+        sizeBytes: 8_000_000_000,
+      }),
+    ).toBe(true);
   });
 });

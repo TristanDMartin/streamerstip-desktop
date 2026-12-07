@@ -134,6 +134,7 @@ export interface TippyGuardControllerState {
 /** Stages that can still be expensive; Guard gates them via resources, not an 8GB size pause. */
 export const INTENSIVE_IMPORT_STAGES = [
   'create_proxy',
+  'create_preview_window',
   'extract_audio',
   'detect_silence',
   'detect_scenes',
@@ -142,8 +143,14 @@ export const INTENSIVE_IMPORT_STAGES = [
   'canonical_vod_job',
 ] as const
 
-/** Default import plan must not include full-length proxy creation. */
+/** Milestone 1 default import: media foundation only (no AI / full proxy). */
 export const DEFAULT_IMPORT_STAGES = [
+  'probe_media',
+  'create_thumbnail',
+] as const
+
+/** Explicit Scout analysis plan (not auto-started by import). */
+export const ANALYSIS_IMPORT_STAGES = [
   'probe_media',
   'create_thumbnail',
   'extract_audio',
@@ -236,6 +243,8 @@ export function stageFromJobType(jobType: string): TippyJobStage {
   switch (jobType) {
     case 'probe_media':
       return 'probing'
+    case 'create_preview_window':
+      return 'proxy'
     case 'create_proxy':
       return 'proxy'
     case 'extract_audio':

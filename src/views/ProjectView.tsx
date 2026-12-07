@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { EditorBoard } from "../components/EditorBoard";
 import { TeamBoard } from "../components/TeamBoard";
 import { Waveform } from "../components/Waveform";
+import { isHeavyProjectMedia } from "../lib/clipPlayback";
 import {
   formatBytes,
   formatDuration,
@@ -35,7 +36,9 @@ interface ProjectViewProps {
   seekMs: number | null;
   onSeek: (ms: number) => void;
   onImport: () => Promise<void>;
-  onAnalyze?: () => void;
+  onAnalyze?: (mediaId: string) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string) => Promise<void>;
+  onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onExport: (mediaId: string) => Promise<void>;
   onCreateShort: (momentId: string) => Promise<void>;
   onPauseJob: (jobId: string) => Promise<void>;
@@ -59,6 +62,8 @@ export function ProjectView({
   onSeek,
   onImport,
   onAnalyze,
+  onRequestPreviewWindow,
+  onRequestPlaybackProxy,
   onExport,
   onCreateShort,
   onPauseJob,
@@ -84,7 +89,16 @@ export function ProjectView({
         </div>
         <div className="header-meta">
           <span className="pill">{privacyLabel(project.tippyContext.privacyMode)}</span>
-          {media && onAnalyze && <button type="button" className="secondary" onClick={onAnalyze}>Analyze for AI Highlights</button>}
+          {media && onAnalyze ? (
+            <button
+              type="button"
+              className="secondary"
+              data-testid="start-media-analysis"
+              onClick={() => void onAnalyze(media.mediaId)}
+            >
+              Start analysis
+            </button>
+          ) : null}
           <span data-testid="autosave">Autosaved {formatWhen(project.updatedAt)}</span>
           <button
             type="button"
@@ -176,6 +190,8 @@ export function ProjectView({
             onUndoShort={onUndoShort}
             onAcceptShort={onAcceptShort}
             onExportShort={onExportShort}
+            onRequestPreviewWindow={onRequestPreviewWindow}
+            onRequestPlaybackProxy={onRequestPlaybackProxy}
           />
         ) : (
           <p className="empty">Import an MP4 to probe it, build a proxy, and preview it.</p>
@@ -216,6 +232,8 @@ function MediaStage({
   onUndoShort,
   onAcceptShort,
   onExportShort,
+  onRequestPreviewWindow,
+  onRequestPlaybackProxy,
 }: {
   media: MediaAsset;
   playhead: number;
@@ -234,6 +252,8 @@ function MediaStage({
   onUndoShort: (sequenceId: string) => Promise<void>;
   onAcceptShort: (sequenceId: string) => Promise<void>;
   onExportShort: (sequenceId: string) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string) => Promise<void>;
+  onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [query, setQuery] = useState("");
@@ -243,16 +263,24 @@ function MediaStage({
     }
     videoRef.current.currentTime = seekMs / 1000;
   }, [seekMs, seekToken]);
-  const heavySource =
-    (media.probe?.durationMs ?? 0) > 30 * 60 * 1000 ||
-    (media.probe?.sizeBytes ?? media.sourceBytes ?? 0) >= 8_000_000_000;
+  const heavySource = isHeavyProjectMedia({
+    durationMs: media.probe?.durationMs,
+    sizeBytes: media.probe?.sizeBytes,
+    sourceBytes: media.sourceBytes,
+  });
   const hasProxy = Boolean(media.proxyPath);
-  const preview = hasProxy
-    ? convertFileSrc(media.proxyPath!)
+  const hasPreviewWindow = Boolean(media.previewPath);
+  const managedPath = hasProxy
+    ? media.proxyPath!
+    : hasPreviewWindow
+      ? media.previewPath!
+      : null;
+  const preview = managedPath
+    ? convertFileSrc(managedPath)
     : heavySource
       ? ""
       : convertFileSrc(media.originalPath);
-  const previewSourcePath = hasProxy ? media.proxyPath! : media.originalPath;
+  const previewSourcePath = managedPath ?? media.originalPath;
   const thumb = media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : "";
   const probe = media.probe;
 
@@ -279,10 +307,35 @@ function MediaStage({
             }}
           />
         ) : heavySource ? (
-          <p className="empty">
-            Large recording kept offline until a Guard-admitted playback copy exists.
+          <div className="empty" data-testid="heavy-media-offline">
+            <p>
+              Large recording kept offline. Prepare a Guard-admitted preview window
+              (bounded) or full proxy when the PC has headroom.
+            </p>
             {thumb ? <img src={thumb} alt="" className="thumb" /> : null}
-          </p>
+            <div className="header-meta">
+              {onRequestPreviewWindow ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  data-testid="request-preview-window"
+                  onClick={() => void onRequestPreviewWindow(media.mediaId)}
+                >
+                  Prepare preview window
+                </button>
+              ) : null}
+              {onRequestPlaybackProxy ? (
+                <button
+                  type="button"
+                  className="ghost"
+                  data-testid="request-playback-proxy"
+                  onClick={() => void onRequestPlaybackProxy(media.mediaId)}
+                >
+                  Prepare full proxy
+                </button>
+              ) : null}
+            </div>
+          </div>
         ) : (
           <p className="empty">The recording is unavailable.</p>
         )}
@@ -726,9 +779,10 @@ function Analysis({
 function Pipeline({ jobs }: { jobs: Job[] }) {
   const ordered = [
     "probe_media",
+    "create_thumbnail",
+    "create_preview_window",
     "create_proxy",
     "extract_audio",
-    "create_thumbnail",
     "detect_scenes",
     "detect_silence",
     "transcribe_media",

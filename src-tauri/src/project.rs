@@ -22,6 +22,9 @@ pub struct MediaAsset {
     pub proxy_path: Option<String>,
     pub audio_path: Option<String>,
     pub thumbnail_path: Option<String>,
+    /// Bounded preview window (not full-length); scrub-safe for heavy sources.
+    #[serde(default)]
+    pub preview_path: Option<String>,
     pub waveform: Vec<f32>,
     pub probe: Option<ProbeInfo>,
     pub imported_at: String,
