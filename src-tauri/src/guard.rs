@@ -132,17 +132,21 @@ pub fn update_processing_visibility(
     }
 }
 
+fn telemetry_allows_from(surface: &SafetySurface) -> bool {
+    if surface.telemetry_health != "ok" {
+        return false;
+    }
+    if surface.last_telemetry_ok_ms == 0 {
+        return false;
+    }
+    now_ms().saturating_sub(surface.last_telemetry_ok_ms) <= resources::TELEMETRY_STALE_MS
+}
+
 pub fn telemetry_allows_intensive() -> bool {
     let Ok(s) = safety_surface().lock() else {
         return false;
     };
-    if s.telemetry_health != "ok" {
-        return false;
-    }
-    if s.last_telemetry_ok_ms == 0 {
-        return false;
-    }
-    now_ms().saturating_sub(s.last_telemetry_ok_ms) <= resources::TELEMETRY_STALE_MS
+    telemetry_allows_from(&s)
 }
 
 #[cfg(test)]
@@ -689,10 +693,16 @@ pub fn snapshot_dto(state: &GuardPersistedState) -> GuardSnapshotDto {
         .map(|s| s.telemetry_health.clone())
         .unwrap_or_else(|| "unavailable".into());
     // Unit tests drive pressure via persisted state only; live builds fail closed on telemetry.
+    // IMPORTANT: never re-lock safety_surface here (std Mutex is not reentrant) — that
+    // self-deadlocks the UI IPC thread on WaitOnAddress (PID 16256 idle hang).
     #[cfg(test)]
     let telemetry_blocks = pressure == "telemetry_unavailable";
     #[cfg(not(test))]
-    let telemetry_blocks = telemetry_health != "ok" || !telemetry_allows_intensive();
+    let telemetry_blocks = telemetry_health != "ok"
+        || !surface
+            .as_ref()
+            .map(|s| telemetry_allows_from(s))
+            .unwrap_or(false);
     let containment_verified = surface
         .as_ref()
         .map(|s| s.containment_verified)
@@ -1105,6 +1115,32 @@ mod tests {
         assert!(telemetry_allows_intensive());
         record_telemetry_fault(resources::TelemetryHealth::Unavailable);
         assert!(!telemetry_allows_intensive());
+    }
+
+    #[test]
+    fn snapshot_dto_must_not_reenter_safety_surface_via_telemetry_allows() {
+        // Regression for PID 16256 idle hang: snapshot_dto held safety_surface then
+        // called telemetry_allows_intensive() which locked the same non-reentrant Mutex.
+        let src = include_str!("guard.rs");
+        let start = src
+            .find("pub fn snapshot_dto")
+            .expect("snapshot_dto present");
+        let body = &src[start..];
+        let end = body
+            .find("\npub fn soft_pause_intensive")
+            .unwrap_or(body.len());
+        let snap = &body[..end];
+        assert!(
+            !snap.contains("telemetry_allows_intensive()"),
+            "snapshot_dto must not call telemetry_allows_intensive while holding safety_surface"
+        );
+        assert!(
+            snap.contains("telemetry_allows_from"),
+            "snapshot_dto must use telemetry_allows_from on the already-locked surface"
+        );
+        record_telemetry_ok();
+        let snap = snapshot_dto(&GuardPersistedState::default());
+        assert!(!snap.telemetry_health.is_empty());
     }
 
     #[test]
