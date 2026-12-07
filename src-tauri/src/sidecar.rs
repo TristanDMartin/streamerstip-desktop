@@ -50,14 +50,15 @@ pub fn assign_and_verify_worker_job(
     {
         let _ = pid;
         // Job Objects are Windows-only; non-Windows CI uses this explicit marker.
-        Ok(crate::job_containment::JobContainmentReport {
-            verified: true,
-            state: "platform_no_job_object".into(),
-            process_limit_bytes: Some(crate::job_containment::EXPECT_PROCESS_LIMIT_BYTES),
-            job_limit_bytes: Some(crate::job_containment::EXPECT_JOB_LIMIT_BYTES),
-            in_job: false,
-            note: "Job Object containment is Windows-only; non-Windows build skips JO".into(),
-        })
+        let mut report = crate::job_containment::report_limits_ok(
+            crate::job_containment::EXPECT_PROCESS_LIMIT_BYTES,
+            crate::job_containment::EXPECT_JOB_LIMIT_BYTES,
+        );
+        report.state = "platform_no_job_object".into();
+        report.in_job = false;
+        report.note =
+            "Job Object containment is Windows-only; non-Windows build skips JO".into();
+        Ok(report)
     }
 }
 

@@ -174,8 +174,18 @@ pub fn commit_headroom_decision(file_bytes: u64, available_commit: Option<u64>) 
 
 /// True when opening/processing `file_bytes` is unlikely to exhaust commit charge.
 /// Does **not** change Guard critical thresholds — only pre-admission deferral.
+/// Commit charge is a Windows concept; non-Windows skips this gate (memory
+/// pressure still fail-closes via `assess_host_pressure` / admit).
 pub fn commit_headroom_allows(file_bytes: u64, sample: &HostResources) -> Result<(), String> {
-    commit_headroom_decision(file_bytes, available_commit_bytes(sample))
+    #[cfg(target_os = "windows")]
+    {
+        commit_headroom_decision(file_bytes, available_commit_bytes(sample))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (file_bytes, sample);
+        Ok(())
+    }
 }
 
 /// Compact top-process working-set sample for emergency diagnostics (best-effort).
@@ -769,10 +779,14 @@ mod tests {
             avail_phys_mb: Some(20_000.0),
             ..unmeasured.clone()
         };
+        // Windows requires mem + commit + avail; other platforms only require measured memory.
+        #[cfg(target_os = "windows")]
         assert_eq!(
             assess_host_pressure(&partial),
             Err(TelemetryHealth::Unavailable)
         );
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(assess_host_pressure(&partial), Ok(PressureBand::Normal));
         let ok = HostResources {
             memory_measured: true,
             memory_percent: Some(36.0),
