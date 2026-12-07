@@ -49,6 +49,8 @@ $wrong = [pscustomobject]@{ state = 'wrong_process_selection'; containmentFailur
 $notStarted = Resolve-TippyJobContainmentVerdict -QueryRows @($wrong) -WorkersStarted $false
 Expect 'verdict_workers_not_started' $notStarted.verdict 'workers_not_started'
 Expect 'verdict_workers_not_started_not_fail' $notStarted.containmentFailure False
+$emptyRows = Resolve-TippyJobContainmentVerdict -QueryRows @() -WorkersStarted $false
+Expect 'verdict_empty_queryrows' $emptyRows.verdict 'workers_not_started'
 
 $wrongOnly = Resolve-TippyJobContainmentVerdict -QueryRows @($wrong) -WorkersStarted $true
 Expect 'verdict_wrong_selection' $wrongOnly.verdict 'wrong_process_selection'

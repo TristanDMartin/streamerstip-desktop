@@ -9,6 +9,32 @@ function ConvertTo-TippyArray {
   return @($Value)
 }
 
+function ConvertTo-TippyProcessArray {
+  # Flatten null / empty / single / multi / nested-array process list results for StrictMode.
+  param($Value)
+  $flat = [System.Collections.Generic.List[object]]::new()
+  foreach ($item in @($Value)) {
+    if ($null -eq $item) { continue }
+    if ($item -is [string]) { continue }
+    $isList = ($item -is [System.Array]) -or ($item -is [System.Collections.IList] -and -not ($item -is [string]))
+    # PSCustomObject is not IList; arrays of processes are.
+    if ($item -is [System.Array]) {
+      foreach ($inner in @($item)) {
+        if ($null -eq $inner) { continue }
+        if ($inner -is [System.Array]) { continue }
+        try {
+          if ($inner.PSObject.Properties['name']) { $flat.Add($inner) | Out-Null }
+        } catch {}
+      }
+      continue
+    }
+    try {
+      if ($item.PSObject.Properties['name']) { $flat.Add($item) | Out-Null }
+    } catch {}
+  }
+  return [object[]]@($flat.ToArray())
+}
+
 function Get-TippyArrayCount {
   param($Value)
   return @(ConvertTo-TippyArray $Value).Count

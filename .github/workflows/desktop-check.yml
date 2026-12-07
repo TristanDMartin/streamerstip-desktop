@@ -86,6 +86,11 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyFp10Harness.ps1
 
+      - name: Test FP10 acceptance entry (offline scenarios, real entry point)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyFp10Acceptance.ps1
+
       - name: Build frontend
         run: npm run build
 

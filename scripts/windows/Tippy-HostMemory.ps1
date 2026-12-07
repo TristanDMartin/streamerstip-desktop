@@ -321,7 +321,8 @@ public static class TippyJobQuery2 {
 
 function Resolve-TippyJobContainmentVerdict {
   param(
-    [Parameter(Mandatory)][object[]]$QueryRows,
+    [AllowEmptyCollection()]
+    [object[]]$QueryRows = @(),
     [Parameter(Mandatory)][bool]$WorkersStarted
   )
   $rows = @($QueryRows)
