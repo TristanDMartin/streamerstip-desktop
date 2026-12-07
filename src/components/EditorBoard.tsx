@@ -16,6 +16,10 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import { formatDuration } from "../lib/format";
+import {
+  isMediaOnlyImportJobType,
+  isOpenImportJobState,
+} from "../lib/mediaOnlyImport";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
@@ -39,6 +43,7 @@ interface EditorBoardProps {
   onEdit: (edit: TimelineEdit) => Promise<void>;
   onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
+  onFindAiHighlights?: () => Promise<void>;
   onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
   /** Full Edit Clip workspace chrome (dual previews + side tools). */
   studio?: boolean;
@@ -50,6 +55,7 @@ export function EditorBoard({
   onEdit,
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
+  onFindAiHighlights,
   onExportAssembly,
   studio = false,
 }: EditorBoardProps) {
@@ -96,6 +102,7 @@ export function EditorBoard({
   const [exporting, setExporting] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
+  const [findAiBusy, setFindAiBusy] = useState(false);
   const autoPreviewKey = useRef("");
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const [composition, setComposition] = useState<AssemblyLayout>(() => {
@@ -192,6 +199,20 @@ export function EditorBoard({
         : convertFileSrc(media.originalPath)
     : "";
   const previewSourcePath = media ? managedPath ?? media.originalPath : "";
+  const importJob = project.jobs.find(
+    (job) =>
+      job.mediaId === media?.mediaId &&
+      isMediaOnlyImportJobType(job.type) &&
+      isOpenImportJobState(job.state),
+  );
+  const importPreparing = Boolean(importJob);
+  const importProgressPct = Math.round(Math.max(0, Math.min(1, importJob?.progress ?? 0)) * 100);
+  const importStatusLabel =
+    importJob?.type === "create_thumbnail"
+      ? "Creating thumbnail…"
+      : importJob
+        ? "Reading media metadata…"
+        : "";
   const previewJob = project.jobs.find(
     (job) =>
       job.mediaId === media?.mediaId &&
@@ -234,6 +255,7 @@ export function EditorBoard({
 
   useEffect(() => {
     if (!media || !onRequestPreviewWindow) return;
+    if (importPreparing) return;
     if (!heavySource || managedPath || previewPreparing || previewBusy) return;
     if (previewBlocked) return;
     const key = `${project.projectId}:${media.mediaId}`;
@@ -249,6 +271,7 @@ export function EditorBoard({
     project.projectId,
     heavySource,
     managedPath,
+    importPreparing,
     previewPreparing,
     previewBusy,
     previewBlocked,
@@ -639,15 +662,25 @@ export function EditorBoard({
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
             ) : null}
             <p className="empty" data-testid="editor-preview-status">
-              {previewBlocked
-                ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
-                : previewPreparing || previewBusy
-                  ? `Preparing preview… ${previewProgressPct > 0 ? `${previewProgressPct}%` : ""}`.trim()
-                  : failedPreviewJob
-                    ? `Last preview request failed${failedPreviewJob.error ? `: ${failedPreviewJob.error}` : ""}. Retry when resources allow.`
-                    : "Large recording stays offline until a Guard-admitted preview window is ready."}
+              {importPreparing
+                ? `Importing… ${importStatusLabel} ${importProgressPct > 0 ? `${importProgressPct}%` : ""}`.trim()
+                : previewBlocked
+                  ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
+                  : previewPreparing || previewBusy
+                    ? `Preparing preview… ${previewProgressPct > 0 ? `${previewProgressPct}%` : ""}`.trim()
+                    : failedPreviewJob
+                      ? `Last preview request failed${failedPreviewJob.error ? `: ${failedPreviewJob.error}` : ""}. Retry when resources allow.`
+                      : "Large recording stays offline until a Guard-admitted preview window is ready."}
             </p>
-            {(previewPreparing || previewBusy) && previewProgressPct > 0 ? (
+            {importPreparing && importProgressPct > 0 ? (
+              <progress
+                className="editor-preview-progress"
+                max={100}
+                value={importProgressPct}
+                data-testid="editor-import-progress"
+              />
+            ) : null}
+            {!importPreparing && (previewPreparing || previewBusy) && previewProgressPct > 0 ? (
               <progress
                 className="editor-preview-progress"
                 max={100}
@@ -855,10 +888,34 @@ export function EditorBoard({
                         <strong>Censor Words</strong>
                         <span>Blur or bleep profanity.</span>
                       </button>
-                      <button type="button" className="ai-feature-card more" disabled title="Not available in this build">
-                        <strong>More AI Tools</strong>
-                        <span>Audio cleanup, highlights, and more.</span>
-                      </button>
+                      {onFindAiHighlights && project.moments.length === 0 ? (
+                        <button
+                          type="button"
+                          className="ai-feature-card more"
+                          data-testid="find-ai-highlights"
+                          disabled={findAiBusy || importPreparing || previewBusy}
+                          title="Optional — Tippy never starts AI analysis automatically"
+                          onClick={() => {
+                            if (findAiBusy) return;
+                            setFindAiBusy(true);
+                            setNote("Starting AI highlights when Guard and resources allow…");
+                            void onFindAiHighlights()
+                              .catch((err: unknown) => {
+                                const message = err instanceof Error ? err.message : String(err);
+                                setNote(message);
+                              })
+                              .finally(() => setFindAiBusy(false));
+                          }}
+                        >
+                          <strong>{findAiBusy ? "Starting…" : "Find AI Highlights"}</strong>
+                          <span>Optional analysis — never auto-starts; Guard always applies.</span>
+                        </button>
+                      ) : (
+                        <button type="button" className="ai-feature-card more" disabled title="Not available in this build">
+                          <strong>More AI Tools</strong>
+                          <span>Audio cleanup, highlights, and more.</span>
+                        </button>
+                      )}
                     </div>
                   </>
                 ) : null}

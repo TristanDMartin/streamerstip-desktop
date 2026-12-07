@@ -54,6 +54,9 @@ import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
 import { SHELL_NAV, SHELL_SETTINGS_NAV } from "./lib/nav";
 import type { LibraryFilter } from "./lib/library";
 import { bindWindowResizeStability } from "./lib/layoutStability";
+import {
+  isMediaOnlyImportJobSet,
+} from "./lib/mediaOnlyImport";
 import { isJobActive } from "./lib/processingStages";
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
@@ -275,12 +278,22 @@ export function App() {
       );
       const allComplete =
         opened.jobs.length > 0 && opened.jobs.every((job) => job.state === "completed");
-      if (hasPausedOrActive) {
+      const mediaOnly = opened.moments.length === 0 && isMediaOnlyImportJobSet(opened.jobs);
+      if (hasPausedOrActive && mediaOnly) {
+        // Media-only import progress belongs in the main editor workspace.
+        setRoute({ name: "home" });
+      } else if (hasPausedOrActive) {
         setRoute({ name: "new-project", phase: "processing", projectId: existingId });
-      } else if (allComplete) {
+      } else if (allComplete && mediaOnly) {
+        setRoute({ name: "home" });
+      } else if (allComplete && opened.moments.length > 0) {
         setRoute({ name: "new-project", phase: "complete", projectId: existingId });
       } else {
-        setRoute({ name: "project", projectId: existingId });
+        setRoute(
+          opened.moments.length > 0
+            ? { name: "project", projectId: existingId }
+            : { name: "home" },
+        );
       }
       await refreshWorkspace();
       return;
@@ -289,7 +302,8 @@ export function App() {
     const created = await createProject(fileName);
     const imported = await importVideo(created.projectId, path);
     setProject(imported);
-    setRoute({ name: "new-project", phase: "processing", projectId: imported.projectId });
+    // Media-only import: open the studio immediately; progress + preview stay in-editor.
+    setRoute({ name: "home" });
     await refreshWorkspace();
   }
 
@@ -324,6 +338,12 @@ export function App() {
     const anyActive = projectJobs.some((job) => isJobActive(job.state) || job.state === "paused");
     const allComplete = projectJobs.every((job) => job.state === "completed");
     if (!anyActive && allComplete) {
+      // Content-ready completion is reserved for AI / clip results.
+      // Media-only import never parks on a separate completion screen.
+      if (project.moments.length === 0) {
+        setRoute({ name: "home" });
+        return;
+      }
       setRoute({ name: "new-project", phase: "complete", projectId: project.projectId });
     }
   }, [route, project, jobs]);
@@ -872,6 +892,24 @@ export function App() {
                   throw err;
                 }
               }}
+              onFindAiHighlights={
+                project && project.moments.length === 0
+                  ? async () => {
+                      const media = project.media[project.media.length - 1];
+                      if (!media) {
+                        throw new Error("No imported recording is available to analyze.");
+                      }
+                      const next = await startMediaAnalysis(project.projectId, media.mediaId);
+                      setProject(next);
+                      setRoute({
+                        name: "new-project",
+                        phase: "processing",
+                        projectId: project.projectId,
+                      });
+                      await refreshWorkspace();
+                    }
+                  : undefined
+              }
               onExportAssembly={async (orientation, settings, previewOnly) => {
                 if (!project) {
                   return;
@@ -981,9 +1019,13 @@ export function App() {
                 await refreshWorkspace();
               }}
               onOpenProject={() => {
-                if (project) {
-                  setRoute({ name: "project", projectId: project.projectId });
-                }
+                if (!project) return;
+                // AI/clip-ready → project review surface; media-only fallback → studio.
+                setRoute(
+                  project.moments.length > 0
+                    ? { name: "project", projectId: project.projectId }
+                    : { name: "home" },
+                );
               }}
               onOpenLibrary={() => setRoute({ name: "library", filter: "all" })}
               onOpenApprovals={() => setRoute({ name: "review" })}

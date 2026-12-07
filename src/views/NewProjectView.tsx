@@ -205,6 +205,8 @@ export function NewProjectView({
   }
 
   if (phase === "complete" && project && summary) {
+    // Media-only imports auto-open the studio (App.tsx). This screen is reserved for
+    // completed AI analysis / clip generation; mediaOnly below is a rare fallback only.
     const mediaOnly = moments === 0;
     return (
       <section className="workspace new-project-view" data-testid="new-project-complete">
@@ -215,7 +217,9 @@ export function NewProjectView({
           <p className="lede">
             {mediaOnly
               ? "Your recording is ready to edit. Start AI analysis whenever you're ready."
-              : "Tippy finished analyzing your recording."}
+              : moments === 1
+                ? "Tippy found 1 highlight ready for review."
+                : `Tippy found ${moments} highlights ready for review.`}
           </p>
         </header>
         <div className="new-project-stats">
