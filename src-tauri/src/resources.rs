@@ -16,6 +16,8 @@ struct CpuTimes {
 }
 
 static PREVIOUS_CPU: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(target_os = "windows")]
+static PREVIOUS_WINDOWS_CPU: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -421,11 +423,10 @@ fn windows_top_process_snapshot(limit: usize) -> String {
         " | ForEach-Object { [pscustomobject]@{Name=$_.Name;Id=$_.Id;WS_MB=[math]::Round($_.WorkingSet64/1MB,1);PM_MB=[math]::Round($_.PagedMemorySize64/1MB,1)} } | ConvertTo-Json -Compress",
     ]
     .concat();
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output();
-    match output {
-        Ok(out) if out.status.success() => {
+    let mut command = Command::new("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    match command_output_deadline(command, HOST_PROBE_TIMEOUT) {
+        Some(out) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout);
             let trimmed = text.trim();
             if trimmed.is_empty() {
@@ -506,9 +507,66 @@ struct MemoryStatusEx {
 }
 
 #[cfg(target_os = "windows")]
+#[repr(C)]
+struct FileTime {
+    low_date_time: u32,
+    high_date_time: u32,
+}
+
+#[cfg(target_os = "windows")]
+fn filetime_to_u64(time: FileTime) -> u64 {
+    ((time.high_date_time as u64) << 32) | (time.low_date_time as u64)
+}
+
+#[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
     fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+    fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+}
+
+/// Native Windows CPU sample via GetSystemTimes — never PowerShell/WMI.
+/// Spawning powershell Get-CimInstance from the host-metrics hot path can
+/// stall the UI message pump during WebView2 init (IsHungAppWindow).
+#[cfg(target_os = "windows")]
+fn windows_cpu_percent() -> Option<f64> {
+    unsafe {
+        let mut idle = FileTime {
+            low_date_time: 0,
+            high_date_time: 0,
+        };
+        let mut kernel = FileTime {
+            low_date_time: 0,
+            high_date_time: 0,
+        };
+        let mut user = FileTime {
+            low_date_time: 0,
+            high_date_time: 0,
+        };
+        if GetSystemTimes(&mut idle, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+        let idle_t = filetime_to_u64(idle);
+        // Kernel counter includes idle time on Windows.
+        let total_t = filetime_to_u64(kernel).saturating_add(filetime_to_u64(user));
+        let mut previous = PREVIOUS_WINDOWS_CPU
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let percent = match *previous {
+            Some((before_idle, before_total)) => {
+                let idle_delta = idle_t.saturating_sub(before_idle);
+                let total_delta = total_t.saturating_sub(before_total);
+                if total_delta == 0 {
+                    None
+                } else {
+                    Some((1.0 - (idle_delta as f64) / (total_delta as f64)) * 100.0)
+                }
+            }
+            None => None,
+        };
+        *previous = Some((idle_t, total_t));
+        percent
+    }
 }
 
 fn windows_memory_percent() -> Option<f64> {
@@ -548,7 +606,7 @@ fn read_cpu_percent() -> Option<f64> {
     }
     #[cfg(target_os = "windows")]
     {
-        return powershell_number("(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average");
+        return windows_cpu_percent();
     }
     #[cfg(target_os = "macos")]
     {
@@ -718,6 +776,7 @@ fn read_nvidia() -> HostResources {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 fn powershell_number(script: &str) -> Option<f64> {
     let mut command = Command::new("powershell");
     command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
@@ -740,6 +799,40 @@ mod tests {
     };
     use std::process::Command;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn windows_cpu_path_must_not_spawn_powershell() {
+        // Source guard: idle UI hang was tied to Get-CimInstance via powershell on
+        // the host-metrics hot path concurrent with WebView2 init.
+        let src = include_str!("resources.rs");
+        let start = src
+            .find("fn read_cpu_percent")
+            .expect("read_cpu_percent missing");
+        let cpu_fn = &src[start..start.saturating_add(900).min(src.len())];
+        assert!(
+            !cpu_fn.contains("powershell") && !cpu_fn.contains("Get-CimInstance"),
+            "Windows CPU sampling must use GetSystemTimes, not PowerShell/WMI"
+        );
+        assert!(
+            src.contains("fn windows_cpu_percent") && src.contains("GetSystemTimes"),
+            "native GetSystemTimes helper required"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_cpu_percent_samples_without_powershell() {
+        use super::windows_cpu_percent;
+        let _first = windows_cpu_percent();
+        std::thread::sleep(Duration::from_millis(20));
+        let second = windows_cpu_percent();
+        assert!(
+            second.is_some(),
+            "second GetSystemTimes sample should yield a percent"
+        );
+        let value = second.unwrap();
+        assert!((0.0..=100.0).contains(&value), "cpu percent out of range: {value}");
+    }
 
     #[test]
     fn host_probe_deadline_kills_wedged_command() {

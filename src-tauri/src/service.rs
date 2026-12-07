@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -37,6 +37,8 @@ pub struct AppState {
     pub pauses: Mutex<HashSet<String>>,
     pub preview_origin: String,
     pub speech: Box<dyn SpeechEngine>,
+    /// Cached ffmpeg/ffprobe probe so startup/app_meta does not re-spawn binaries.
+    engine_status_cache: OnceLock<EngineStatus>,
 }
 
 impl AppState {
@@ -91,11 +93,14 @@ impl AppState {
             pauses: Mutex::new(HashSet::new()),
             preview_origin: String::new(),
             speech,
+            engine_status_cache: OnceLock::new(),
         })
     }
 
     pub fn engine_status(&self) -> EngineStatus {
-        self.engine.availability()
+        self.engine_status_cache
+            .get_or_init(|| self.engine.availability())
+            .clone()
     }
 }
 

@@ -905,8 +905,22 @@ fn index_project_media(
 }
 
 #[tauri::command]
-fn host_resources() -> resources::HostResources {
-    resources::read_host_metrics()
+async fn host_resources() -> resources::HostResources {
+    // Keep PowerShell/nvidia probes (and any future host I/O) off the UI/async
+    // executor so WebView2 init cannot deadlock with WMI/COM message waits.
+    tauri::async_runtime::spawn_blocking(resources::read_host_metrics)
+        .await
+        .unwrap_or_else(|_| resources::HostResources {
+            cpu_percent: None,
+            memory_percent: None,
+            gpu_util_percent: None,
+            vram_total_mb: None,
+            vram_used_mb: None,
+            encoder_util_percent: None,
+            avail_phys_mb: None,
+            commit_percent: None,
+            memory_measured: false,
+        })
 }
 
 #[tauri::command]
@@ -1511,6 +1525,22 @@ mod pick_video_regression_tests {
         assert!(
             import_video.contains("spawn_blocking"),
             "import_video must use spawn_blocking so host probes cannot hang the UI invoke path"
+        );
+    }
+
+    #[test]
+    fn host_resources_command_must_be_async_spawn_blocking() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("async fn host_resources")
+            .expect("host_resources must be async");
+        let body = &src[start..];
+        let end = body.find("#[tauri::command]").unwrap_or(400);
+        let host_resources = &body[..end.min(body.len())];
+        assert!(
+            host_resources.contains("spawn_blocking")
+                && host_resources.contains("read_host_metrics"),
+            "host_resources must spawn_blocking read_host_metrics off the UI path"
         );
     }
 }
