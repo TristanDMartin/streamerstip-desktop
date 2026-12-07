@@ -857,6 +857,7 @@ export function App() {
                   await refreshWorkspace();
                 } catch (err) {
                   setError(err instanceof Error ? err.message : String(err));
+                  throw err;
                 }
               }}
               onRequestPlaybackProxy={async (mediaId) => {
@@ -868,6 +869,7 @@ export function App() {
                   await refreshWorkspace();
                 } catch (err) {
                   setError(err instanceof Error ? err.message : String(err));
+                  throw err;
                 }
               }}
               onExportAssembly={async (orientation, settings, previewOnly) => {
@@ -1026,6 +1028,7 @@ export function App() {
                   await refreshWorkspace();
                 } catch (err) {
                   setError(err instanceof Error ? err.message : String(err));
+                  throw err;
                 }
               }}
               onRequestPlaybackProxy={async (mediaId) => {
@@ -1037,6 +1040,7 @@ export function App() {
                   await refreshWorkspace();
                 } catch (err) {
                   setError(err instanceof Error ? err.message : String(err));
+                  throw err;
                 }
               }}
               onExport={handleExport}

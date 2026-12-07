@@ -95,6 +95,8 @@ export function EditorBoard({
     .sort((a, b) => a.timelineInMs - b.timelineInMs);
   const [exporting, setExporting] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewBlocked, setPreviewBlocked] = useState("");
+  const autoPreviewKey = useRef("");
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const [composition, setComposition] = useState<AssemblyLayout>(() => {
     try { return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") }; }
@@ -190,7 +192,7 @@ export function EditorBoard({
         : convertFileSrc(media.originalPath)
     : "";
   const previewSourcePath = media ? managedPath ?? media.originalPath : "";
-  const previewPreparing = project.jobs.some(
+  const previewJob = project.jobs.find(
     (job) =>
       job.mediaId === media?.mediaId &&
       job.type === "create_preview_window" &&
@@ -198,30 +200,82 @@ export function EditorBoard({
       job.state !== "failed" &&
       job.state !== "cancelled",
   );
+  const previewPreparing = Boolean(previewJob);
+  const previewProgressPct = Math.round(Math.max(0, Math.min(1, previewJob?.progress ?? 0)) * 100);
+  const failedPreviewJob = project.jobs.find(
+    (job) =>
+      job.mediaId === media?.mediaId &&
+      job.type === "create_preview_window" &&
+      job.state === "failed",
+  );
   const latest = project.tippyContext.versions.at(-1);
 
-  async function ensurePreviewWindow(sourceMs: number) {
+  async function ensurePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (!media || !onRequestPreviewWindow) {
-      setNote("Open Media panel or enable Prepare preview to scrub this large recording.");
+      setNote("Preview request is unavailable in this workspace.");
       return;
     }
+    if (previewBusy || previewPreparing) return;
+    if (previewBlocked && !options?.manual) return;
     setPreviewBusy(true);
-    setNote("Preparing bounded preview window…");
+    setPreviewBlocked("");
+    setNote("Preparing preview…");
     try {
       await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(sourceMs)));
-      setNote("Bounded preview ready — play and scrub inside the prepared window.");
+      setNote("Preview request admitted — preparing bounded window…");
     } catch (err: unknown) {
-      setNote(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setPreviewBlocked(message);
+      setNote(message);
     } finally {
       setPreviewBusy(false);
     }
   }
 
   useEffect(() => {
-    if (videoRef.current && audio) {
-      videoRef.current.volume = audio.volume;
+    if (!media || !onRequestPreviewWindow) return;
+    if (!heavySource || managedPath || previewPreparing || previewBusy) return;
+    if (previewBlocked) return;
+    const key = `${project.projectId}:${media.mediaId}`;
+    if (autoPreviewKey.current === key) return;
+    autoPreviewKey.current = key;
+    const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
+    const sourceMs = clip
+      ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
+      : playhead;
+    void ensurePreviewWindow(sourceMs);
+  }, [
+    media?.mediaId,
+    project.projectId,
+    heavySource,
+    managedPath,
+    previewPreparing,
+    previewBusy,
+    previewBlocked,
+    onRequestPreviewWindow,
+  ]);
+
+  useEffect(() => {
+    if (!managedPath) return;
+    setPreviewBlocked("");
+    setPreviewBusy(false);
+    setNote("Preview ready — play, scrub, and seek; scrubbing outside this window loads the next segment.");
+  }, [managedPath]);
+
+  useEffect(() => {
+    if (audio) {
+      setVolume(audio.volume);
+      if (videoRef.current) {
+        videoRef.current.volume = audio.volume;
+        videoRef.current.muted = composition.audioMuted || audio.volume <= 0;
+      }
+      return;
     }
-  }, [audio?.clipId, audio?.volume]);
+    if (videoRef.current) {
+      videoRef.current.volume = volume;
+      videoRef.current.muted = composition.audioMuted || volume <= 0;
+    }
+  }, [audio?.clipId, audio?.volume, composition.audioMuted, volume]);
 
   async function run(edit: TimelineEdit) {
     videoRef.current?.pause();
@@ -584,13 +638,25 @@ export function EditorBoard({
             {media.thumbnailPath ? (
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
             ) : null}
-            <p className="empty">
-              {previewPreparing || previewBusy
-                ? "Preparing a bounded preview window (not the full recording)…"
-                : "Large recording kept offline. Prepare a Guard-admitted bounded preview window to play and scrub without loading the whole file."}
+            <p className="empty" data-testid="editor-preview-status">
+              {previewBlocked
+                ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
+                : previewPreparing || previewBusy
+                  ? `Preparing preview… ${previewProgressPct > 0 ? `${previewProgressPct}%` : ""}`.trim()
+                  : failedPreviewJob
+                    ? `Last preview request failed${failedPreviewJob.error ? `: ${failedPreviewJob.error}` : ""}. Retry when resources allow.`
+                    : "Large recording stays offline until a Guard-admitted preview window is ready."}
             </p>
+            {(previewPreparing || previewBusy) && previewProgressPct > 0 ? (
+              <progress
+                className="editor-preview-progress"
+                max={100}
+                value={previewProgressPct}
+                data-testid="editor-preview-progress"
+              />
+            ) : null}
             <div className="header-meta">
-              {onRequestPreviewWindow ? (
+              {onRequestPreviewWindow && (previewBlocked || failedPreviewJob) ? (
                 <button
                   type="button"
                   className="secondary"
@@ -601,10 +667,10 @@ export function EditorBoard({
                     const sourceMs = clip
                       ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
                       : playhead;
-                    void ensurePreviewWindow(sourceMs);
+                    void ensurePreviewWindow(sourceMs, { manual: true });
                   }}
                 >
-                  {previewBusy || previewPreparing ? "Preparing…" : "Prepare preview window"}
+                  Retry preview
                 </button>
               ) : null}
               {onRequestPlaybackProxy ? (
@@ -615,15 +681,17 @@ export function EditorBoard({
                   disabled={previewBusy || previewPreparing}
                   onClick={() => {
                     setPreviewBusy(true);
-                    setNote("Requesting Guard-admitted full proxy…");
+                    setNote("Requesting Guard-admitted full proxy (optional)…");
                     void onRequestPlaybackProxy(media.mediaId)
-                      .catch((err: unknown) =>
-                        setNote(err instanceof Error ? err.message : String(err)),
-                      )
+                      .catch((err: unknown) => {
+                        const message = err instanceof Error ? err.message : String(err);
+                        setPreviewBlocked(message);
+                        setNote(message);
+                      })
                       .finally(() => setPreviewBusy(false));
                   }}
                 >
-                  Prepare full proxy
+                  Prepare full proxy (optional)
                 </button>
               ) : null}
             </div>
@@ -672,13 +740,25 @@ export function EditorBoard({
                             preload="none"
                             src={verticalPreview}
                           />
+                        ) : preview ? (
+                          <CompatibleVideo
+                            sourcePath={previewSourcePath}
+                            className="editor-video"
+                            data-testid="editor-vertical-preview"
+                            preload="none"
+                            src={preview}
+                          />
                         ) : (
                           <div className="edit-preview-portrait-proxy" aria-hidden="true">
                             <img
-                              src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : preview}
+                              src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : ""}
                               alt=""
                             />
-                            <span>Composition preview</span>
+                            <span>
+                              {previewPreparing || previewBusy
+                                ? "Preparing preview…"
+                                : "Vertical source preview waits for the bounded window"}
+                            </span>
                           </div>
                         )
                       ) : (
@@ -722,10 +802,22 @@ export function EditorBoard({
                       max={100}
                       value={Math.round(volume * 100)}
                       aria-label="Volume"
+                      data-testid="studio-volume"
                       onChange={(event) => {
                         const next = event.currentTarget.valueAsNumber / 100;
                         setVolume(next);
-                        if (videoRef.current) videoRef.current.volume = next;
+                        if (videoRef.current) {
+                          videoRef.current.volume = next;
+                          videoRef.current.muted = composition.audioMuted || next <= 0;
+                        }
+                      }}
+                      onMouseUp={(event) => {
+                        if (!audio) return;
+                        void run({
+                          op: "set_volume",
+                          clipId: audio.clipId,
+                          volume: event.currentTarget.valueAsNumber / 100,
+                        });
                       }}
                     />
                     <button type="button" className="ghost icon-button" aria-label="Fullscreen" onClick={toggleFullscreen}>
