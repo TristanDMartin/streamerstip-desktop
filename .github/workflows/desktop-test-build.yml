@@ -6,6 +6,7 @@ on:
     branches:
       - cursor/desktop-ci-builds-abb7
       - cursor/fix-new-project-click-ddb7
+      - cursor/t2-followup-clips-5aad
 
 permissions:
   contents: write
