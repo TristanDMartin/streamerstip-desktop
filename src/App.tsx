@@ -17,6 +17,7 @@ import {
   getAppMeta,
   guardSimulateEmergency,
   importVideo,
+  listLibrary,
   listWorkspace,
   onTippyEvent,
   openProject,
@@ -27,7 +28,7 @@ import {
   startMediaAnalysis,
   undoShortChange,
 } from "./api";
-import { isVideoFile } from "./lib/library";
+import { findProjectIdForSource, isVideoFile } from "./lib/library";
 import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
 import {
@@ -128,6 +129,7 @@ export function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(() => localStorage.getItem(ONBOARDING_KEY) !== "1");
   const importingDrop = useRef(false);
+  const resumeInFlight = useRef(false);
   const [route, setRoute] = useState<Route>({ name: "home" });
   const [meta, setMeta] = useState<AppMeta | null>(null);
   const [projects, setProjects] = useState<ProjectCard[]>([]);
@@ -263,6 +265,26 @@ export function App() {
 
   async function handleNewProjectImport(path: string, _mode: IntelligenceMode) {
     setError(null);
+    const catalog = await listLibrary();
+    const existingId = findProjectIdForSource(catalog.items, path);
+    if (existingId) {
+      const opened = await openProject(existingId);
+      setProject(opened);
+      const hasPausedOrActive = opened.jobs.some(
+        (job) => isJobActive(job.state) || job.state === "paused",
+      );
+      const allComplete =
+        opened.jobs.length > 0 && opened.jobs.every((job) => job.state === "completed");
+      if (hasPausedOrActive) {
+        setRoute({ name: "new-project", phase: "processing", projectId: existingId });
+      } else if (allComplete) {
+        setRoute({ name: "new-project", phase: "complete", projectId: existingId });
+      } else {
+        setRoute({ name: "project", projectId: existingId });
+      }
+      await refreshWorkspace();
+      return;
+    }
     const fileName = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
     const created = await createProject(fileName);
     const imported = await importVideo(created.projectId, path);
@@ -888,12 +910,23 @@ export function App() {
                 await refreshWorkspace();
               }}
               onResumeActive={async () => {
-                if (!project) return;
-                const active = project.jobs.find((job) => job.state === "paused");
-                if (!active) return;
-                const next = await resumeJob(project.projectId, active.jobId);
-                setProject(next);
-                await refreshWorkspace();
+                if (!project || resumeInFlight.current) return;
+                resumeInFlight.current = true;
+                try {
+                  const paused = project.jobs.filter((job) => job.state === "paused");
+                  if (paused.length === 0) return;
+                  // Resume the first paused job only; pipeline deps unlock the rest.
+                  const next = await resumeJob(project.projectId, paused[0].jobId);
+                  setProject(next);
+                  setRoute({
+                    name: "new-project",
+                    phase: "processing",
+                    projectId: project.projectId,
+                  });
+                  await refreshWorkspace();
+                } finally {
+                  resumeInFlight.current = false;
+                }
               }}
               onRetryFailed={async () => {
                 if (!project) return;
@@ -904,6 +937,21 @@ export function App() {
                 await refreshWorkspace();
               }}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onFindAiHighlights={async () => {
+                if (!project) return;
+                const media = project.media[project.media.length - 1];
+                if (!media) {
+                  throw new Error("No imported recording is available to analyze.");
+                }
+                const next = await startMediaAnalysis(project.projectId, media.mediaId);
+                setProject(next);
+                setRoute({
+                  name: "new-project",
+                  phase: "processing",
+                  projectId: project.projectId,
+                });
+                await refreshWorkspace();
+              }}
               onOpenProject={() => {
                 if (project) {
                   setRoute({ name: "project", projectId: project.projectId });

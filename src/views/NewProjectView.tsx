@@ -39,6 +39,7 @@ interface NewProjectViewProps {
   onResumeActive: () => Promise<void>;
   onRetryFailed: () => Promise<void>;
   onOpenHighlights: () => void;
+  onFindAiHighlights: () => Promise<void>;
   onOpenProject: () => void;
   onOpenLibrary: () => void;
   onOpenApprovals: () => void;
@@ -62,6 +63,7 @@ export function NewProjectView({
   onResumeActive,
   onRetryFailed,
   onOpenHighlights,
+  onFindAiHighlights,
   onOpenProject,
   onOpenLibrary,
   onOpenApprovals,
@@ -73,6 +75,8 @@ export function NewProjectView({
     return saved === "tippy-ai-enhanced" ? "tippy-ai-enhanced" : "tippy-local";
   });
   const [busy, setBusy] = useState(false);
+  const [resumeBusy, setResumeBusy] = useState(false);
+  const [findAiBusy, setFindAiBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const guardVerified = Boolean(guard?.backendGuardActive);
@@ -201,16 +205,17 @@ export function NewProjectView({
   }
 
   if (phase === "complete" && project && summary) {
+    const mediaOnly = moments === 0;
     return (
       <section className="workspace new-project-view" data-testid="new-project-complete">
         <header className="new-project-head">
           <TippyMascot mood="done" size="lg" />
-          <p className="eyebrow">New Project</p>
-          <h1>Your content is ready!</h1>
+          <p className="eyebrow">{mediaOnly ? "Recording" : "New Project"}</p>
+          <h1>{mediaOnly ? "Your recording is imported!" : "Your content is ready!"}</h1>
           <p className="lede">
-            {moments > 0
-              ? "Tippy finished analyzing your recording."
-              : "Import finished. Open the project to review media or start analysis when ready."}
+            {mediaOnly
+              ? "Your recording is ready to edit. Start AI analysis whenever you're ready."
+              : "Tippy finished analyzing your recording."}
           </p>
         </header>
         <div className="new-project-stats">
@@ -219,26 +224,67 @@ export function NewProjectView({
           <article><strong>{needReview}</strong><span>Need review</span></article>
         </div>
         <ul className="new-project-checklist">
-          {moments > 0 ? (
+          {mediaOnly ? (
             <>
-              <li>Recording analyzed</li>
-              <li>Highlight previews created</li>
+              <li>Original recording preserved</li>
+              <li>Metadata loaded</li>
+              <li>AI analysis not started</li>
             </>
           ) : (
             <>
-              <li>Recording imported (metadata + thumbnail)</li>
-              <li>Analysis available on demand</li>
+              <li>Recording analyzed</li>
+              <li>Highlight previews created</li>
+              <li>Completed videos organized</li>
+              <li>Ready for creator review</li>
             </>
           )}
-          <li>Completed videos organized</li>
-          <li>Ready for creator review</li>
         </ul>
+        {mediaOnly ? (
+          <p className="notice" data-testid="media-only-ai-note">
+            AI analysis begins only when you request it and resources permit.
+          </p>
+        ) : null}
         <div className="new-project-actions">
-          <button type="button" className="primary" onClick={onOpenHighlights}>Review My Highlights</button>
-          <button type="button" className="ghost" onClick={onOpenProject}>Open Project</button>
+          <button type="button" className="primary" onClick={onOpenProject}>
+            Open Project
+          </button>
+          {mediaOnly ? (
+            <button
+              type="button"
+              className="ghost"
+              disabled={findAiBusy}
+              data-testid="find-ai-highlights"
+              onClick={() => {
+                if (findAiBusy) return;
+                setFindAiBusy(true);
+                setLocalError(null);
+                void onFindAiHighlights()
+                  .catch((err: unknown) => {
+                    setLocalError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setFindAiBusy(false));
+              }}
+            >
+              {findAiBusy ? "Starting…" : "Find AI Highlights"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ghost"
+            disabled={moments === 0}
+            aria-disabled={moments === 0}
+            title={moments === 0 ? "No highlights yet" : undefined}
+            data-testid="review-my-highlights"
+            onClick={onOpenHighlights}
+          >
+            Review My Highlights
+          </button>
           <button type="button" className="ghost" onClick={onOpenLibrary}>Media Library</button>
           <button type="button" className="ghost" onClick={onOpenApprovals}>Approvals</button>
         </div>
+        {(localError || error) ? (
+          <p className="banner" role="alert">{localError ?? error}</p>
+        ) : null}
       </section>
     );
   }
@@ -299,17 +345,45 @@ export function NewProjectView({
         <div className="new-project-actions">
           <button type="button" className="primary" onClick={onContinueBackground}>Continue in Background</button>
           {activeJob?.state === "paused" ? (
-            <button type="button" className="ghost" onClick={() => void onResumeActive()}>Resume</button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={resumeBusy}
+              aria-busy={resumeBusy}
+              data-testid="resume-active-job"
+              onClick={() => {
+                if (resumeBusy) return;
+                setResumeBusy(true);
+                setLocalError(null);
+                void onResumeActive()
+                  .catch((err: unknown) => {
+                    setLocalError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setResumeBusy(false));
+              }}
+            >
+              {resumeBusy ? "Resuming…" : "Resume"}
+            </button>
           ) : activeJob ? (
-            <button type="button" className="ghost" onClick={() => void onPauseActive()}>Pause</button>
+            <button type="button" className="ghost" onClick={() => void onPauseActive()} disabled={resumeBusy}>
+              Pause
+            </button>
           ) : null}
           {failedJob ? (
-            <button type="button" className="ghost" onClick={() => void onRetryFailed()}>Retry</button>
+            <button type="button" className="ghost" onClick={() => void onRetryFailed()} disabled={resumeBusy}>
+              Retry
+            </button>
           ) : null}
-          <button type="button" className="ghost" onClick={() => void onCancelActive()} disabled={!activeJob && !failedJob}>
+          <button type="button" className="ghost" onClick={() => void onCancelActive()} disabled={resumeBusy || (!activeJob && !failedJob)}>
             Cancel
           </button>
         </div>
+        {resumeBusy ? (
+          <p className="notice" data-testid="resume-loading">Resuming paused work…</p>
+        ) : null}
+        {localError ? (
+          <p className="banner" role="alert">{localError}</p>
+        ) : null}
       </section>
     );
   }
