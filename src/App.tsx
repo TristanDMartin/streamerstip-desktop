@@ -45,6 +45,8 @@ import {
   IconProjects,
   IconReview,
   IconSettings,
+  IconSidebarCollapse,
+  IconSidebarExpand,
   IconSparkles,
   IconSun,
   IconUser,
@@ -832,7 +834,7 @@ export function App() {
               title={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
               onClick={() => setNavCollapsed((value) => !value)}
             >
-              <IconPlanner />
+              {navCollapsed ? <IconSidebarExpand /> : <IconSidebarCollapse />}
               <span className="nav-label">{navCollapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
             </button>
           </div>
