@@ -35,13 +35,13 @@ describe("studioControls", () => {
     expect(isPlaceholderCaption("Real line")).toBe(false);
   });
 
-  it("prefers V1 for playback but falls back to other video tracks", () => {
+  it("lists composition video clips in timeline order (not V1-prefer)", () => {
     const clips = [
       { track: "v2", sourceInMs: 100, sourceOutMs: 500, timelineInMs: 100 },
       { track: "a1", sourceInMs: 0, sourceOutMs: 500, timelineInMs: 0 },
       { track: "v1", sourceInMs: 0, sourceOutMs: 400, timelineInMs: 0 },
     ];
-    expect(resolvePrimaryVideoClips(clips).map((c) => c.track)).toEqual(["v1"]);
+    expect(resolvePrimaryVideoClips(clips).map((c) => c.track)).toEqual(["v1", "v2"]);
     expect(
       resolvePrimaryVideoClips(clips.filter((c) => c.track !== "v1")).map((c) => c.track),
     ).toEqual(["v2"]);

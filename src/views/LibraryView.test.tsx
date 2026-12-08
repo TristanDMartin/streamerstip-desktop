@@ -74,6 +74,34 @@ describe("LibraryView", () => {
     expect(screen.getByTestId("library-item-lib_1")).toBeTruthy();
   });
 
+  it("never shows Delete forever for a trashed original source recording", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [{
+        id: "lib_orig",
+        kind: "original",
+        title: "fp10-10m-gameplay-commentary.mp4",
+        sourcePath: "E:\\Tippy-Test-Media\\t3-fixtures\\fp10-10m-gameplay-commentary.mp4",
+        projectId: "proj_1",
+        mediaId: "media_1",
+        width: 1920,
+        height: 1080,
+        durationMs: 600000,
+        sizeBytes: 2_642_027_471,
+        favorite: false,
+        trashedAt: "2026-12-08T05:00:00.000Z",
+        createdAt: "2026-12-07T00:28:43.000Z",
+        missing: false,
+      }],
+    });
+    render(<LibraryView />);
+    fireEvent.click(screen.getByTestId("library-trash"));
+    expect(await screen.findByTestId("library-item-lib_orig")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete forever" })).toBeNull();
+  });
+
   it("shows a single source-backed encounter and exports its selected version", async () => {
     vi.mocked(listLibrary).mockResolvedValue({
       folders: [], memberships: [],

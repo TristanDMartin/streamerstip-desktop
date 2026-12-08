@@ -1121,7 +1121,7 @@ function LibraryCard({
             Copy path
           </button>
         )}
-        {trashed ? (
+        {trashed && !isOriginalLibraryItem(item) ? (
           <button
             type="button"
             className="ghost"

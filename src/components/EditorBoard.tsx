@@ -27,11 +27,17 @@ import {
   isVideoTrackId,
   normalizeStudioAspect,
   readTrackFlags,
-  resolvePrimaryVideoClips,
   snapTimelineMs,
   type StudioAspect,
   type TrackFlagMap,
 } from "../lib/studioControls";
+import {
+  NO_CONTENT_TO_PLAY,
+  compositionDurationMs,
+  compositionVideoClips,
+  hasPlayableContent,
+  resolveCompositionAt,
+} from "../lib/timelineCompositionPlayback";
 import {
   applySafeStudioLayout,
   nextStudioLayout,
@@ -137,7 +143,18 @@ export function EditorBoard({
   }, [sequence?.sequenceId, sequence?.editor.overlayText, sequence?.editor.overlayStartMs, sequence?.editor.overlayEndMs]);
 
   const clips = sequence?.editor.clips ?? [];
-  const primaryClips = resolvePrimaryVideoClips(clips);
+  /** Visual spine of the edited composition (all video tracks), not V1-only. */
+  const primaryClips = compositionVideoClips(clips);
+  const compositionEndMs = Math.max(
+    compositionDurationMs(clips),
+    project.originEncounterId ? 0 : media?.probe?.durationMs ?? 0,
+    1000,
+  );
+  const segmentAtPlayhead = resolveCompositionAt(clips, playhead);
+  const canvasShowsBlack =
+    segmentAtPlayhead.kind === "gap" ||
+    segmentAtPlayhead.kind === "audio" ||
+    segmentAtPlayhead.kind === "empty";
   const [exporting, setExporting] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
@@ -176,11 +193,7 @@ export function EditorBoard({
     } catch (error) { setNote(String(error)); }
   }
   const rendered = project.exports.filter((item) => item.sequenceId === sequence?.sequenceId).at(-1);
-  const duration = Math.max(
-    project.originEncounterId ? 0 : media?.probe?.durationMs ?? 0,
-    ...clips.map((clip) => clipEnd(clip)),
-    1000,
-  );
+  const duration = Math.max(compositionEndMs, ...clips.map((clip) => clipEnd(clip)), 1000);
   const selected =
     clips.find((clip) => clip.clipId === selectedId) ??
     primaryClips[0] ??
@@ -485,37 +498,90 @@ export function EditorBoard({
     playbackFrame.current = requestAnimationFrame(tick);
   }
 
+  function applyCompositionSegment(timelineMs: number, playing: boolean) {
+    const segment = resolveCompositionAt(clips, timelineMs);
+    if (segment.kind === "video" || segment.kind === "audio") {
+      const sourceSec = usesBoundedWindow
+        ? sourceMsToPreviewTimeSec(segment.sourceMs, previewWindowStartMs)
+        : segment.sourceMs / 1000;
+      applySharedClock(sourceSec, playing && segment.kind === "video");
+      if (segment.kind === "audio" && videoRef.current) {
+        videoRef.current.muted = composition.audioMuted || volume <= 0;
+        videoRef.current.volume = volume;
+        if (playing && videoRef.current.paused) {
+          void videoRef.current.play().catch(() => undefined);
+        }
+      }
+      return segment;
+    }
+    videoRef.current?.pause();
+    verticalVideoRef.current?.pause();
+    return segment;
+  }
+
+  function monitorCompositionClock(fromMs: number) {
+    cancelAnimationFrame(playbackFrame.current);
+    let last = performance.now();
+    let cursor = fromMs;
+    const tick = (now: number) => {
+      const dt = Math.max(0, now - last);
+      last = now;
+      cursor = Math.min(duration, cursor + dt);
+      setPlayhead(cursor);
+      const segment = applyCompositionSegment(cursor, true);
+      if (segment.kind === "empty" || cursor >= duration) {
+        pausePlaybackClock();
+        setPlayhead(Math.min(cursor, duration));
+        return;
+      }
+      if (segment.kind === "video" && videoRef.current && !videoRef.current.paused) {
+        syncFrame.current(videoRef.current);
+        syncFollowerVideo(videoRef.current.currentTime, true);
+      }
+      playbackFrame.current = requestAnimationFrame(tick);
+    };
+    setIsPlaying(true);
+    playbackFrame.current = requestAnimationFrame(tick);
+  }
+
   function togglePlay() {
     const video = videoRef.current;
+    if (!hasPlayableContent(clips)) {
+      setNote(NO_CONTENT_TO_PLAY);
+      return;
+    }
     if (!video) {
       if (heavySource && !managedPath && media) {
-        const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
-        const sourceMs = clip
-          ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
-          : playhead;
+        const segment = resolveCompositionAt(clips, playhead);
+        const sourceMs =
+          segment.kind === "video" || segment.kind === "audio"
+            ? segment.sourceMs
+            : playhead;
         schedulePreviewWindow(sourceMs);
       }
       setNote(heavySource && !managedPath ? "Preparing preview before playback…" : "Preview is not ready yet.");
       return;
     }
-    if (video.paused) {
-      if (primaryClips.length === 0) {
-        setNote("No playable video clip on the timeline — Undo a V1 delete, or import again into a new project.");
-        return;
-      }
-      if (playhead >= clipEnd(primaryClips.at(-1)!)) seek(0);
+    if (video.paused || !isPlaying) {
+      if (playhead >= duration) seek(0);
+      const startAt = playhead >= duration ? 0 : playhead;
       video.muted = composition.audioMuted || volume <= 0;
       video.volume = volume;
-      syncFollowerVideo(video.currentTime, true);
-      void video
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-          monitorPlayback(video);
-        })
-        .catch(() => {
-          pausePlaybackClock();
-        });
+      const segment = applyCompositionSegment(startAt, true);
+      if (segment.kind === "video") {
+        void video
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            monitorPlayback(video);
+          })
+          .catch(() => {
+            monitorCompositionClock(startAt);
+          });
+        return;
+      }
+      // Audio-only or gap: keep timeline clock running; black canvas via canvasShowsBlack.
+      monitorCompositionClock(startAt);
       return;
     }
     pausePlaybackClock();
@@ -590,23 +656,22 @@ export function EditorBoard({
       ? snapTimelineMs(ms, collectSnapPoints(clips, duration), threshold)
       : ms;
     const next = Math.max(0, Math.min(duration, snapped));
-    const active = primaryClips.find((clip) => next < clipEnd(clip));
-    const clip = active ?? primaryClips.at(-1);
-    const mapped = clip ? Math.max(clip.timelineInMs, Math.min(clipEnd(clip), next)) : next;
-    setPlayhead(mapped);
-    if (!clip) return;
-    const sourceMs = clip.sourceInMs + mapped - clip.timelineInMs;
+    setPlayhead(next);
+    const segment = resolveCompositionAt(clips, next);
+    if (segment.kind !== "video" && segment.kind !== "audio") {
+      videoRef.current?.pause();
+      verticalVideoRef.current?.pause();
+      return;
+    }
+    const sourceMs = segment.sourceMs;
     if (heavySource && !hasProxy) {
       if (!managedPath || (usesBoundedWindow && !previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS))) {
-        pendingSeekMs.current = mapped;
+        pendingSeekMs.current = next;
         schedulePreviewWindow(sourceMs);
         return;
       }
     }
-    const sourceSec = usesBoundedWindow
-      ? sourceMsToPreviewTimeSec(sourceMs, previewWindowStartMs)
-      : sourceMs / 1000;
-    applySharedClock(sourceSec, isPlaying && !(videoRef.current?.paused ?? true));
+    applyCompositionSegment(next, isPlaying && !(videoRef.current?.paused ?? true));
   }
 
   function clientXToTimelineMs(clientX: number): number {
@@ -821,33 +886,43 @@ export function EditorBoard({
       embedded={studio}
     >
       <div className={stageClass}>
-        {media && preview && trackFlags.v1.visible ? (
-          <CompatibleVideo
-            sourcePath={previewSourcePath}
-            ref={videoRef}
-            className="editor-video"
-            data-testid="editor-preview"
-            src={preview}
-            preload="none"
-            deferRepair={heavySource && !managedPath}
-            onLoadedMetadata={() => seek(playhead)}
-            onPlay={(event) => {
-              setIsPlaying(true);
-              monitorPlayback(event.currentTarget);
-            }}
-            onPause={() => {
-              cancelAnimationFrame(playbackFrame.current);
-              setIsPlaying(false);
-              syncFollowerVideo(videoRef.current?.currentTime ?? 0, false);
-            }}
-            onEnded={() => pausePlaybackClock()}
-            onSeeked={(event) => {
-              syncPlayback(event.currentTarget);
-              syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
-            }}
-            onClick={togglePlay}
-          />
-        ) : media && preview && !trackFlags.v1.visible ? (
+        {media && preview && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
+          <>
+            <CompatibleVideo
+              sourcePath={previewSourcePath}
+              ref={videoRef}
+              className="editor-video"
+              data-testid="editor-preview"
+              src={preview}
+              preload="none"
+              style={canvasShowsBlack ? { opacity: 0 } : undefined}
+              deferRepair={heavySource && !managedPath}
+              onLoadedMetadata={() => seek(playhead)}
+              onPlay={(event) => {
+                setIsPlaying(true);
+                monitorPlayback(event.currentTarget);
+              }}
+              onPause={() => {
+                cancelAnimationFrame(playbackFrame.current);
+                setIsPlaying(false);
+                syncFollowerVideo(videoRef.current?.currentTime ?? 0, false);
+              }}
+              onEnded={() => pausePlaybackClock()}
+              onSeeked={(event) => {
+                syncPlayback(event.currentTarget);
+                syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
+              }}
+              onClick={togglePlay}
+            />
+            {canvasShowsBlack ? (
+              <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
+                {segmentAtPlayhead.kind === "empty" ? (
+                  <p className="empty">{NO_CONTENT_TO_PLAY}</p>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        ) : media && preview && !trackFlags.v1.visible && primaryClips.length === 0 ? (
           <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
         ) : media && heavySource && !managedPath ? (
           <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
@@ -961,8 +1036,15 @@ export function EditorBoard({
                   </div>
                   <div className={`edit-preview-pane vertical${canvasAspect === "9:16" ? " is-canvas" : ""}`}>
                     <div className="preview-frame-v">
-                      {verticalPreview && media && trackFlags.v1.visible ? (
+                      {verticalPreview && media && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
                         preview ? (
+                          canvasShowsBlack ? (
+                            <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-black">
+                              {segmentAtPlayhead.kind === "empty" ? (
+                                <p className="empty">{NO_CONTENT_TO_PLAY}</p>
+                              ) : null}
+                            </div>
+                          ) : (
                           <CompatibleVideo
                             ref={verticalVideoRef}
                             sourcePath={previewSourcePath}
@@ -984,6 +1066,7 @@ export function EditorBoard({
                               );
                             }}
                           />
+                          )
                         ) : (
                           <div className="edit-preview-portrait-proxy" aria-hidden="true">
                             <img

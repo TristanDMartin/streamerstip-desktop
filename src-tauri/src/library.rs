@@ -1085,6 +1085,36 @@ mod tests {
     }
 
     #[test]
+    fn trash_restore_and_permanent_delete_never_remove_original_source_file() {
+        let (dir, mut store) = store();
+        let source = write_video(&dir, "keep-original.mp4");
+        let path = source.display().to_string();
+        store.upsert_path(
+            KIND_ORIGINAL,
+            "keep-original.mp4",
+            &path,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        store.persist().unwrap();
+        let item_id = store.catalog.items[0].id.clone();
+        store.trash_item(&item_id).unwrap();
+        assert!(source.is_file(), "trash is soft state only");
+        store.restore_item(&item_id).unwrap();
+        assert!(source.is_file());
+        store.trash_item(&item_id).unwrap();
+        let err = store.permanently_delete_item(&item_id).unwrap_err();
+        assert!(err.to_string().contains("original"));
+        assert!(source.is_file(), "permanent delete must refuse originals");
+        assert_eq!(store.catalog.items.len(), 1);
+        assert!(store.catalog.items[0].trashed_at.is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn duplicate_paths_upsert_the_same_item() {
         let (dir, mut store) = store();
         let source = write_video(&dir, "same.mp4");

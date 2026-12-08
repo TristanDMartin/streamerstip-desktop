@@ -683,4 +683,70 @@ mod tests {
         .unwrap();
         assert_ne!(sequence.aspect_ratio, "9:16");
     }
+
+    #[test]
+    fn delete_clip_leaves_other_tracks_and_undo_redo_restores() {
+        let mut sequence = assembly(8_000);
+        let media_id = sequence
+            .editor
+            .clips
+            .iter()
+            .find(|item| item.track == "v1")
+            .unwrap()
+            .media_id
+            .clone();
+        let v1_id = sequence
+            .editor
+            .clips
+            .iter()
+            .find(|item| item.track == "v1")
+            .unwrap()
+            .clip_id
+            .clone();
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "delete".into(),
+                clip_id: v1_id,
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert!(sequence.editor.clips.iter().all(|item| item.track != "v1"));
+        assert!(sequence.editor.clips.iter().any(|item| item.track == "v2"));
+        assert!(sequence.editor.clips.iter().any(|item| item.track == "a1"));
+        // Delete only mutates timeline clips — media identity on remaining clips unchanged.
+        assert!(sequence
+            .editor
+            .clips
+            .iter()
+            .all(|item| item.media_id == media_id));
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "undo".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            sequence
+                .editor
+                .clips
+                .iter()
+                .filter(|item| item.track == "v1")
+                .count(),
+            1
+        );
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "redo".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert!(sequence.editor.clips.iter().all(|item| item.track != "v1"));
+        assert!(sequence.editor.clips.iter().any(|item| item.track == "v2"));
+    }
 }
