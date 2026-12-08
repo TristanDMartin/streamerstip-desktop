@@ -24,10 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Pin distinct macOS pools so aarch64 is not left queued/cancelled
-          # behind x64 on the single macos-latest slot.
+          # aarch64 on ARM pool; x64 on Intel macos-13 so they do not share
+          # one macos-latest slot (prior aarch64 sat queued then cancelled).
           - name: macos-aarch64
-            platform: macos-14
+            platform: macos-latest
             rust_targets: aarch64-apple-darwin
             args: --target aarch64-apple-darwin --bundles dmg
           - name: macos-x64
