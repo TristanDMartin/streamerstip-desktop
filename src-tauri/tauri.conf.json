@@ -19,7 +19,8 @@
         "minWidth": 1100,
         "minHeight": 700,
         "resizable": true,
-        "acceptFirstMouse": true
+        "acceptFirstMouse": true,
+        "dragDropEnabled": true
       }
     ],
     "security": {

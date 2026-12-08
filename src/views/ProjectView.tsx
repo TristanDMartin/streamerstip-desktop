@@ -6,6 +6,7 @@ import { EditorBoard } from "../components/EditorBoard";
 import { TeamBoard } from "../components/TeamBoard";
 import { Waveform } from "../components/Waveform";
 import { isHeavyProjectMedia } from "../lib/clipPlayback";
+import { projectMediaForbidsRestart } from "../lib/mediaRestartPolicy";
 import {
   formatBytes,
   formatDuration,
@@ -79,6 +80,15 @@ export function ProjectView({
   const media = project.media[0] ?? null;
   const [playhead, setPlayhead] = useState(0);
   const canExport = Boolean(media?.probe) && engineReady;
+  const restartForbidden = Boolean(
+    media &&
+      projectMediaForbidsRestart({
+        sourceBytes: media.sourceBytes ?? media.probe?.sizeBytes ?? null,
+        sizeBytes: media.probe?.sizeBytes ?? null,
+        jobs: project.jobs,
+        mediaId: media.mediaId,
+      }),
+  );
 
   return (
     <section className="workspace project-view">
@@ -89,7 +99,7 @@ export function ProjectView({
         </div>
         <div className="header-meta">
           <span className="pill">{privacyLabel(project.tippyContext.privacyMode)}</span>
-          {media && onAnalyze ? (
+          {media && onAnalyze && !restartForbidden ? (
             <button
               type="button"
               className="secondary"
@@ -98,6 +108,11 @@ export function ProjectView({
             >
               Start analysis
             </button>
+          ) : null}
+          {restartForbidden ? (
+            <span className="notice" data-testid="project-restart-forbidden">
+              Oversized recording — restart disabled
+            </span>
           ) : null}
           <span data-testid="autosave">Autosaved {formatWhen(project.updatedAt)}</span>
           <button
@@ -129,9 +144,15 @@ export function ProjectView({
       <TeamBoard
         jobs={project.jobs}
         onPause={(jobId) => void onPauseJob(jobId)}
-        onResume={(jobId) => void onResumeJob(jobId)}
+        onResume={(jobId) => {
+          if (restartForbidden) return;
+          void onResumeJob(jobId);
+        }}
         onCancel={(jobId) => void onCancelJob(jobId)}
-        onRetry={(jobId) => void onRetryJob(jobId)}
+        onRetry={(jobId) => {
+          if (restartForbidden) return;
+          void onRetryJob(jobId);
+        }}
       />
       <div className="overview-grid">
         <article className="panel">

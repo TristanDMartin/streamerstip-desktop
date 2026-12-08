@@ -16,6 +16,10 @@ import {
   isJobActive,
   summarizeProjectJobs,
 } from "../lib/processingStages";
+import {
+  jobForbidsRestart,
+  projectMediaForbidsRestart,
+} from "../lib/mediaRestartPolicy";
 import type { TippyGuardSnapshot } from "../lib/tippyGuard";
 import type { JobListItem, Project } from "../types";
 
@@ -137,6 +141,22 @@ export function NewProjectView({
   const needReview = moments;
   const activeJob = projectJobs.find((job) => isJobActive(job.state) || job.state === "paused");
   const failedJob = projectJobs.find((job) => job.state === "failed");
+  const restartForbidden = Boolean(
+    project &&
+      projectMediaForbidsRestart({
+        sourceBytes: media?.sourceBytes ?? media?.probe?.sizeBytes ?? null,
+        sizeBytes: media?.probe?.sizeBytes ?? null,
+        jobs: project.jobs,
+        mediaId: media?.mediaId ?? null,
+      }),
+  );
+  const canRetryFailed =
+    Boolean(failedJob) &&
+    !restartForbidden &&
+    !jobForbidsRestart(failedJob ?? {}) &&
+    !(activeJob?.state === "paused" && jobForbidsRestart(activeJob));
+  const canResumeActive =
+    activeJob?.state === "paused" && !restartForbidden && !jobForbidsRestart(activeJob);
 
   async function startImport(path: string) {
     if (!isVideoFile(path)) {
@@ -348,7 +368,7 @@ export function NewProjectView({
         </div>
         <div className="new-project-actions">
           <button type="button" className="primary" onClick={onContinueBackground}>Continue in Background</button>
-          {activeJob?.state === "paused" ? (
+          {canResumeActive ? (
             <button
               type="button"
               className="ghost"
@@ -368,15 +388,26 @@ export function NewProjectView({
             >
               {resumeBusy ? "Resuming…" : "Resume"}
             </button>
-          ) : activeJob ? (
+          ) : activeJob && activeJob.state !== "paused" ? (
             <button type="button" className="ghost" onClick={() => void onPauseActive()} disabled={resumeBusy}>
               Pause
             </button>
           ) : null}
-          {failedJob ? (
-            <button type="button" className="ghost" onClick={() => void onRetryFailed()} disabled={resumeBusy}>
+          {canRetryFailed ? (
+            <button
+              type="button"
+              className="ghost"
+              data-testid="retry-failed-job"
+              onClick={() => void onRetryFailed()}
+              disabled={resumeBusy}
+            >
               Retry
             </button>
+          ) : null}
+          {restartForbidden ? (
+            <p className="notice" data-testid="restart-forbidden-notice">
+              This recording stays offline. Tippy will not reopen or process it.
+            </p>
           ) : null}
           <button type="button" className="ghost" onClick={() => void onCancelActive()} disabled={resumeBusy || (!activeJob && !failedJob)}>
             Cancel
@@ -433,15 +464,10 @@ export function NewProjectView({
             onDragOver={(event) => event.preventDefault()}
             onDragLeave={() => setDragOver(false)}
             onDrop={(event) => {
+              // Visual-only. WebView2 DataTransfer does not expose OS paths; App.tsx
+              // getCurrentWebview().onDragDropEvent owns Explorer→window import (ED-018).
               event.preventDefault();
               setDragOver(false);
-              const file = event.dataTransfer.files?.[0];
-              const path = (file as File & { path?: string })?.path;
-              if (path) {
-                void startImport(path);
-              } else {
-                setLocalError("Drop a video file from Explorer, or choose Browse Files.");
-              }
             }}
           >
             <span className="new-project-drop-icon" aria-hidden="true">

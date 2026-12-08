@@ -178,3 +178,37 @@ describe("NewProjectView media-only completion", () => {
     await waitFor(() => expect(resume.disabled).toBe(false));
   });
 });
+
+describe("NewProjectView Explorer drop zone (ED-018)", () => {
+  it("does not treat empty WebView2 DataTransfer paths as import failure", () => {
+    const onImportPath = vi.fn(async () => undefined);
+    render(
+      <NewProjectView
+        phase="setup"
+        project={null}
+        jobs={[]}
+        error={null}
+        onImportPath={onImportPath}
+        onBrowse={async () => null}
+        onContinueBackground={() => undefined}
+        onCancelActive={noopAsync}
+        onPauseActive={noopAsync}
+        onResumeActive={noopAsync}
+        onRetryFailed={noopAsync}
+        onOpenHighlights={() => undefined}
+        onFindAiHighlights={noopAsync}
+        onOpenProject={() => undefined}
+        onOpenLibrary={() => undefined}
+        onOpenApprovals={() => undefined}
+        onConnectObs={() => undefined}
+        onSelectProject={() => undefined}
+      />,
+    );
+    const zone = screen.getByTestId("new-project-drop");
+    fireEvent.drop(zone, { dataTransfer: { files: [] } });
+    expect(onImportPath).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("Drop a video file from Explorer, or choose Browse Files."),
+    ).toBeNull();
+  });
+});
