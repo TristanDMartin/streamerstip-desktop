@@ -80,7 +80,7 @@ describe("LibraryView", () => {
       items: [{
         id: "encounter:fixture", kind: "encounter", title: "Source encounter",
         sourcePath: "/tmp/source.mp4", projectId: null, mediaId: null, width: null,
-        height: null, durationMs: 4000, favorite: false, trashedAt: null,
+        height: null, durationMs: 4000, sizeBytes: 50_000_000, favorite: false, trashedAt: null,
         createdAt: "2026-11-30T00:00:00.000Z", missing: false,
         thumbnailPath: "/tmp/frame.jpg",
         encounter: {
