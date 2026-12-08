@@ -27,9 +27,8 @@ jobs:
             os: ubuntu-24.04
           - name: windows
             os: windows-latest
-          # macos-14 ARM pool — avoid contending with test-build macos-latest
           - name: macos
-            os: macos-14
+            os: macos-latest
     steps:
       - uses: actions/checkout@v4
 

@@ -113,10 +113,11 @@ jobs:
 
             Import needs `ffmpeg` and `ffprobe` on PATH. This build does not bundle them.
 
-  # Sequential mac jobs on macos-latest: aarch64 first, then x64 cross-compile.
-  # Avoids scarce macos-13 and prevents aarch64 from starving behind a peer.
+  # Wait for windows/linux so Desktop check macos can claim macos-latest first.
+  # Then aarch64 → x64 sequentially on the same pool (no scarce macos-13).
   macos-aarch64:
     name: macos-aarch64
+    needs: build
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
