@@ -2481,6 +2481,39 @@ textarea:focus,
   position: relative;
   min-width: 0;
 }
+.timeline.studio-synced-timeline {
+  display: grid;
+  grid-template-columns: var(--track-meta-width, 140px) minmax(0, 1fr);
+  column-gap: var(--track-gap, 8px);
+  align-items: stretch;
+  cursor: ew-resize;
+}
+.timeline.studio-synced-timeline .timeline-ruler-gutter {
+  grid-column: 1;
+  min-height: 22px;
+}
+.timeline.studio-synced-timeline .timeline-ruler {
+  grid-column: 2;
+  padding: 2px 0;
+}
+.timeline.studio-synced-timeline .playhead-line {
+  /* Absolute over timeline; inline left starts after meta so needle never covers headers. */
+  grid-column: 1 / -1;
+}
+.timeline.studio-synced-timeline .track {
+  display: contents;
+}
+.timeline.studio-synced-timeline .track-meta {
+  grid-column: 1;
+  min-width: 0;
+  width: 100%;
+}
+.timeline.studio-synced-timeline .track-lane {
+  grid-column: 2;
+}
+.timeline.studio-synced-timeline .waveform {
+  grid-column: 2;
+}
 .playhead-line {
   position: absolute;
   top: 0;
@@ -2706,6 +2739,16 @@ textarea:focus,
   object-fit: cover;
   object-position: center;
   background: #000;
+}
+.preview-frame-v .editor-video.vertical-composition.layout-full,
+.preview-frame-v .editor-video.vertical-composition.layout-blurred {
+  object-fit: cover;
+  object-position: center center;
+}
+.preview-frame-v .editor-video.vertical-composition.layout-gameplay,
+.preview-frame-v .editor-video.vertical-composition.layout-gameplay-heavy {
+  object-fit: cover;
+  object-position: center 40%;
 }
 .preview-frame-h.crop-active .editor-video {
   /* Preview scaling stays contain; crop guides are composition overlays only. */

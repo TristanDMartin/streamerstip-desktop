@@ -30,6 +30,12 @@ import {
   type StudioAspect,
   type TrackFlagMap,
 } from "../lib/studioControls";
+import {
+  applySafeStudioLayout,
+  nextStudioLayout,
+  verticalObjectFit,
+  verticalObjectPosition,
+} from "../lib/studioLayout";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
@@ -76,8 +82,13 @@ export function EditorBoard({
   const media = project.media[0] ?? null;
   const videoRef = useRef<HTMLVideoElement>(null);
   const verticalVideoRef = useRef<HTMLVideoElement>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
+  const previewRequestTimer = useRef<number | null>(null);
+  const pendingPreviewMs = useRef<number | null>(null);
+  const pendingSeekMs = useRef<number | null>(null);
+  const scrubbing = useRef(false);
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
   useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
@@ -282,6 +293,33 @@ export function EditorBoard({
     }
   }
 
+  function schedulePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
+    if (options?.manual) {
+      if (previewRequestTimer.current != null) {
+        window.clearTimeout(previewRequestTimer.current);
+        previewRequestTimer.current = null;
+      }
+      void ensurePreviewWindow(sourceMs, options);
+      return;
+    }
+    pendingPreviewMs.current = sourceMs;
+    if (previewRequestTimer.current != null) {
+      window.clearTimeout(previewRequestTimer.current);
+    }
+    previewRequestTimer.current = window.setTimeout(() => {
+      previewRequestTimer.current = null;
+      const next = pendingPreviewMs.current;
+      pendingPreviewMs.current = null;
+      if (next != null) void ensurePreviewWindow(next);
+    }, 180);
+  }
+
+  useEffect(() => () => {
+    if (previewRequestTimer.current != null) {
+      window.clearTimeout(previewRequestTimer.current);
+    }
+  }, []);
+
   useEffect(() => {
     if (!media || !onRequestPreviewWindow) return;
     if (importPreparing) return;
@@ -294,7 +332,7 @@ export function EditorBoard({
     const sourceMs = clip
       ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
       : playhead;
-    void ensurePreviewWindow(sourceMs);
+    schedulePreviewWindow(sourceMs);
   }, [
     media?.mediaId,
     project.projectId,
@@ -312,7 +350,12 @@ export function EditorBoard({
     setPreviewBlocked("");
     setPreviewBusy(false);
     setNote("Preview ready — play, scrub, and seek; scrubbing outside this window loads the next segment.");
-  }, [managedPath]);
+    const resumeMs = pendingSeekMs.current;
+    if (resumeMs != null) {
+      pendingSeekMs.current = null;
+      window.requestAnimationFrame(() => seek(resumeMs));
+    }
+  }, [managedPath, media?.previewPath, media?.proxyPath]);
 
   useEffect(() => {
     if (audio) {
@@ -336,11 +379,12 @@ export function EditorBoard({
     setIsPlaying(false);
   }
 
-  function syncFollowerVideo(sourceSec: number, playing: boolean) {
+  function syncFollowerVideo(sourceSec: number, playing: boolean, force = false) {
     const follower = verticalVideoRef.current;
     if (!follower) return;
     follower.muted = true;
-    if (Math.abs(follower.currentTime - sourceSec) > 0.085) {
+    const delta = Math.abs(follower.currentTime - sourceSec);
+    if (force || delta > 0.03) {
       follower.currentTime = Math.max(0, sourceSec);
     }
     if (playing && follower.paused) {
@@ -348,6 +392,14 @@ export function EditorBoard({
     } else if (!playing && !follower.paused) {
       follower.pause();
     }
+  }
+
+  function applySharedClock(sourceSec: number, playing: boolean) {
+    const master = videoRef.current;
+    if (master && Math.abs(master.currentTime - sourceSec) > 0.01) {
+      master.currentTime = Math.max(0, sourceSec);
+    }
+    syncFollowerVideo(sourceSec, playing, true);
   }
 
   async function run(edit: TimelineEdit) {
@@ -396,7 +448,8 @@ export function EditorBoard({
       if (usesBoundedWindow && !previewWindowCovers(next.sourceInMs, previewWindowStartMs)) {
         video.pause();
         setIsPlaying(false);
-        void ensurePreviewWindow(next.sourceInMs);
+        pendingSeekMs.current = next.timelineInMs;
+        schedulePreviewWindow(next.sourceInMs);
         setPlayhead(next.timelineInMs);
         return;
       }
@@ -420,13 +473,11 @@ export function EditorBoard({
     const tick = () => {
       if (video.paused || video.ended) {
         setIsPlaying(false);
-        syncFollowerVideo(video.currentTime, false);
+        syncFollowerVideo(video.currentTime, false, true);
         return;
       }
-      if (!video.seeking) {
-        syncFrame.current(video);
-        syncFollowerVideo(video.currentTime, true);
-      }
+      syncFrame.current(video);
+      syncFollowerVideo(video.currentTime, true);
       playbackFrame.current = requestAnimationFrame(tick);
     };
     playbackFrame.current = requestAnimationFrame(tick);
@@ -440,7 +491,7 @@ export function EditorBoard({
         const sourceMs = clip
           ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
           : playhead;
-        void ensurePreviewWindow(sourceMs);
+        schedulePreviewWindow(sourceMs);
       }
       setNote(heavySource && !managedPath ? "Preparing preview before playback…" : "Preview is not ready yet.");
       return;
@@ -527,9 +578,10 @@ export function EditorBoard({
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  function seek(ms: number) {
+  function seek(ms: number, options?: { snap?: boolean }) {
+    const shouldSnap = options?.snap ?? snapEnabled;
     const threshold = Math.max(40, Math.round(12000 / Math.max(100, timelineZoom)));
-    const snapped = snapEnabled
+    const snapped = shouldSnap
       ? snapTimelineMs(ms, collectSnapPoints(clips, duration), threshold)
       : ms;
     const next = Math.max(0, Math.min(duration, snapped));
@@ -541,17 +593,55 @@ export function EditorBoard({
     const sourceMs = clip.sourceInMs + mapped - clip.timelineInMs;
     if (heavySource && !hasProxy) {
       if (!managedPath || (usesBoundedWindow && !previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS))) {
-        void ensurePreviewWindow(sourceMs);
+        pendingSeekMs.current = mapped;
+        schedulePreviewWindow(sourceMs);
         return;
       }
     }
-    const video = videoRef.current;
-    if (!video) return;
     const sourceSec = usesBoundedWindow
       ? sourceMsToPreviewTimeSec(sourceMs, previewWindowStartMs)
       : sourceMs / 1000;
-    video.currentTime = sourceSec;
-    syncFollowerVideo(sourceSec, isPlaying && !video.paused);
+    applySharedClock(sourceSec, isPlaying && !(videoRef.current?.paused ?? true));
+  }
+
+  function clientXToTimelineMs(clientX: number): number {
+    const root = timelineRef.current;
+    if (!root || duration <= 0) return playhead;
+    const rect = root.getBoundingClientRect();
+    const meta = 140;
+    const gap = 8;
+    const laneLeft = rect.left + meta + gap;
+    const laneWidth = Math.max(1, rect.width - meta - gap);
+    const ratio = Math.max(0, Math.min(1, (clientX - laneLeft) / laneWidth));
+    return Math.round(ratio * duration);
+  }
+
+  function startTimelineScrub(event: ReactPointerEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest(".track-meta, button, input, label, .track-icon")) return;
+    event.preventDefault();
+    scrubbing.current = true;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    seek(clientXToTimelineMs(event.clientX), { snap: snapEnabled });
+    const onMove = (moveEvent: PointerEvent) => {
+      if (!scrubbing.current) return;
+      seek(clientXToTimelineMs(moveEvent.clientX), { snap: false });
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      scrubbing.current = false;
+      try {
+        event.currentTarget.releasePointerCapture(upEvent.pointerId);
+      } catch {
+        /* already released */
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (snapEnabled) {
+        seek(clientXToTimelineMs(upEvent.clientX), { snap: true });
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   }
 
   if (!sequence) {
@@ -607,14 +697,19 @@ export function EditorBoard({
   ]
     .filter(Boolean)
     .join(" ");
-  const verticalPreview =
-    sequence.previewPath && previewOrigin
-      ? `${previewOrigin}/v/${encodeURIComponent(sequence.previewPath)}`
-      : preview;
-  const verticalUsesComposedPath = Boolean(sequence.previewPath && previewOrigin);
+  // Live dual-preview always shares the same managed source as horizontal so both
+  // panes show the same clock/source moment. Composed director exports stay optional.
+  const verticalPreview = preview;
   const realCaption =
     caption && !isPlaceholderCaption(caption.text) ? caption : null;
   const hasOverlayContent = (sequence.editor.overlayText.trim().length ?? 0) > 0;
+  const verticalFit = verticalObjectFit(composition);
+  const verticalPosition = verticalObjectPosition(composition);
+  const hasFacecamEvidence = Boolean(
+    composition.facecam.trim() ||
+      composition.cameraSource ||
+      savedProfile?.cameraBorder?.length,
+  );
 
   const toolbar = (
     <div className="editor-tools edit-clip-toolbar">
@@ -862,25 +957,27 @@ export function EditorBoard({
                   <div className={`edit-preview-pane vertical${canvasAspect === "9:16" ? " is-canvas" : ""}`}>
                     <div className="preview-frame-v">
                       {verticalPreview && media && trackFlags.v1.visible ? (
-                        verticalUsesComposedPath ? (
+                        preview ? (
                           <CompatibleVideo
                             ref={verticalVideoRef}
-                            sourcePath={sequence.previewPath!}
-                            className="editor-video vertical-composition"
+                            sourcePath={previewSourcePath}
+                            className={`editor-video vertical-composition layout-${composition.layout}`}
                             data-testid="editor-vertical-preview"
                             preload="none"
                             muted
                             src={verticalPreview}
-                          />
-                        ) : preview ? (
-                          <CompatibleVideo
-                            ref={verticalVideoRef}
-                            sourcePath={previewSourcePath}
-                            className="editor-video vertical-composition"
-                            data-testid="editor-vertical-preview"
-                            preload="none"
-                            muted
-                            src={preview}
+                            style={{
+                              objectFit: verticalFit,
+                              objectPosition: verticalPosition,
+                            }}
+                            onLoadedMetadata={(event) => {
+                              const sourceSec = event.currentTarget.currentTime;
+                              syncFollowerVideo(
+                                videoRef.current?.currentTime ?? sourceSec,
+                                isPlaying,
+                                true,
+                              );
+                            }}
                           />
                         ) : (
                           <div className="edit-preview-portrait-proxy" aria-hidden="true">
@@ -991,10 +1088,31 @@ export function EditorBoard({
                         <strong>Auto Edit</strong>
                         <span>Let Tippy cut, caption, and style your clip.</span>
                       </button>
-                      <button type="button" className="ai-feature-card purple" onClick={() =>
-                        void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}>
+                      <button
+                        type="button"
+                        className="ai-feature-card purple"
+                        data-testid="auto-layout"
+                        title="Cycle composition layouts for the vertical preview. Does not start AI analysis."
+                        onClick={() => {
+                          const nextLayout = nextStudioLayout(composition.layout);
+                          const result = applySafeStudioLayout(
+                            composition,
+                            nextLayout,
+                            hasFacecamEvidence,
+                          );
+                          setComposition(result.settings);
+                          setNote(result.note);
+                          if (canvasAspect !== "9:16") {
+                            void run({ op: "set_aspect", kind: "9:16" });
+                          }
+                        }}
+                      >
                         <strong>Auto Layout</strong>
-                        <span>Best format for each platform.</span>
+                        <span>
+                          {composition.layout === "blurred" || composition.layout === "full"
+                            ? "Safe fitted layout — vertical follows composition"
+                            : `Layout: ${composition.layout} — vertical updates live`}
+                        </span>
                       </button>
                       <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
                         onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
@@ -1141,14 +1259,31 @@ export function EditorBoard({
                     onChange={(event) => setTimelineZoom(event.currentTarget.valueAsNumber)} />
                 </label>
               </div>
-              <div className="timeline-ruler" aria-hidden="true">
-                {[0, 0.2, 0.4, 0.6, 0.8, 1].map((ratio) => (
-                  <span key={ratio}>{formatDuration(Math.round(duration * ratio))}</span>
-                ))}
-              </div>
               <div className="timeline-scroll" style={{ height: timelineHeight }} data-testid="timeline">
-                <div className="timeline" style={{ minWidth: `${timelineZoom}%` }}>
-                  <div className="playhead-line" style={{ left: `${duration ? (playhead / duration) * 100 : 0}%` }} />
+                <div
+                  ref={timelineRef}
+                  className="timeline studio-synced-timeline"
+                  style={{
+                    minWidth: `${timelineZoom}%`,
+                    ["--playhead-frac" as string]: duration ? playhead / duration : 0,
+                    ["--track-meta-width" as string]: "140px",
+                    ["--track-gap" as string]: "8px",
+                  }}
+                  onPointerDown={startTimelineScrub}
+                >
+                  <div className="timeline-ruler-gutter" aria-hidden="true" />
+                  <div className="timeline-ruler" aria-hidden="true">
+                    {[0, 0.2, 0.4, 0.6, 0.8, 1].map((ratio) => (
+                      <span key={ratio}>{formatDuration(Math.round(duration * ratio))}</span>
+                    ))}
+                  </div>
+                  <div
+                    className="playhead-line"
+                    data-testid="timeline-playhead"
+                    style={{
+                      left: `calc(var(--track-meta-width) + var(--track-gap) + (100% - var(--track-meta-width) - var(--track-gap)) * var(--playhead-frac))`,
+                    }}
+                  />
                   <TrackLane
                     label="Text / Stickers"
                     tone="overlay"
