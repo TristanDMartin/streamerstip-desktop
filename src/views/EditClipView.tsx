@@ -30,46 +30,25 @@ interface EditClipViewProps {
 
 const AI_FEATURES = [
   {
-    id: "auto-edit",
-    title: "Auto Edit",
-    detail: "Let Tippy cut, caption, and style your clip.",
-    tone: "hero",
-    supported: false,
-  },
-  {
     id: "auto-layout",
     title: "Auto Layout",
-    detail: "Best format for each platform.",
+    detail: "Cycle safe vertical layouts after import.",
     tone: "purple",
     supported: true,
   },
   {
-    id: "remove-silence",
-    title: "Remove Silence",
-    detail: "Cut dead air & keep the action.",
+    id: "ripple-delete",
+    title: "Ripple Delete",
+    detail: "Remove a clip and close the gap.",
     tone: "blue",
     supported: true,
   },
   {
-    id: "title-hook",
-    title: "Title Hook",
-    detail: "Generate attention-grabbing titles.",
+    id: "text-overlay",
+    title: "Text Overlay",
+    detail: "Place on-screen text on the timeline.",
     tone: "teal",
     supported: true,
-  },
-  {
-    id: "censor",
-    title: "Censor Words",
-    detail: "Blur or bleep profanity.",
-    tone: "sky",
-    supported: false,
-  },
-  {
-    id: "more-ai",
-    title: "More AI Tools",
-    detail: "Audio cleanup, highlights, and more.",
-    tone: "more",
-    supported: false,
   },
 ] as const;
 
@@ -228,9 +207,6 @@ function EmptyStudioBoard({
               </button>
               <button type="button" className="ghost" disabled>
                 Delete
-              </button>
-              <button type="button" className="ghost" disabled>
-                Duplicate
               </button>
               <label className="timeline-zoom-label">
                 Zoom

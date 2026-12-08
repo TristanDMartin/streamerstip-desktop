@@ -1172,10 +1172,6 @@ export function EditorBoard({
                     <p className="section-label">AI Features</p>
                     <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
                     <div className="ai-feature-cards ai-feature-grid">
-                      <button type="button" className="ai-feature-card hero" disabled title="Not available in this build">
-                        <strong>Auto Edit</strong>
-                        <span>Let Tippy cut, caption, and style your clip.</span>
-                      </button>
                       <button
                         type="button"
                         className="ai-feature-card purple"
@@ -1202,19 +1198,26 @@ export function EditorBoard({
                             : `Layout: ${composition.layout} — vertical updates live`}
                         </span>
                       </button>
-                      <button type="button" className="ai-feature-card blue" disabled={selected?.track !== "v1"}
-                        onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}>
-                        <strong>Remove Silence</strong>
-                        <span>Cut dead air & keep the action.</span>
+                      <button
+                        type="button"
+                        className="ai-feature-card blue"
+                        data-testid="ripple-delete"
+                        disabled={selected?.track !== "v1"}
+                        title="Ripple-delete the selected gameplay clip"
+                        onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}
+                      >
+                        <strong>Ripple Delete</strong>
+                        <span>Remove the selected clip and close the gap.</span>
                       </button>
-                      <button type="button" className="ai-feature-card teal"
-                        onClick={() => void run({ op: "set_overlay", text: overlayText || "Title hook", startMs: overlayStart, endMs: overlayEnd })}>
-                        <strong>Title Hook</strong>
-                        <span>Generate attention-grabbing titles.</span>
-                      </button>
-                      <button type="button" className="ai-feature-card sky" disabled title="Not available in this build">
-                        <strong>Censor Words</strong>
-                        <span>Blur or bleep profanity.</span>
+                      <button
+                        type="button"
+                        className="ai-feature-card teal"
+                        data-testid="text-overlay"
+                        title="Apply a text overlay on the timeline"
+                        onClick={() => void run({ op: "set_overlay", text: overlayText || "Title", startMs: overlayStart, endMs: overlayEnd })}
+                      >
+                        <strong>Text Overlay</strong>
+                        <span>Place on-screen text on the current range.</span>
                       </button>
                       {onFindAiHighlights && project.moments.length === 0 ? (
                         <button
@@ -1238,12 +1241,7 @@ export function EditorBoard({
                           <strong>{findAiBusy ? "Starting…" : "Find AI Highlights"}</strong>
                           <span>Optional analysis — never auto-starts; Guard always applies.</span>
                         </button>
-                      ) : (
-                        <button type="button" className="ai-feature-card more" disabled title="Not available in this build">
-                          <strong>More AI Tools</strong>
-                          <span>Audio cleanup, highlights, and more.</span>
-                        </button>
-                      )}
+                      ) : null}
                     </div>
                   </>
                 ) : null}
@@ -1335,9 +1333,6 @@ export function EditorBoard({
                 >
                   Delete
                 </button>
-                <button type="button" className="ghost" disabled title="Duplicate is not available in this build">
-                  Duplicate
-                </button>
                 <button type="button" className="ghost" data-testid="undo-edit" onClick={() => void run({ op: "undo" })}>Undo</button>
                 <button type="button" className="ghost" disabled={!sequence.editor.redo?.length}
                   onClick={() => void run({ op: "redo" })}>Redo</button>
@@ -1347,7 +1342,12 @@ export function EditorBoard({
                     onChange={(event) => setTimelineZoom(event.currentTarget.valueAsNumber)} />
                 </label>
               </div>
-              <div className="timeline-scroll" style={{ height: timelineHeight }} data-testid="timeline">
+              <div
+                className="timeline-scroll"
+                style={{ height: timelineHeight }}
+                data-testid="timeline"
+                onPointerDown={startTimelineScrub}
+              >
                 <div
                   ref={timelineRef}
                   className="timeline studio-synced-timeline"
@@ -1357,7 +1357,6 @@ export function EditorBoard({
                     ["--track-meta-width" as string]: "140px",
                     ["--track-gap" as string]: "8px",
                   }}
-                  onPointerDown={startTimelineScrub}
                 >
                   <div className="timeline-ruler-gutter" aria-hidden="true" />
                   <div className="timeline-ruler" aria-hidden="true">
