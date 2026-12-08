@@ -58,6 +58,11 @@ import {
   isMediaOnlyImportJobSet,
 } from "./lib/mediaOnlyImport";
 import { isJobActive } from "./lib/processingStages";
+import {
+  clearLastProjectId,
+  readLastProjectId,
+  writeLastProjectId,
+} from "./lib/lastProject";
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
@@ -172,6 +177,22 @@ export function App() {
       try {
         const [nextMeta] = await Promise.all([getAppMeta(), refreshWorkspace()]);
         setMeta(nextMeta);
+        // ED-016: restore last opened project into the studio on cold start.
+        const lastProjectId = readLastProjectId();
+        if (lastProjectId && routeRef.current.name === "home") {
+          try {
+            const opened = await openProject(lastProjectId);
+            setProject(opened);
+            writeLastProjectId(opened.projectId);
+            setRoute(
+              opened.moments.length > 0
+                ? { name: "project", projectId: opened.projectId }
+                : { name: "home" },
+            );
+          } catch {
+            clearLastProjectId();
+          }
+        }
         unlisten = await onTippyEvent(() => {
           window.clearTimeout(timer);
           timer = window.setTimeout(() => {
@@ -200,6 +221,12 @@ export function App() {
       unlisten?.();
     };
   }, [refreshOpenProject, refreshWorkspace]);
+
+  useEffect(() => {
+    if (project?.projectId) {
+      writeLastProjectId(project.projectId);
+    }
+  }, [project?.projectId]);
 
   useEffect(() => {
     const active = jobs.some((job) => {
@@ -252,6 +279,7 @@ export function App() {
     try {
       const opened = await openProject(projectId);
       setProject(opened);
+      writeLastProjectId(opened.projectId);
       setRoute(
         opened.moments.length > 0
           ? { name: "project", projectId }
