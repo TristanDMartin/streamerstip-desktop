@@ -765,10 +765,12 @@ export function App() {
             <TippyActivityCenter
               jobs={jobs}
               projects={projects}
+              preferredProjectId={project?.projectId ?? null}
               collapsed={navCollapsed}
               guard={tippyGuard.snapshot}
               emergency={tippyGuard.emergency}
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
+              onOpenProject={(projectId) => void handleOpen(projectId)}
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
               onAskTippy={() => setRoute({ name: "tippy" })}

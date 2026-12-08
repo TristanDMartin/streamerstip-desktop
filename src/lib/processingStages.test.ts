@@ -6,6 +6,8 @@ import {
   activityStatusLabel,
   computeElapsedMs,
   estimateEtaMs,
+  isMediaFoundationJobSet,
+  leadActiveJob,
   summarizeProjectJobs,
 } from "./processingStages";
 import type { Job, JobListItem } from "../types";
@@ -108,5 +110,58 @@ describe("processingStages", () => {
     expect(summary.tone).toBe("recovery");
     expect(summary.percent).toBeNull();
     expect(summary.statusLabel).toBe("Recovery — waiting for you");
+  });
+
+  it("prefers preferred project over stale failed jobs from another import", () => {
+    const jobs: JobListItem[] = [
+      {
+        jobId: "old-fail",
+        projectId: "huge",
+        projectName: "2026-10-15 22-00-21",
+        jobType: "create_preview_window",
+        state: "failed",
+        progress: 0,
+        error: "unknown action create_preview_window",
+        message: "failed",
+      },
+      {
+        jobId: "fp10-run",
+        projectId: "fp10",
+        projectName: "fp10-10m-gameplay-commentary",
+        jobType: "probe_media",
+        state: "running",
+        progress: 0.4,
+        error: null,
+        message: "Probing",
+      },
+    ];
+    expect(leadActiveJob(jobs)?.projectId).toBe("fp10");
+    expect(leadActiveJob(jobs, "fp10")?.projectId).toBe("fp10");
+    expect(leadActiveJob(jobs, "fp10")?.jobType).toBe("probe_media");
+  });
+
+  it("treats media-only foundation jobs as editor-ready, not highlights", () => {
+    expect(
+      isMediaFoundationJobSet([
+        { jobType: "probe_media" },
+        { jobType: "create_thumbnail" },
+        { jobType: "create_preview_window" },
+      ]),
+    ).toBe(true);
+    expect(
+      isMediaFoundationJobSet([
+        { jobType: "probe_media" },
+        { jobType: "scout_moments" },
+      ]),
+    ).toBe(false);
+  });
+
+  it("includes create_preview_window in preparing stage", () => {
+    const stages = buildStagesFromJobs([
+      { type: "probe_media", state: "completed" },
+      { type: "create_thumbnail", state: "completed" },
+      { type: "create_preview_window", state: "running" },
+    ]);
+    expect(stages.find((stage) => stage.id === "preparing")?.status).toBe("active");
   });
 });

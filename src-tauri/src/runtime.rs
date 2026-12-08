@@ -876,6 +876,52 @@ mod tests {
     }
 
     #[test]
+    fn desktop_engine_action_contract_registers_preview_window() {
+        // ED-027: plan_preview_window_on_demand must authorize; missing registry →
+        // "unknown action create_preview_window" and dead bounded preview (ED-001).
+        for plan in [
+            plan_import_media_only(),
+            plan_preview_window_on_demand(),
+            plan_proxy_on_demand(),
+        ] {
+            for node in plan {
+                let (decision, reason) = authorize(&node.action_id, PrivacyMode::LocalFirst);
+                assert!(
+                    matches!(decision, PermissionDecision::Allowed | PermissionDecision::NeedsApproval),
+                    "action {} denied: {reason}",
+                    node.action_id
+                );
+                assert!(
+                    !reason.contains("unknown action"),
+                    "action {} missing from actions registry",
+                    node.action_id
+                );
+            }
+        }
+        let (decision, reason) = authorize("create_preview_window", PrivacyMode::LocalFirst);
+        assert_eq!(decision, PermissionDecision::Allowed);
+        assert!(reason.is_empty());
+    }
+
+    #[test]
+    fn enqueue_preview_window_does_not_fail_unknown_action() {
+        let mut project = Project::create("Preview", "owner_1");
+        Orchestrator.enqueue(
+            &mut project,
+            "media_1",
+            &plan_preview_window_on_demand(),
+        );
+        let job = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "create_preview_window")
+            .expect("preview window job");
+        assert_ne!(job.state, JobState::Failed);
+        assert!(job.error.as_deref().unwrap_or("").is_empty());
+        assert_eq!(job.state, JobState::Queued);
+    }
+
+    #[test]
     fn commit_headroom_pauses_probe_too() {
         let mut project = Project::create("Huge", "owner_1");
         Orchestrator.enqueue(&mut project, "media_1", &plan_import());

@@ -341,7 +341,7 @@ export function useTippyGuard(input: {
     };
   }, [applyBackend, clearActionTimer, refreshRecoveryClaims]);
 
-  const lead = leadActiveJob(input.jobs);
+  const lead = leadActiveJob(input.jobs, input.project?.projectId ?? null);
   const summary = lead
     ? summarizeProjectJobs(
         lead.projectId,

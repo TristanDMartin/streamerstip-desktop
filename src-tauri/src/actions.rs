@@ -195,6 +195,18 @@ const ACTIONS: &[ActionDefinition] = &[
         "delete_derived_file",
     ),
     action(
+        "create_preview_window",
+        "Create preview window",
+        "{\"type\":\"object\",\"required\":[\"mediaId\",\"startMs\",\"windowMs\"]}",
+        "{\"type\":\"object\",\"required\":[\"previewPath\"]}",
+        "project_owner",
+        CostClass::FreeLocal,
+        true,
+        false,
+        false,
+        "delete_derived_file",
+    ),
+    action(
         "detect_silence",
         "Detect silence",
         "{\"type\":\"object\",\"required\":[\"mediaId\"]}",
@@ -416,6 +428,7 @@ mod tests {
             "normalize_audio",
             "create_export",
             "create_thumbnail",
+            "create_preview_window",
             "create_title_options",
             "create_description",
             "create_content_plan",
@@ -428,5 +441,13 @@ mod tests {
             assert!(!action.permissions.is_empty());
             assert!(!action.undo_strategy.is_empty());
         }
+    }
+
+    #[test]
+    fn preview_window_action_is_local_and_auto_allowed() {
+        let action = find("create_preview_window").expect("create_preview_window registered");
+        assert!(action.local_capable);
+        assert!(!action.requires_approval);
+        assert_eq!(action.cost_class, CostClass::FreeLocal);
     }
 }

@@ -8,6 +8,7 @@ pub fn explanation_for(action_id: &str) -> &'static str {
         "create_proxy" => "Making a lighter copy so the preview stays smooth.",
         "extract_audio" => "Pulling the sound so Tippy can hear the stream.",
         "create_thumbnail" => "Grabbing a still so this video is easy to recognize.",
+        "create_preview_window" => "Building a short preview window so playback stays light.",
         "detect_scenes" => "Noting where the picture changes.",
         "detect_silence" => "Finding quiet stretches that can come out of a Short.",
         "transcribe_media" => "Writing down what was said, with timestamps.",
