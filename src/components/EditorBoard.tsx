@@ -785,8 +785,10 @@ export function EditorBoard({
               </div>
             </div>
             <aside className="edit-utility-rail" aria-label="Contextual tools">
-              {["AI", "Captions", "Layouts", "Elements", "Effects", "Brand"].map((label) => (
-                <button key={label} type="button" className="ghost" disabled title={label}>{label.slice(0, 2)}</button>
+              {(["AI", "Captions", "Layouts"] as const).map((label) => (
+                <button key={label} type="button" className="ghost" disabled title={label}>
+                  {label.slice(0, 2)}
+                </button>
               ))}
             </aside>
           </div>
