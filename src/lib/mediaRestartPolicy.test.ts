@@ -47,7 +47,6 @@ describe("mediaRestartPolicy", () => {
     expect(
       projectMediaForbidsRestart({
         sourceBytes: 39_958_540_642,
-        durationMs: 7_609_115,
         jobs: [],
       }),
     ).toBe(true);
@@ -57,7 +56,6 @@ describe("mediaRestartPolicy", () => {
     expect(
       projectMediaForbidsRestart({
         sourceBytes: 2_642_027_471,
-        durationMs: 600_000,
         jobs: [{ mediaId: "m1", state: "failed", message: "preview window failed" }],
         mediaId: "m1",
       }),
