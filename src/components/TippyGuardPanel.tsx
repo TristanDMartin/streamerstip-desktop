@@ -118,6 +118,21 @@ export function TippyGuardPanel({
               </dd>
             </div>
             <div>
+              <dt>Containment verified</dt>
+              <dd data-testid="tippy-guard-containment-verified">
+                {snapshot?.containmentVerified ? "Yes" : "No"}
+              </dd>
+            </div>
+            <div>
+              <dt>Commit %</dt>
+              <dd data-testid="tippy-guard-commit">
+                {(() => {
+                  const commit = (snapshot?.readings ?? []).find((r) => r.label === "Commit");
+                  return commit?.measured ? commit.value : "Not measured";
+                })()}
+              </dd>
+            </div>
+            <div>
               <dt>AI provider</dt>
               <dd data-testid="tippy-guard-provider">
                 {snapshot?.activeAiProvider ?? "Not measured"}

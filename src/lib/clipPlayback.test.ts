@@ -84,6 +84,7 @@ describe("isHeavyLibraryPreviewSource", () => {
       isHeavyLibraryPreviewSource({
         kind: "original",
         durationMs: 31 * 60 * 1000,
+        sizeBytes: 1_000_000_000,
       }),
     ).toBe(true);
     expect(
@@ -96,6 +97,7 @@ describe("isHeavyLibraryPreviewSource", () => {
       isHeavyLibraryPreviewSource({
         kind: "original",
         durationMs: 10 * 60 * 1000,
+        sizeBytes: 500_000_000,
       }),
     ).toBe(false);
     expect(
@@ -103,6 +105,29 @@ describe("isHeavyLibraryPreviewSource", () => {
         kind: "original",
         durationMs: 10 * 60 * 1000,
         sizeBytes: 8_000_000_000,
+      }),
+    ).toBe(true);
+  });
+
+  it("fails closed when original size is unknown (PERF-002)", () => {
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 10 * 60 * 1000,
+      }),
+    ).toBe(true);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 10 * 60 * 1000,
+        sizeBytes: 0,
+      }),
+    ).toBe(true);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "recording",
+        durationMs: 60_000,
+        sizeBytes: null,
       }),
     ).toBe(true);
   });

@@ -442,7 +442,8 @@ export function App() {
           const opened = await openProject(projectId);
           if (routeRef.current === previous) {
             setProject(opened);
-            setRoute({ name: "project", projectId });
+            // One studio entry path: land on home so auto bounded preview runs (ED-006).
+            setRoute({ name: "home" });
           }
         }
       })().catch((err: unknown) => setError(String(err))).finally(() => {
@@ -852,6 +853,12 @@ export function App() {
               projectId={project?.projectId ?? null}
               projectMedia={project?.media ?? []}
               initialFilter={route.filter}
+              onOpenHighlight={async (itemId, version) => {
+                const opened = await projectFromHighlight(itemId, version);
+                setProject(opened);
+                setRoute({ name: "home" });
+                await refreshWorkspace();
+              }}
             />
           ) : null}
           {route.name === "placeholder" ? (

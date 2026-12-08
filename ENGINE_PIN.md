@@ -3,11 +3,12 @@
 | Field | Value |
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
-| Branch | `cursor/tippy-guard-scanner-p0-cb23` |
-| **Commit SHA** | `0a75dae6f7a95047580b07c22734555097f749b2` |
+| Branch | `cursor/tippy-guard-scanner-p0-cb23` (PR [#96](https://github.com/TristanDMartin/streamerstipReact/pull/96)) |
+| **Commit SHA** | `8ed05a12d64781f146fe07b39170d21fc5a8f65d` |
 | Local checkout | `E:\tippy-vod-guard` (Preview `tippy-runtime/engine` junction) |
 
-`scripts/windows/provision-canonical-runtime.ps1` refuses to stage if HEAD ≠ this SHA.
+`scripts/windows/provision-canonical-runtime.ps1` refuses to stage if HEAD ≠ this SHA.  
+`scripts/windows/Invoke-TippyFp10Acceptance.ps1` expects the same SHA.
 
 ## Remaining local-file dependencies (documented packaging gap)
 

@@ -116,7 +116,16 @@ export function ProjectView({
         </div>
       </header>
       {!engineReady ? <p className="banner">{engineMessage}</p> : null}
-      <EditorBoard key={project.projectId} project={project} previewOrigin={previewOrigin} onEdit={onEdit} onExportAssembly={onExportAssembly} studio />
+      <EditorBoard
+        key={project.projectId}
+        project={project}
+        previewOrigin={previewOrigin}
+        onEdit={onEdit}
+        onExportAssembly={onExportAssembly}
+        onRequestPreviewWindow={onRequestPreviewWindow}
+        onRequestPlaybackProxy={onRequestPlaybackProxy}
+        studio
+      />
       <TeamBoard
         jobs={project.jobs}
         onPause={(jobId) => void onPauseJob(jobId)}
