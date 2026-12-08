@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - cursor/obs-replay-prototype-a23e
+      - cursor/m1-m2-closure-heavy-dnd-5aad
+      - cursor/t2-followup-clips-5aad
 
 permissions:
   contents: read
