@@ -24,8 +24,10 @@ import {
   STUDIO_ASPECTS,
   collectSnapPoints,
   isPlaceholderCaption,
+  isVideoTrackId,
   normalizeStudioAspect,
   readTrackFlags,
+  resolvePrimaryVideoClips,
   snapTimelineMs,
   type StudioAspect,
   type TrackFlagMap,
@@ -135,8 +137,7 @@ export function EditorBoard({
   }, [sequence?.sequenceId, sequence?.editor.overlayText, sequence?.editor.overlayStartMs, sequence?.editor.overlayEndMs]);
 
   const clips = sequence?.editor.clips ?? [];
-  const primaryClips = clips.filter((clip) => clip.track === "v1" && clip.sourceOutMs > clip.sourceInMs)
-    .sort((a, b) => a.timelineInMs - b.timelineInMs);
+  const primaryClips = resolvePrimaryVideoClips(clips);
   const [exporting, setExporting] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
@@ -182,7 +183,8 @@ export function EditorBoard({
   );
   const selected =
     clips.find((clip) => clip.clipId === selectedId) ??
-    clips.find((clip) => clip.track === "v1") ??
+    primaryClips[0] ??
+    clips.find((clip) => isVideoTrackId(clip.track)) ??
     null;
   const sourceDuration = project.media.find((item) => item.mediaId === selected?.mediaId)?.probe?.durationMs ?? 0;
   const earliestStart = selected ? Math.max(0, selected.sourceInMs - selected.timelineInMs) : 0;
@@ -497,7 +499,10 @@ export function EditorBoard({
       return;
     }
     if (video.paused) {
-      if (primaryClips.length === 0) return;
+      if (primaryClips.length === 0) {
+        setNote("No playable video clip on the timeline — Undo a V1 delete, or import again into a new project.");
+        return;
+      }
       if (playhead >= clipEnd(primaryClips.at(-1)!)) seek(0);
       video.muted = composition.audioMuted || volume <= 0;
       video.volume = volume;

@@ -4,6 +4,7 @@ import {
   collectSnapPoints,
   isPlaceholderCaption,
   normalizeStudioAspect,
+  resolvePrimaryVideoClips,
   snapTimelineMs,
 } from "./studioControls";
 
@@ -32,5 +33,18 @@ describe("studioControls", () => {
     expect(isPlaceholderCaption("Caption")).toBe(true);
     expect(isPlaceholderCaption("  ")).toBe(true);
     expect(isPlaceholderCaption("Real line")).toBe(false);
+  });
+
+  it("prefers V1 for playback but falls back to other video tracks", () => {
+    const clips = [
+      { track: "v2", sourceInMs: 100, sourceOutMs: 500, timelineInMs: 100 },
+      { track: "a1", sourceInMs: 0, sourceOutMs: 500, timelineInMs: 0 },
+      { track: "v1", sourceInMs: 0, sourceOutMs: 400, timelineInMs: 0 },
+    ];
+    expect(resolvePrimaryVideoClips(clips).map((c) => c.track)).toEqual(["v1"]);
+    expect(
+      resolvePrimaryVideoClips(clips.filter((c) => c.track !== "v1")).map((c) => c.track),
+    ).toEqual(["v2"]);
+    expect(resolvePrimaryVideoClips(clips.filter((c) => c.track === "a1"))).toEqual([]);
   });
 });

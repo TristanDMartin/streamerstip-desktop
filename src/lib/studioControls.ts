@@ -94,3 +94,22 @@ export function isPlaceholderCaption(text: string | null | undefined): boolean {
   const value = (text ?? "").trim();
   return value.length === 0 || value === "Caption";
 }
+
+export function isVideoTrackId(track: string | null | undefined): boolean {
+  return Boolean(track && /^v\d+$/i.test(track));
+}
+
+/**
+ * Playback follows V1 when present. If V1 was deleted/trimmed away, fall back to
+ * other video tracks so Play is never a silent no-op (ED-019).
+ */
+export function resolvePrimaryVideoClips<
+  T extends { track: string; sourceInMs: number; sourceOutMs: number; timelineInMs: number },
+>(clips: readonly T[]): T[] {
+  const playable = clips
+    .filter((clip) => isVideoTrackId(clip.track) && clip.sourceOutMs > clip.sourceInMs)
+    .slice()
+    .sort((a, b) => a.timelineInMs - b.timelineInMs);
+  const v1 = playable.filter((clip) => clip.track === "v1");
+  return v1.length > 0 ? v1 : playable;
+}
