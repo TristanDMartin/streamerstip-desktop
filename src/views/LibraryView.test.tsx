@@ -74,6 +74,34 @@ describe("LibraryView", () => {
     expect(screen.getByTestId("library-item-lib_1")).toBeTruthy();
   });
 
+  it("opens linked project from an original via Open in editor", async () => {
+    const onOpenProject = vi.fn();
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [{
+        id: "lib_orig_open",
+        kind: "original",
+        title: "fp10-10m-gameplay-commentary.mp4",
+        sourcePath: "E:\\Tippy-Test-Media\\t3-fixtures\\fp10-10m-gameplay-commentary.mp4",
+        projectId: "proj_fp10",
+        mediaId: "media_1",
+        width: 1920,
+        height: 1080,
+        durationMs: 600000,
+        sizeBytes: 2_642_027_471,
+        favorite: false,
+        trashedAt: null,
+        createdAt: "2026-12-07T00:28:43.000Z",
+        missing: false,
+      }],
+    });
+    render(<LibraryView onOpenProject={onOpenProject} />);
+    expect(await screen.findByTestId("library-item-lib_orig_open")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("library-open-in-editor"));
+    expect(onOpenProject).toHaveBeenCalledWith("proj_fp10");
+  });
+
   it("never shows Delete forever for a trashed original source recording", async () => {
     vi.mocked(listLibrary).mockResolvedValue({
       folders: [],

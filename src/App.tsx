@@ -146,9 +146,11 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [seek, setSeek] = useState<{ ms: number; token: number } | null>(null);
   const routeRef = useRef(route);
+  const projectIdRef = useRef<string | null>(null);
   const workspaceGen = useRef(0);
   const projectGen = useRef(0);
   routeRef.current = route;
+  projectIdRef.current = project?.projectId ?? null;
   const tippyGuard = useTippyGuard({ jobs, project });
 
   const refreshWorkspace = useCallback(async () => {
@@ -177,18 +179,14 @@ export function App() {
       try {
         const [nextMeta] = await Promise.all([getAppMeta(), refreshWorkspace()]);
         setMeta(nextMeta);
-        // ED-016: restore last opened project into the studio on cold start.
+        // ED-016: restore last opened project into Home studio on cold start.
         const lastProjectId = readLastProjectId();
         if (lastProjectId && routeRef.current.name === "home") {
           try {
             const opened = await openProject(lastProjectId);
             setProject(opened);
             writeLastProjectId(opened.projectId);
-            setRoute(
-              opened.moments.length > 0
-                ? { name: "project", projectId: opened.projectId }
-                : { name: "home" },
-            );
+            setRoute({ name: "home" });
           } catch {
             clearLastProjectId();
           }
@@ -207,6 +205,15 @@ export function App() {
             }
             if (current.name === "new-project" && current.projectId) {
               void refreshOpenProject(current.projectId).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err));
+              });
+            }
+            // ED-017: Home/edit-clip studio must refresh while probe/preview jobs complete.
+            if (
+              (current.name === "home" || current.name === "edit-clip") &&
+              projectIdRef.current
+            ) {
+              void refreshOpenProject(projectIdRef.current).catch((err: unknown) => {
                 setError(err instanceof Error ? err.message : String(err));
               });
             }
@@ -253,6 +260,12 @@ export function App() {
       if (current.name === "new-project" && current.projectId) {
         void refreshOpenProject(current.projectId);
       }
+      if (
+        (current.name === "home" || current.name === "edit-clip") &&
+        projectIdRef.current
+      ) {
+        void refreshOpenProject(projectIdRef.current);
+      }
     }, 1000);
     return () => window.clearInterval(timer);
   }, [jobs, refreshOpenProject, refreshWorkspace]);
@@ -280,11 +293,8 @@ export function App() {
       const opened = await openProject(projectId);
       setProject(opened);
       writeLastProjectId(opened.projectId);
-      setRoute(
-        opened.moments.length > 0
-          ? { name: "project", projectId }
-          : { name: "home" },
-      );
+      // MED-001 / ED-006: Library + Projects open land in Home studio (bounded preview path).
+      setRoute({ name: "home" });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -464,15 +474,14 @@ export function App() {
         const name = paths[0].split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
         const projectId = previous.name === "project" ? previous.projectId : (await createProject(name)).projectId;
         for (const path of paths) await importVideo(projectId, path);
+        // ED-018: always bind the imported project to Home studio even if route changed mid-drop.
         if (previous.name === "project") {
           await refreshOpenProject(projectId);
-        } else if (routeRef.current === previous) {
+          setRoute({ name: "home" });
+        } else {
           const opened = await openProject(projectId);
-          if (routeRef.current === previous) {
-            setProject(opened);
-            // One studio entry path: land on home so auto bounded preview runs (ED-006).
-            setRoute({ name: "home" });
-          }
+          setProject(opened);
+          setRoute({ name: "home" });
         }
       })().catch((err: unknown) => setError(String(err))).finally(() => {
         importingDrop.current = false;
@@ -889,6 +898,7 @@ export function App() {
                 setRoute({ name: "home" });
                 await refreshWorkspace();
               }}
+              onOpenProject={(id) => void handleOpen(id)}
             />
           ) : null}
           {route.name === "placeholder" ? (

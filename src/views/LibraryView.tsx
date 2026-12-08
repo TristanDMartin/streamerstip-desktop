@@ -54,6 +54,8 @@ interface LibraryViewProps {
   initialFilter?: LibraryFilter;
   highlights?: boolean;
   onOpenHighlight?: (itemId: string, version: string | null) => Promise<void>;
+  /** Open a linked project in the studio (originals / indexed media). */
+  onOpenProject?: (projectId: string) => void;
 }
 
 function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragData> {
@@ -66,7 +68,7 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false, onOpenHighlight }: LibraryViewProps) {
+export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false, onOpenHighlight, onOpenProject }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -525,7 +527,15 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   showEvidence={highlights}
                   useApprovedRange={filter === "approved"}
                   folders={folders}
-                  onOpenEditor={onOpenHighlight ? (version) => run(() => onOpenHighlight(item.id, version)) : undefined}
+                  onOpenEditor={
+                    item.encounter && onOpenHighlight
+                      ? (version) => run(() => onOpenHighlight(item.id, version))
+                      : !item.encounter && item.projectId && onOpenProject
+                        ? async () => {
+                            onOpenProject(item.projectId!);
+                          }
+                        : undefined
+                  }
                   onSaveBounds={(bounds) => run(() => saveHighlightBounds(item.id, bounds))}
                   onFeedback={(action) => run(() => recordHighlightFeedback(item.id, action))}
                   onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
@@ -1042,6 +1052,18 @@ function LibraryCard({
               }
             }}>{version.label}</button>
           ))}
+        </div>
+      )}
+      {!encounter && onOpenEditor && !trashed && (
+        <div onClick={(event) => event.stopPropagation()}>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="library-open-in-editor"
+            onClick={() => void onOpenEditor(null)}
+          >
+            Open in editor
+          </button>
         </div>
       )}
       <p className="notice library-path" title={item.sourcePath}>
