@@ -6,6 +6,7 @@ import {
   activityStatusLabel,
   computeElapsedMs,
   estimateEtaMs,
+  groupActiveProjects,
   isMediaFoundationJobSet,
   leadActiveJob,
   summarizeProjectJobs,
@@ -138,6 +139,36 @@ describe("processingStages", () => {
     expect(leadActiveJob(jobs)?.projectId).toBe("fp10");
     expect(leadActiveJob(jobs, "fp10")?.projectId).toBe("fp10");
     expect(leadActiveJob(jobs, "fp10")?.jobType).toBe("probe_media");
+  });
+
+  it("never treats failed or cancelled jobs as Activity-active or lead (ED-031)", () => {
+    const jobs: JobListItem[] = [
+      {
+        jobId: "old-fail",
+        projectId: "huge",
+        projectName: "2026-10-15 22-00-21",
+        jobType: "create_preview_window",
+        state: "failed",
+        progress: 0,
+        error: "unknown action create_preview_window",
+        message: "failed",
+      },
+      {
+        jobId: "old-cancel",
+        projectId: "huge",
+        projectName: "2026-10-15 22-00-21",
+        jobType: "create_preview_window",
+        state: "cancelled",
+        progress: 0,
+        error: null,
+        message: "Cancelled — forbidden oversized recording; do not retry.",
+      },
+    ];
+    expect(groupActiveProjects(jobs)).toEqual([]);
+    expect(leadActiveJob(jobs)).toBeNull();
+    expect(leadActiveJob(jobs, "huge")).toBeNull();
+    const summary = summarizeProjectJobs("huge", "2026-10-15 22-00-21", "x.mp4", jobs);
+    expect(summary.active).toBe(false);
   });
 
   it("treats media-only foundation jobs as editor-ready, not highlights", () => {

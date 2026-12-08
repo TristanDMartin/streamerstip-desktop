@@ -46,21 +46,17 @@ export function TippyActivityCenter({
 }: TippyActivityCenterProps) {
   const activeIds = groupActiveProjects(jobs);
   const showEmergency = Boolean(emergency?.visible);
+  // Failed/cancelled never enter activeIds — Activity stays idle unless real work
+  // or a just-completed preferred project should surface (ED-028/031).
   let lead = leadActiveJob(
     jobs.filter((job) => activeIds.includes(job.projectId)),
     preferredProjectId,
   );
-  // Keep the just-imported/open project visible when its jobs finished and only
-  // stale failed jobs from another import remain in the active set (ED-028).
-  if (
-    preferredProjectId &&
-    (!lead || lead.projectId !== preferredProjectId)
-  ) {
+  if (preferredProjectId && !lead) {
     const preferredJobs = jobs.filter((job) => job.projectId === preferredProjectId);
     const preferredComplete =
       preferredJobs.length > 0 && preferredJobs.every((job) => job.state === "completed");
-    const leadIsStaleFailure = lead?.state === "failed" && lead.projectId !== preferredProjectId;
-    if (preferredComplete && (!lead || leadIsStaleFailure)) {
+    if (preferredComplete) {
       lead = preferredJobs[preferredJobs.length - 1] ?? null;
     }
   }

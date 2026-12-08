@@ -805,6 +805,22 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
         ));
     };
     let job_type = project.jobs[index].job_type.clone();
+    let media_id = project.jobs[index].media_id.clone();
+    if let Some(media) = project.media.iter().find(|item| item.media_id == media_id) {
+        let source_bytes = if media.source_bytes > 0 {
+            media.source_bytes
+        } else {
+            std::fs::metadata(&media.original_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0)
+        };
+        if source_bytes >= crate::resources::HEAVY_MEDIA_BYTES {
+            return Err(DesktopError::Message(
+                "This recording is too large to resume. Tippy will not reopen or process it."
+                    .into(),
+            ));
+        }
+    }
     // User authorization is the resume click; Guard admission is still required.
     // Never treat resume as an auto-restart after emergency/crash.
     if crate::runtime::is_intensive_discovery(&job_type) {
@@ -845,6 +861,24 @@ pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRes
             "that task is not in the project".into(),
         ));
     };
+    // Fail closed: never retry work against a forbidden oversized source (ED-031).
+    // Metadata/stat only — do not open or decode the media.
+    let media_id = project.jobs[index].media_id.clone();
+    if let Some(media) = project.media.iter().find(|item| item.media_id == media_id) {
+        let source_bytes = if media.source_bytes > 0 {
+            media.source_bytes
+        } else {
+            std::fs::metadata(&media.original_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0)
+        };
+        if source_bytes >= crate::resources::HEAVY_MEDIA_BYTES {
+            return Err(DesktopError::Message(
+                "This recording is too large to retry. Tippy will not reopen or process it."
+                    .into(),
+            ));
+        }
+    }
     if !crate::team::mark_retried(&mut project.jobs[index]) {
         return Ok(project);
     }

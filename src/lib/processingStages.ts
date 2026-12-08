@@ -272,7 +272,8 @@ export function summarizeProjectJobs(
     projectId,
     projectName,
     fileName,
-    active: activeJobs.length > 0 || Boolean(failed),
+    // Failed/cancelled are history — never "active" for Tippy Activity (ED-028/030/031).
+    active: activeJobs.length > 0,
     percent,
     elapsedMs,
     etaMs,
@@ -305,7 +306,8 @@ export function isMediaFoundationJobSet(jobs: Array<{ jobType?: string; type?: s
 export function groupActiveProjects(jobs: JobListItem[]): string[] {
   const ids: string[] = [];
   for (const job of jobs) {
-    if ((isJobActive(job.state) || job.state === "paused" || job.state === "failed") && !ids.includes(job.projectId)) {
+    // Never treat failed/cancelled as Activity-active (ED-028/031). History only.
+    if ((isJobActive(job.state) || job.state === "paused") && !ids.includes(job.projectId)) {
       ids.push(job.projectId);
     }
   }
@@ -314,8 +316,8 @@ export function groupActiveProjects(jobs: JobListItem[]): string[] {
 
 /**
  * Pick the job Tippy Activity should surface.
- * Prefer the caller's current project; never let stale failed jobs from another
- * import steal focus over live/queued work (ED-028).
+ * Prefer the caller's current project. Never lead with failed/cancelled —
+ * those must not show "Tippy is working on your content" (ED-028/031).
  */
 export function leadActiveJob(
   jobs: JobListItem[],
@@ -330,7 +332,6 @@ export function leadActiveJob(
     candidates.find((job) => job.state === "running" || job.state === "retrying") ??
     candidates.find((job) => job.state === "paused") ??
     candidates.find((job) => isJobActive(job.state)) ??
-    candidates.find((job) => job.state === "failed") ??
     null;
   return pick(pool) ?? (preferred.length > 0 ? pick(jobs) : null);
 }
