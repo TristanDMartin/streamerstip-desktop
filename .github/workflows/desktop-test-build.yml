@@ -7,6 +7,7 @@ on:
       - cursor/desktop-ci-builds-abb7
       - cursor/fix-new-project-click-ddb7
       - cursor/t2-followup-clips-5aad
+      - cursor/m1-m2-closure-heavy-dnd-5aad
 
 permissions:
   contents: write
