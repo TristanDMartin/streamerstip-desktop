@@ -409,9 +409,7 @@ fn restore(sequence: &mut Sequence, previous: EditorSnapshot) {
     sequence.editor.overlay_text = previous.overlay_text;
     sequence.editor.overlay_start_ms = previous.overlay_start_ms;
     sequence.editor.overlay_end_ms = previous.overlay_end_ms;
-    if !previous.aspect_ratio.is_empty() {
-        sequence.aspect_ratio = previous.aspect_ratio;
-    }
+    sequence.aspect_ratio = previous.aspect_ratio;
 }
 
 #[cfg(test)]
