@@ -742,6 +742,31 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_path_kills_spawned_job_with_no_leftover_workers() {
+        // M1: close/quit uses the same kill path as Guard emergency_stop_all.
+        // Serialize with the other dummy kill test via a process-global stop first.
+        let _ = super::emergency_stop_all();
+        let (_id, pid) = super::spawn_harmless_dummy().expect("dummy");
+        assert!(super::process_is_alive(pid));
+        let kills = super::emergency_stop_all();
+        assert!(
+            kills.iter().any(|k| k.pid == pid && k.verified_dead),
+            "shutdown must verify child dead, got {kills:?}"
+        );
+        for _ in 0..20 {
+            if !super::any_worker_alive() && !super::process_is_alive(pid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            !super::any_worker_alive(),
+            "no leftover ffmpeg/worker after shutdown kill"
+        );
+        assert!(!super::process_is_alive(pid));
+    }
+
+    #[test]
     fn accepts_node_and_the_scanner_commands_without_spawning() {
         let args = vec![
             "--experimental-strip-types".to_string(),

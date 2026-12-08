@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::account::LocalAccount;
@@ -1467,8 +1467,42 @@ pub fn run() {
             host_resources,
             log_resource_decision
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Tippy Desktop");
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
+                if let Some(state) = window.try_state::<AppState>() {
+                    match service::shutdown_cancel_all_work(state.inner()) {
+                        Ok(report) => {
+                            log::log_line(
+                                &state.log_path,
+                                "info",
+                                &format!(
+                                    "window close shutdown cancel projects={} kills={} workers_alive={}",
+                                    report.projects_settled,
+                                    report.kills.len(),
+                                    report.workers_alive_after
+                                ),
+                            );
+                        }
+                        Err(err) => {
+                            log::log_line(
+                                &state.log_path,
+                                "error",
+                                &format!("window close shutdown cancel failed: {err}"),
+                            );
+                        }
+                    }
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Tippy Desktop")
+        .run(|app_handle, event| {
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let _ = service::shutdown_cancel_all_work(state.inner());
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1553,6 +1587,27 @@ mod pick_video_regression_tests {
         assert!(
             src.contains("publish_host_metrics_cache"),
             "watchdog must publish_host_metrics_cache for IPC readers"
+        );
+    }
+
+    #[test]
+    fn window_close_and_exit_must_shutdown_cancel_all_work() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("on_window_event"),
+            "window X / close must hook on_window_event"
+        );
+        assert!(
+            src.contains("shutdown_cancel_all_work"),
+            "close/quit must call shutdown_cancel_all_work"
+        );
+        assert!(
+            src.contains("RunEvent::Exit") || src.contains("RunEvent::ExitRequested"),
+            "File>Quit / process exit must run shutdown cancel"
+        );
+        assert!(
+            src.contains("WindowEvent::CloseRequested") || src.contains("WindowEvent::Destroyed"),
+            "CloseRequested/Destroyed must cancel in-flight work"
         );
     }
 

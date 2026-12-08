@@ -530,31 +530,33 @@ pub fn record_version(project: &mut Project, label: &str) {
     });
 }
 
+/// Close every non-terminal job so Tippy Activity never shows "working on your content"
+/// after quit, crash, or force-kill relaunch (M1 production shutdown).
 pub fn settle_interrupted(project: &mut Project) -> bool {
     let mut changed = false;
     for job in &mut project.jobs {
-        if job.state == JobState::Running {
-            job.state = JobState::Paused;
-            job.error = None;
-            job.message =
-                "Interrupted by an unexpected stop. Resume manually when Processing can run."
-                    .into();
-            changed = true;
+        if job.state.is_terminal() {
             continue;
         }
-        if matches!(
-            job.state,
-            JobState::Queued | JobState::Ready | JobState::Retrying
-        ) {
-            job.state = JobState::Paused;
-            job.error = None;
-            job.message =
-                "Paused after Tippy restarted. Resume manually when the machine is ready."
-                    .into();
-            changed = true;
-        }
+        job.state = JobState::Cancelled;
+        job.error = None;
+        job.completed_at = Some(now_iso());
+        job.message = "Cancelled — Tippy closed.".into();
+        changed = true;
     }
     changed
+}
+
+/// Cancel every non-terminal job across projects (clean quit / window close).
+pub fn cancel_all_inflight_jobs(projects: &mut [Project]) -> usize {
+    let mut count = 0;
+    for project in projects.iter_mut() {
+        if settle_interrupted(project) {
+            count += 1;
+            project.touch();
+        }
+    }
+    count
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -995,9 +997,55 @@ mod tests {
         running.state = JobState::Running;
         project.jobs = vec![queued, running];
         assert!(settle_interrupted(&mut project));
-        assert_eq!(project.jobs[0].state, JobState::Paused);
-        assert_eq!(project.jobs[1].state, JobState::Paused);
-        assert!(project.jobs[1].message.contains("Resume manually"));
+        assert_eq!(project.jobs[0].state, JobState::Cancelled);
+        assert_eq!(project.jobs[1].state, JobState::Cancelled);
+        assert!(project.jobs[1].message.contains("Tippy closed"));
+    }
+
+    #[test]
+    fn cancel_all_inflight_clears_preview_and_activity_jobs() {
+        let mut a = Project::create("A", "owner_1");
+        let mut b = Project::create("B", "owner_1");
+        a.jobs.push(Job {
+            job_id: "j1".into(),
+            project_id: a.project_id.clone(),
+            job_type: "create_preview_window".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Running,
+            progress: 0.2,
+            dependencies: Vec::new(),
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+            media_id: "m1".into(),
+            message: String::new(),
+            subject_id: String::new(),
+            explanation: String::new(),
+        });
+        b.jobs.push(Job {
+            job_id: "j2".into(),
+            project_id: b.project_id.clone(),
+            job_type: "probe_media".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Queued,
+            progress: 0.0,
+            dependencies: Vec::new(),
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+            media_id: "m2".into(),
+            message: String::new(),
+            subject_id: String::new(),
+            explanation: String::new(),
+        });
+        let mut projects = vec![a, b];
+        assert_eq!(cancel_all_inflight_jobs(&mut projects), 2);
+        assert!(projects
+            .iter()
+            .flat_map(|p| p.jobs.iter())
+            .all(|j| j.state == JobState::Cancelled));
     }
 
     #[test]

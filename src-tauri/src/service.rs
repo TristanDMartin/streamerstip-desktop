@@ -20,9 +20,10 @@ use crate::project::{
     SequenceClip,
 };
 use crate::runtime::{
-    derived_dir, record_action, record_version, refresh_dependency_states, BusEvent, CostEntry,
-    CostMeter, Orchestrator, TaskNode,
+    cancel_all_inflight_jobs, derived_dir, record_action, record_version, refresh_dependency_states,
+    BusEvent, CostEntry, CostMeter, Orchestrator, TaskNode,
 };
+use crate::sidecar::{self, ProcessKillResult};
 use crate::speech::SpeechEngine;
 
 pub struct AppState {
@@ -122,6 +123,53 @@ pub struct JobListItem {
 pub struct Workspace {
     pub projects: Vec<ProjectCard>,
     pub jobs: Vec<JobListItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShutdownCancelReport {
+    pub projects_settled: usize,
+    pub kills: Vec<ProcessKillResult>,
+    pub workers_alive_after: bool,
+}
+
+/// Production quit/close: flip cancel flags, SIGTERM/Job-Object-kill children, Cancel every
+/// in-flight job so Tippy Activity cannot show "working on your content" after relaunch.
+pub fn shutdown_cancel_all_work(state: &AppState) -> DesktopResult<ShutdownCancelReport> {
+    if let Ok(cancels) = state.cancels.lock() {
+        for flag in cancels.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    let kills = sidecar::emergency_stop_all();
+    let ids = lock(&state.store).list_ids()?;
+    let mut projects = Vec::new();
+    for id in &ids {
+        if let Ok(project) = lock(&state.store).load_project(id) {
+            projects.push(project);
+        }
+    }
+    let projects_settled = cancel_all_inflight_jobs(&mut projects);
+    {
+        let store = lock(&state.store);
+        for project in &projects {
+            store.save_project(project, true)?;
+        }
+    }
+    let workers_alive_after = sidecar::any_worker_alive();
+    log_line(
+        &state.log_path,
+        "info",
+        &format!(
+            "shutdown_cancel_all_work projects={projects_settled} kills={} workers_alive={workers_alive_after}",
+            kills.len()
+        ),
+    );
+    Ok(ShutdownCancelReport {
+        projects_settled,
+        kills,
+        workers_alive_after,
+    })
 }
 
 pub fn recover_all(state: &AppState) -> Vec<String> {
@@ -3392,7 +3440,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_running_job_pauses_until_manual_resume() {
+    fn interrupted_running_job_is_cancelled_on_relaunch() {
         let (root, state) = state();
         let source = root.join("clip.mp4");
         std::fs::write(&source, b"bytes").unwrap();
@@ -3417,19 +3465,11 @@ mod tests {
         assert!(recovered
             .jobs
             .iter()
-            .any(|job| job.state == JobState::Paused));
+            .any(|job| job.state == JobState::Cancelled && job.message.contains("Tippy closed")));
         assert!(!recovered
             .jobs
             .iter()
-            .any(|job| job.state.is_runnable()));
-        for job in &recovered.jobs {
-            if job.state == JobState::Paused {
-                resume_job(&relaunched, &project.project_id, &job.job_id).unwrap();
-            }
-        }
-        run_pending(&relaunched, &project.project_id, &mut |_, _| {}).unwrap();
-        let done = open_project(&relaunched, &project.project_id).unwrap();
-        assert!(done.jobs.iter().all(|job| job.state == JobState::Completed));
+            .any(|job| job.state.is_runnable() || job.state == JobState::Paused || job.state == JobState::Running));
         let _ = std::fs::remove_dir_all(root);
     }
 

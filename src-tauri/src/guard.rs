@@ -11,7 +11,7 @@ use crate::error::{DesktopError, DesktopResult};
 use crate::jobs::JobState;
 use crate::project::{now_iso, Project};
 use crate::resources::{self, PressureBand};
-use crate::runtime::{is_intensive_discovery, settle_interrupted};
+use crate::runtime::is_intensive_discovery;
 use crate::sidecar::{self, ProcessKillResult};
 
 pub const GUARD_STATE_FILE: &str = "tippy-guard-state.json";
@@ -651,23 +651,10 @@ pub fn emergency_stop(
     issue: &str,
 ) -> DesktopResult<(GuardPersistedState, Vec<ProcessKillResult>)> {
     let kills = sidecar::emergency_stop_all();
+    // Pause (resumable) — do not Cancel here; app quit uses cancel_all_inflight_jobs.
     for project in projects.iter_mut() {
-        let _ = settle_interrupted(project);
         for job in &mut project.jobs {
-            if matches!(
-                job.job_type.as_str(),
-                "create_proxy"
-                    | "extract_audio"
-                    | "detect_silence"
-                    | "detect_scenes"
-                    | "transcribe_media"
-                    | "scout_moments"
-                    | "canonical_vod_job"
-                    | "create_short"
-                    | "create_export"
-                    | "package_content"
-            ) && !job.state.is_terminal()
-            {
+            if !job.state.is_terminal() {
                 job.state = JobState::Paused;
                 job.message = format!("Tippy Guard emergency stop: {issue}");
             }

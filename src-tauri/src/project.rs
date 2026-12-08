@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn running_jobs_are_paused_for_manual_resume_on_launch() {
+    fn running_jobs_are_cancelled_on_launch_after_unclean_exit() {
         let (dir, store) = store();
         let mut project = store.create_project("Jobs", "owner_1").unwrap();
         project.jobs.push(Job {
@@ -763,10 +763,10 @@ mod tests {
         store.save_project(&project, true).unwrap();
         let (recovered, settled) = store.recover_on_launch(&project.project_id).unwrap();
         assert!(settled);
-        assert_eq!(recovered.jobs[0].state, JobState::Paused);
-        assert!(recovered.jobs[0].message.contains("Resume manually"));
+        assert_eq!(recovered.jobs[0].state, JobState::Cancelled);
+        assert!(recovered.jobs[0].message.contains("Tippy closed"));
         let again = store.load_project(&project.project_id).unwrap();
-        assert_eq!(again.jobs[0].state, JobState::Paused);
+        assert_eq!(again.jobs[0].state, JobState::Cancelled);
         let _ = fs::remove_dir_all(dir);
     }
 }
