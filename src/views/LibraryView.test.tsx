@@ -102,6 +102,35 @@ describe("LibraryView", () => {
     expect(onOpenProject).toHaveBeenCalledWith("proj_fp10");
   });
 
+  it("does not open heavy originals from Library (no 35GB auto-preview path)", async () => {
+    const onOpenProject = vi.fn();
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [{
+        id: "lib_heavy",
+        kind: "original",
+        title: "2026-10-15 22-00-21.mp4",
+        sourcePath: "E:\\Tippy-Test-Media\\heavy\\2026-10-15 22-00-21.mp4",
+        projectId: "proj_heavy",
+        mediaId: "media_h",
+        width: 1920,
+        height: 1080,
+        durationMs: 3_600_000,
+        sizeBytes: 37_000_000_000,
+        favorite: false,
+        trashedAt: null,
+        createdAt: "2026-12-07T00:28:43.000Z",
+        missing: false,
+      }],
+    });
+    render(<LibraryView onOpenProject={onOpenProject} />);
+    expect(await screen.findByTestId("library-item-lib_heavy")).toBeTruthy();
+    expect(screen.queryByTestId("library-open-in-editor")).toBeNull();
+    expect(screen.getByTestId("library-open-heavy-blocked")).toBeTruthy();
+    expect(onOpenProject).not.toHaveBeenCalled();
+  });
+
   it("never shows Delete forever for a trashed original source recording", async () => {
     vi.mocked(listLibrary).mockResolvedValue({
       folders: [],

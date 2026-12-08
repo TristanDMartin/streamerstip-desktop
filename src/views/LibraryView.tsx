@@ -1054,7 +1054,7 @@ function LibraryCard({
           ))}
         </div>
       )}
-      {!encounter && onOpenEditor && !trashed && (
+      {!encounter && onOpenEditor && !trashed && !heavySource && (
         <div onClick={(event) => event.stopPropagation()}>
           <button
             type="button"
@@ -1066,6 +1066,11 @@ function LibraryCard({
           </button>
         </div>
       )}
+      {!encounter && onOpenEditor && !trashed && heavySource && !item.missing ? (
+        <p className="notice" data-testid="library-open-heavy-blocked">
+          Large original stays offline until a Guard-admitted preview copy exists.
+        </p>
+      ) : null}
       <p className="notice library-path" title={item.sourcePath}>
         {item.sourcePath}
       </p>
