@@ -44,6 +44,7 @@ import {
   verticalObjectFit,
   verticalObjectPosition,
 } from "../lib/studioLayout";
+import { resolveTrimAtPlayhead } from "../lib/trimAtPlayhead";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
@@ -435,6 +436,21 @@ export function EditorBoard({
     savingTrim.current = true;
     void run({ op: "trim", clipId: selected.clipId, startMs, endMs })
       .finally(() => { savingTrim.current = false; });
+  }
+
+  function trimSelectedAtPlayhead() {
+    if (!selected || sourceDuration < 40) return;
+    const result = resolveTrimAtPlayhead({
+      timelineInMs: selected.timelineInMs,
+      sourceInMs: selected.sourceInMs,
+      sourceOutMs: selected.sourceOutMs,
+      playheadMs: playhead,
+    });
+    if (!result.ok) {
+      setNote(result.note);
+      return;
+    }
+    commitTrim(result.startMs, result.endMs);
   }
 
   async function exportSequence(orientation: "horizontal" | "vertical", previewOnly = false) {
@@ -855,6 +871,7 @@ export function EditorBoard({
         type="button"
         className={sequence.editor.transition === "cut" ? "ghost on" : "ghost"}
         data-testid="transition-cut"
+        title="Timeline mark only — export uses composition fade in/out"
         onClick={() => void run({ op: "set_transition", kind: "cut" })}
       >
         Cut
@@ -863,6 +880,7 @@ export function EditorBoard({
         type="button"
         className={sequence.editor.transition === "crossfade" ? "ghost on" : "ghost"}
         data-testid="transition-crossfade"
+        title="Timeline mark only — export uses composition fade in/out"
         onClick={() => void run({ op: "set_transition", kind: "crossfade" })}
       >
         Crossfade
@@ -1169,8 +1187,8 @@ export function EditorBoard({
               <aside className="ai-inspector" aria-label="Inspector">
                 {studioTool === "ai" ? (
                   <>
-                    <p className="section-label">AI Features</p>
-                    <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
+                    <p className="section-label">Studio tools</p>
+                    <p className="ai-inspector-lede">Local studio helpers — not AI Director analysis.</p>
                     <div className="ai-feature-cards ai-feature-grid">
                       <button
                         type="button"
@@ -1317,9 +1335,14 @@ export function EditorBoard({
                 <button
                   type="button"
                   className="primary"
+                  data-testid="trim-clip"
                   disabled={!selected || sourceDuration < 40 || Boolean(trackFlags[selected?.track ?? ""]?.locked)}
-                  title={trackFlags[selected?.track ?? ""]?.locked ? "Track is locked" : undefined}
-                  onClick={() => selected && commitTrim(trimStart, trimEnd)}
+                  title={
+                    trackFlags[selected?.track ?? ""]?.locked
+                      ? "Track is locked"
+                      : "Trim the nearer edge of the selected clip to the playhead"
+                  }
+                  onClick={() => trimSelectedAtPlayhead()}
                 >
                   Trim
                 </button>

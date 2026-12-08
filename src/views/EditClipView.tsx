@@ -167,11 +167,11 @@ function EmptyStudioBoard({
                 </div>
               </div>
             </div>
-            <aside className="ai-inspector" aria-label="AI Features">
+            <aside className="ai-inspector" aria-label="Studio tools">
               <p className="section-label">
-                <IconSparkles /> AI Features
+                <IconSparkles /> Studio tools
               </p>
-              <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
+              <p className="ai-inspector-lede">Local studio helpers — not AI Director analysis.</p>
               <div className="ai-feature-cards ai-feature-grid">
                 {AI_FEATURES.map((feature) => (
                   <button
