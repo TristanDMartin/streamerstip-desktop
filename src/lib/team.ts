@@ -1,4 +1,5 @@
 import { jobLabel } from "./format";
+import { jobForbidsRestart } from "./mediaRestartPolicy";
 import type { Job, JobState } from "../types";
 
 export type TeamTone = "running" | "waiting" | "paused" | "done" | "failed" | "cancelled";
@@ -122,9 +123,10 @@ function cardFrom(id: string, name: string, jobs: Job[]): WorkerCardModel {
           lead.state,
         ),
     ),
-    canResume: lead?.state === "paused",
+    canResume: lead?.state === "paused" && !jobForbidsRestart(lead),
     canCancel: Boolean(lead && !["completed", "failed", "cancelled"].includes(lead.state)),
-    canRetry: lead?.state === "failed" || lead?.state === "cancelled",
+    // Cancelled must never restart (ED-031). Forbidden oversized copy also blocks failed Retry.
+    canRetry: lead?.state === "failed" && !jobForbidsRestart(lead),
   };
 }
 

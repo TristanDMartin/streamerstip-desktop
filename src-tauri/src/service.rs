@@ -303,9 +303,19 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     let plan = crate::runtime::plan_import_media_only();
     Orchestrator.enqueue(&mut project, &media_id, &plan);
     if let Err(reason) = &commit_gate {
-        // Keep the temporary file-size / commit admission gate — pause probe too when short.
-        let _ = crate::runtime::pause_all_jobs_for_commit_headroom(&mut project, reason);
-        log_line(&state.log_path, "warn", reason);
+        // >=8GB + insufficient commit headroom: sticky cancel (no Retry/Resume affordance).
+        // Smaller files still pause so the creator can resume when headroom returns.
+        if source_bytes >= crate::resources::HEAVY_MEDIA_BYTES {
+            let _ = cancel_jobs_forbidden_oversized(&mut project);
+            log_line(
+                &state.log_path,
+                "warn",
+                &format!("{reason}; sticky-cancelled as forbidden oversized"),
+            );
+        } else {
+            let _ = crate::runtime::pause_all_jobs_for_commit_headroom(&mut project, reason);
+            log_line(&state.log_path, "warn", reason);
+        }
     }
     store.save_project(&project, true)?;
     let project_id = project.project_id.clone();
@@ -342,6 +352,7 @@ pub fn start_media_analysis(
             "that video is not in the project".into(),
         ));
     }
+    refuse_if_job_restart_forbidden(&project, media_id)?;
     let already_analyzing = project.jobs.iter().any(|job| {
         job.media_id == media_id
             && crate::runtime::is_intensive_discovery(&job.job_type)
@@ -440,6 +451,8 @@ pub fn request_preview_window(
     })?;
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
+    // Sticky forbidden-oversized only — Guard-admitted bounded windows remain allowed for >=8GB.
+    refuse_if_sticky_forbid_restart(&project, media_id)?;
     let duration_ms = project
         .media
         .iter()
@@ -513,6 +526,21 @@ mod preview_window_align_tests {
     }
 }
 
+#[cfg(test)]
+mod restart_forbid_tests {
+    use super::{job_message_forbids_restart, FORBIDDEN_OVERSIZED_MESSAGE};
+
+    #[test]
+    fn sticky_forbidden_copy_is_detected() {
+        assert!(job_message_forbids_restart(FORBIDDEN_OVERSIZED_MESSAGE, &None));
+        assert!(job_message_forbids_restart(
+            "This recording is too large to retry. Tippy will not reopen or process it.",
+            &None
+        ));
+        assert!(!job_message_forbids_restart("preview window encode failed", &None));
+    }
+}
+
 /// Guard-admitted full/compatible proxy — never auto-started for heavy sources.
 pub fn request_playback_proxy(
     state: &AppState,
@@ -524,6 +552,8 @@ pub fn request_playback_proxy(
     })?;
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
+    // Full proxy never for sticky-forbidden or >=8GB originals.
+    refuse_if_job_restart_forbidden(&project, media_id)?;
     let media = project
         .media
         .iter()
@@ -806,21 +836,12 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
     };
     let job_type = project.jobs[index].job_type.clone();
     let media_id = project.jobs[index].media_id.clone();
-    if let Some(media) = project.media.iter().find(|item| item.media_id == media_id) {
-        let source_bytes = if media.source_bytes > 0 {
-            media.source_bytes
-        } else {
-            std::fs::metadata(&media.original_path)
-                .map(|meta| meta.len())
-                .unwrap_or(0)
-        };
-        if source_bytes >= crate::resources::HEAVY_MEDIA_BYTES {
-            return Err(DesktopError::Message(
-                "This recording is too large to resume. Tippy will not reopen or process it."
-                    .into(),
-            ));
-        }
-    }
+    refuse_if_job_restart_forbidden(&project, &media_id).map_err(|err| {
+        DesktopError::Message(
+            err.to_string()
+                .replace("too large to retry", "too large to resume"),
+        )
+    })?;
     // User authorization is the resume click; Guard admission is still required.
     // Never treat resume as an auto-restart after emergency/crash.
     if crate::runtime::is_intensive_discovery(&job_type) {
@@ -853,6 +874,79 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
     Ok(project)
 }
 
+const FORBIDDEN_OVERSIZED_MESSAGE: &str =
+    "Cancelled — forbidden oversized recording; do not retry.";
+
+fn media_source_bytes(media: &MediaAsset) -> u64 {
+    if media.source_bytes > 0 {
+        media.source_bytes
+    } else {
+        std::fs::metadata(&media.original_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    }
+}
+
+fn job_message_forbids_restart(message: &str, error: &Option<String>) -> bool {
+    let mut text = message.to_ascii_lowercase();
+    if let Some(err) = error {
+        text.push(' ');
+        text.push_str(&err.to_ascii_lowercase());
+    }
+    text.contains("do not retry")
+        || text.contains("forbidden oversized")
+        || text.contains("too large to retry")
+        || text.contains("too large to resume")
+        || text.contains("will not reopen or process")
+}
+
+fn media_has_sticky_forbid_restart(project: &Project, media_id: &str) -> bool {
+    project.jobs.iter().any(|job| {
+        job.media_id == media_id && job_message_forbids_restart(&job.message, &job.error)
+    })
+}
+
+fn media_bytes_forbid_job_restart(project: &Project, media_id: &str) -> bool {
+    project
+        .media
+        .iter()
+        .find(|item| item.media_id == media_id)
+        .is_some_and(|media| media_source_bytes(media) >= crate::resources::HEAVY_MEDIA_BYTES)
+}
+
+fn refuse_if_job_restart_forbidden(project: &Project, media_id: &str) -> DesktopResult<()> {
+    if media_has_sticky_forbid_restart(project, media_id) || media_bytes_forbid_job_restart(project, media_id)
+    {
+        return Err(DesktopError::Message(
+            "This recording is too large to retry. Tippy will not reopen or process it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_if_sticky_forbid_restart(project: &Project, media_id: &str) -> DesktopResult<()> {
+    if media_has_sticky_forbid_restart(project, media_id) {
+        return Err(DesktopError::Message(
+            "This recording is too large to retry. Tippy will not reopen or process it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn cancel_jobs_forbidden_oversized(project: &mut Project) -> bool {
+    let mut changed = false;
+    for job in &mut project.jobs {
+        if job.state.is_terminal() {
+            continue;
+        }
+        job.state = JobState::Cancelled;
+        job.error = None;
+        job.message = FORBIDDEN_OVERSIZED_MESSAGE.into();
+        changed = true;
+    }
+    changed
+}
+
 pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
@@ -864,20 +958,11 @@ pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRes
     // Fail closed: never retry work against a forbidden oversized source (ED-031).
     // Metadata/stat only — do not open or decode the media.
     let media_id = project.jobs[index].media_id.clone();
-    if let Some(media) = project.media.iter().find(|item| item.media_id == media_id) {
-        let source_bytes = if media.source_bytes > 0 {
-            media.source_bytes
-        } else {
-            std::fs::metadata(&media.original_path)
-                .map(|meta| meta.len())
-                .unwrap_or(0)
-        };
-        if source_bytes >= crate::resources::HEAVY_MEDIA_BYTES {
-            return Err(DesktopError::Message(
-                "This recording is too large to retry. Tippy will not reopen or process it."
-                    .into(),
-            ));
-        }
+    refuse_if_job_restart_forbidden(&project, &media_id)?;
+    if job_message_forbids_restart(&project.jobs[index].message, &project.jobs[index].error) {
+        return Err(DesktopError::Message(
+            "This recording is too large to retry. Tippy will not reopen or process it.".into(),
+        ));
     }
     if !crate::team::mark_retried(&mut project.jobs[index]) {
         return Ok(project);

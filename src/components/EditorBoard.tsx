@@ -1,6 +1,10 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { isHeavyProjectMedia } from "../lib/clipPlayback";
 import {
+  mediaForbidsProcessingRestart,
+  projectMediaForbidsRestart,
+} from "../lib/mediaRestartPolicy";
+import {
   PREVIEW_WINDOW_MS,
   previewTimeSecToSourceMs,
   previewWindowCovers,
@@ -285,11 +289,31 @@ export function EditorBoard({
       job.type === "create_preview_window" &&
       job.state === "failed",
   );
+  // Sticky forbidden-oversized cancel: no preview/proxy restart at all.
+  const stickyRestartForbidden = Boolean(
+    media && mediaForbidsProcessingRestart(project.jobs, media.mediaId),
+  );
+  // >=8GB blocks full-proxy / job retry; bounded preview window may still be Guard-admitted
+  // unless sticky-forbidden.
+  const proxyRestartForbidden = Boolean(
+    media &&
+      projectMediaForbidsRestart({
+        sourceBytes: media.sourceBytes ?? media.probe?.sizeBytes ?? null,
+        sizeBytes: media.probe?.sizeBytes ?? null,
+        jobs: project.jobs,
+        mediaId: media.mediaId,
+      }),
+  );
+  const restartForbidden = stickyRestartForbidden;
   const latest = project.tippyContext.versions.at(-1);
 
   async function ensurePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (!media || !onRequestPreviewWindow) {
       setNote("Preview request is unavailable in this workspace.");
+      return;
+    }
+    if (restartForbidden) {
+      setNote("This recording stays offline. Tippy will not reopen or process it.");
       return;
     }
     if (previewBusy || previewPreparing) return;
@@ -948,15 +972,17 @@ export function EditorBoard({
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
             ) : null}
             <p className="empty" data-testid="editor-preview-status">
-              {importPreparing
-                ? `Importing… ${importStatusLabel} ${importProgressPct > 0 ? `${importProgressPct}%` : ""}`.trim()
-                : previewBlocked
-                  ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
-                  : previewPreparing || previewBusy
-                    ? `Preparing preview… ${previewProgressPct > 0 ? `${previewProgressPct}%` : ""}`.trim()
-                    : failedPreviewJob
-                      ? `Last preview request failed${failedPreviewJob.error ? `: ${failedPreviewJob.error}` : ""}. Retry when resources allow.`
-                      : "Large recording stays offline until a Guard-admitted preview window is ready."}
+              {restartForbidden
+                ? "This recording stays offline. Tippy will not reopen or process it."
+                : importPreparing
+                  ? `Importing… ${importStatusLabel} ${importProgressPct > 0 ? `${importProgressPct}%` : ""}`.trim()
+                  : previewBlocked
+                    ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
+                    : previewPreparing || previewBusy
+                      ? `Preparing preview… ${previewProgressPct > 0 ? `${previewProgressPct}%` : ""}`.trim()
+                      : failedPreviewJob
+                        ? `Last preview request failed${failedPreviewJob.error ? `: ${failedPreviewJob.error}` : ""}. Retry when resources allow.`
+                        : "Large recording stays offline until a Guard-admitted preview window is ready."}
             </p>
             {importPreparing && importProgressPct > 0 ? (
               <progress
@@ -975,7 +1001,7 @@ export function EditorBoard({
               />
             ) : null}
             <div className="header-meta">
-              {onRequestPreviewWindow && (previewBlocked || failedPreviewJob) ? (
+              {!stickyRestartForbidden && onRequestPreviewWindow && (previewBlocked || failedPreviewJob) ? (
                 <button
                   type="button"
                   className="secondary"
@@ -992,7 +1018,7 @@ export function EditorBoard({
                   Retry preview
                 </button>
               ) : null}
-              {onRequestPlaybackProxy ? (
+              {!proxyRestartForbidden && onRequestPlaybackProxy ? (
                 <button
                   type="button"
                   className="ghost"
@@ -1012,6 +1038,11 @@ export function EditorBoard({
                 >
                   Prepare full proxy (optional)
                 </button>
+              ) : null}
+              {stickyRestartForbidden ? (
+                <p className="notice" data-testid="editor-restart-forbidden">
+                  Retry and proxy stays disabled for this oversized recording.
+                </p>
               ) : null}
             </div>
           </div>
