@@ -1,0 +1,19 @@
+import { describe, expect, it } from "vitest";
+import {
+  SHOW_ADVANCED_EDITOR,
+  V1_STUDIO_TOOLS,
+  isV1StudioTool,
+} from "./v1ClippingSurface";
+
+describe("v1ClippingSurface", () => {
+  it("hides advanced editor entry points for V1", () => {
+    expect(SHOW_ADVANCED_EDITOR).toBe(false);
+  });
+
+  it("keeps AI and captions tools, not layouts", () => {
+    expect(V1_STUDIO_TOOLS).toEqual(["ai", "captions"]);
+    expect(isV1StudioTool("ai")).toBe(true);
+    expect(isV1StudioTool("captions")).toBe(true);
+    expect(isV1StudioTool("layouts")).toBe(false);
+  });
+});

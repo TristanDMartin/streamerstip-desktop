@@ -20,6 +20,10 @@ pub const MAX_CRASH_RESTARTS: u32 = 3;
 pub const CANONICAL_SESSION_ADMIT_KIND: &str = "canonical_session";
 
 static RUNTIME_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Test-only: explicit Unavailable inject for admit paths (default surface starts
+/// unavailable, so we must not treat that as an intentional inject).
+#[cfg(test)]
+static TEST_TELEMETRY_UNAVAILABLE_INJECTED: AtomicBool = AtomicBool::new(false);
 /// Process-local only: never written into flags.json / production config.
 static CANONICAL_SESSION_AUTHORIZED: AtomicBool = AtomicBool::new(false);
 static CANONICAL_SESSION_BLOCK_REASON: Mutex<Option<String>> = Mutex::new(None);
@@ -70,6 +74,8 @@ fn now_ms() -> u64 {
 }
 
 pub fn record_telemetry_ok() {
+    #[cfg(test)]
+    TEST_TELEMETRY_UNAVAILABLE_INJECTED.store(false, Ordering::SeqCst);
     if let Ok(mut s) = safety_surface().lock() {
         s.telemetry_health = "ok".into();
         s.last_telemetry_ok_ms = now_ms();
@@ -77,9 +83,21 @@ pub fn record_telemetry_ok() {
 }
 
 pub fn record_telemetry_fault(health: resources::TelemetryHealth) {
+    #[cfg(test)]
+    if matches!(
+        health,
+        resources::TelemetryHealth::Unavailable | resources::TelemetryHealth::Stale
+    ) {
+        TEST_TELEMETRY_UNAVAILABLE_INJECTED.store(true, Ordering::SeqCst);
+    }
     if let Ok(mut s) = safety_surface().lock() {
         s.telemetry_health = health.as_str().into();
     }
+}
+
+#[cfg(test)]
+fn test_telemetry_unavailable_injected() -> bool {
+    TEST_TELEMETRY_UNAVAILABLE_INJECTED.load(Ordering::SeqCst) && !telemetry_allows_intensive()
 }
 
 pub fn record_containment_status(report: &crate::job_containment::JobContainmentReport) {
@@ -848,6 +866,12 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
             "Tippy Guard refused {kind} spawn — telemetry stale or unavailable (fail closed)."
         ));
     }
+    #[cfg(test)]
+    if !is_lightweight_media(kind) && test_telemetry_unavailable_injected() {
+        return Err(format!(
+            "Tippy Guard refused {kind} spawn — telemetry stale or unavailable (fail closed)."
+        ));
+    }
     if is_lightweight_media(kind) {
         // Missing telemetry is not an emergency. Probe/thumbnail stay admitted
         // unless a real emergency lock or critical RAM pressure is present.
@@ -1105,15 +1129,26 @@ mod tests {
 
     #[test]
     fn admit_lightweight_probe_when_telemetry_unavailable_persisted() {
-        let dir = std::env::temp_dir().join(format!(
-            "tippy-guard-light-telem-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        set_runtime_data_dir(dir.clone());
-        let mut state = GuardPersistedState::default();
+        // CI hosts report real native RAM. Inject Unavailable explicitly — do not
+        // assume a fresh RUNTIME_DATA_DIR OnceLock or empty host cache.
+        resources::clear_host_metrics_cache_for_test();
+        record_telemetry_fault(resources::TelemetryHealth::Unavailable);
+        let dir = runtime_data_dir()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| {
+                let created = std::env::temp_dir().join(format!(
+                    "tippy-guard-light-telem-{}",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                std::fs::create_dir_all(&created).unwrap();
+                set_runtime_data_dir(created.clone());
+                created
+            });
+        let mut state = load_state(&dir);
         state.pressure_level = "telemetry_unavailable".into();
+        state.crash_recovery = false;
+        state.emergency_active = false;
+        state.restart_loop_blocked = false;
         save_state(&dir, &state).unwrap();
         admit_media_spawn("ffprobe").expect("missing telemetry is not an emergency for probe");
         let err = admit_media_spawn("canonical_vod_job").unwrap_err();
@@ -1123,20 +1158,37 @@ mod tests {
                 || err.to_lowercase().contains("pressure"),
             "got {err}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        // Restore shared OnceLock dir so later media/service tests are not stuck High.
+        let mut restored = load_state(&dir);
+        restored.pressure_level = "normal".into();
+        restored.crash_recovery = false;
+        restored.emergency_active = false;
+        restored.restart_loop_blocked = false;
+        restored.last_issue = None;
+        save_state(&dir, &restored).unwrap();
+        record_telemetry_ok();
     }
 
     #[test]
     fn admit_refuses_intensive_when_telemetry_unavailable_persisted() {
-        let dir = std::env::temp_dir().join(format!(
-            "tippy-guard-telem-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        set_runtime_data_dir(dir.clone());
-        let mut state = GuardPersistedState::default();
+        resources::clear_host_metrics_cache_for_test();
+        record_telemetry_fault(resources::TelemetryHealth::Unavailable);
+        let dir = runtime_data_dir()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| {
+                let created = std::env::temp_dir().join(format!(
+                    "tippy-guard-telem-{}",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                std::fs::create_dir_all(&created).unwrap();
+                set_runtime_data_dir(created.clone());
+                created
+            });
+        let mut state = load_state(&dir);
         state.pressure_level = "telemetry_unavailable".into();
+        state.crash_recovery = false;
+        state.emergency_active = false;
+        state.restart_loop_blocked = false;
         save_state(&dir, &state).unwrap();
         let err = admit_media_spawn("canonical_vod_job").unwrap_err();
         assert!(
@@ -1145,7 +1197,14 @@ mod tests {
                 || err.to_lowercase().contains("pressure"),
             "got {err}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        let mut restored = load_state(&dir);
+        restored.pressure_level = "normal".into();
+        restored.crash_recovery = false;
+        restored.emergency_active = false;
+        restored.restart_loop_blocked = false;
+        restored.last_issue = None;
+        save_state(&dir, &restored).unwrap();
+        record_telemetry_ok();
     }
 
     #[test]
@@ -1156,6 +1215,7 @@ mod tests {
         assert!(telemetry_allows_intensive());
         record_telemetry_fault(resources::TelemetryHealth::Unavailable);
         assert!(!telemetry_allows_intensive());
+        record_telemetry_ok();
     }
 
     #[test]

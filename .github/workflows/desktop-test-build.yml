@@ -8,6 +8,7 @@ on:
       - cursor/fix-new-project-click-ddb7
       - cursor/t2-followup-clips-5aad
       - cursor/m1-m2-closure-heavy-dnd-5aad
+      - cursor/r2-media-safety-5aad
 
 permissions:
   contents: write
@@ -118,7 +119,8 @@ jobs:
   macos-aarch64:
     name: macos-aarch64
     needs: build
-    runs-on: macos-latest
+    # Prefer macos-14 — macos-latest often queues past the ~15m cancel window.
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
@@ -164,7 +166,7 @@ jobs:
   macos-x64:
     name: macos-x64
     needs: macos-aarch64
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 

@@ -265,7 +265,7 @@ export function NewProjectView({
         </ul>
         {mediaOnly ? (
           <p className="notice" data-testid="media-only-ai-note">
-            AI analysis begins only when you request it and resources permit.
+            AI analysis begins only when you request Find AI. Tippy VOD Intelligence is preferred; Scout is not the silent default.
           </p>
         ) : null}
         <div className="new-project-actions">

@@ -335,6 +335,7 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
 }
 
 /// Explicit AI analysis after media-only import. One pipeline only (canonical XOR Scout).
+/// Find AI never silently defaults to Scout — see [`crate::canonical::refuse_find_ai_silent_scout`].
 pub fn start_media_analysis(
     state: &AppState,
     project_id: &str,
@@ -344,6 +345,12 @@ pub fn start_media_analysis(
         return Err(DesktopError::Message(format!(
             "Canonical intelligence blocked (no Scout fallback): {reason}"
         )));
+    }
+    if let Some(reason) = crate::canonical::refuse_find_ai_silent_scout(
+        &state.flags,
+        crate::canonical::find_ai_legacy_scout_allowed(),
+    ) {
+        return Err(DesktopError::Message(reason));
     }
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
@@ -385,6 +392,7 @@ pub fn start_media_analysis(
         })?;
         crate::runtime::plan_import_canonical()
     } else {
+        // Reachable only when legacy Scout is explicitly allowed (unit tests / env opt-in).
         crate::guard::admit_media_spawn("scout_moments").map_err(|err| {
             DesktopError::Message(format!("Tippy Guard refused analysis: {err}"))
         })?;

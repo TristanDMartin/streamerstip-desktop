@@ -263,6 +263,36 @@ pub fn refuse_scout_fallback(feature_flags: &FeatureFlags) -> Option<String> {
     )
 }
 
+/// Find AI never silently defaults to Rust Scout.
+/// Pass `allow_legacy_scout=false` for production routing; unit FakeEngine suites
+/// may pass true via [`find_ai_legacy_scout_allowed`].
+pub fn refuse_find_ai_silent_scout(
+    feature_flags: &FeatureFlags,
+    allow_legacy_scout: bool,
+) -> Option<String> {
+    if uses_canonical_import(feature_flags) {
+        return None;
+    }
+    if allow_legacy_scout {
+        return None;
+    }
+    Some(
+        "Find AI uses Tippy VOD Intelligence (canonical). Scout is not the silent default — enable desktop_vod_intelligence or authorize a Guard session."
+            .into(),
+    )
+}
+
+/// Legacy Scout for Find AI is allowed only in unit tests or when explicitly opted in.
+pub fn find_ai_legacy_scout_allowed() -> bool {
+    if matches!(
+        std::env::var("TIPPY_ALLOW_LEGACY_SCOUT").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    ) {
+        return true;
+    }
+    cfg!(test)
+}
+
 pub fn scanner_work_dir(project_root: &Path, project_id: &str, media_id: &str) -> PathBuf {
     project_root
         .join("projects")
@@ -520,7 +550,7 @@ pub fn component_status(ready: &CanonicalReadiness) -> Vec<(&'static str, &'stat
             if ready.flag_enabled {
                 "bypassed when desktop_vod_intelligence is on"
             } else {
-                "active fallback while flag is off"
+                "not the Find AI silent default — enable canonical or authorize Guard"
             },
         ),
     ]
@@ -545,6 +575,20 @@ mod tests {
         assert!(!ready.can_run); // missing CLI/python in unit env is expected
         assert_eq!(ready.selected_engine, "blocked");
         assert!(refuse_scout_fallback(&flags).is_some());
+    }
+
+    #[test]
+    fn find_ai_refuses_silent_scout_when_legacy_disallowed() {
+        let _lock = crate::guard::canonical_session_test_lock();
+        crate::guard::reset_canonical_session_for_test();
+        let mut flags = FeatureFlags::default();
+        assert!(!uses_canonical_import(&flags));
+        let refused = refuse_find_ai_silent_scout(&flags, false);
+        assert!(refused.is_some());
+        assert!(refused.unwrap().contains("not the silent default"));
+        assert!(refuse_find_ai_silent_scout(&flags, true).is_none());
+        flags.desktop_vod_intelligence = true;
+        assert!(refuse_find_ai_silent_scout(&flags, false).is_none());
     }
 
     #[test]
