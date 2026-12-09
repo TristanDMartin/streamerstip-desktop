@@ -8,6 +8,7 @@ on:
       - cursor/fix-new-project-click-ddb7
       - cursor/t2-followup-clips-5aad
       - cursor/m1-m2-closure-heavy-dnd-5aad
+      - cursor/r2-media-safety-5aad
 
 permissions:
   contents: write
