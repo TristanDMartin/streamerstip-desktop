@@ -37,8 +37,10 @@ export function AdaptivePreview({ label, children, mediaKey, embedded = false }:
     "--native-height": boundedHeight ? Math.min(boundedHeight, 720) + "px" : "100%",
   } as CSSProperties;
 
+  // Numeric ratio only — CSS `calc(100cqw / var(--preview-ratio))` treats "16/9" as
+  // (100cqw/16)/9 and collapses the horizontal studio pane to ~6px (ED-002 visual).
   const viewportStyle = embedded
-    ? ({ width: "100%", height: "100%", "--preview-height": "100%", "--preview-ratio": "16/9" } as CSSProperties)
+    ? ({ width: "100%", height: "100%", "--preview-height": "100%", "--preview-ratio": 16 / 9 } as CSSProperties)
     : style;
 
   return (
