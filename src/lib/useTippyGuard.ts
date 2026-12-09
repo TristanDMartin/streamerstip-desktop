@@ -56,6 +56,9 @@ export function shouldRearmEmergencyStop(
   if (!remote) return true;
   if (remote.emergencyActive) return false;
   if (remote.crashRecovery || remote.intensiveBlocked) return false;
+  if (remote.telemetryHealth === "unavailable" || remote.telemetryHealth === "stale") {
+    return false;
+  }
   return true;
 }
 

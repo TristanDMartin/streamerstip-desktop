@@ -29,6 +29,10 @@ describe("tippyGuard", () => {
     expect(stepped.snapshot.protectionSource).toBe("fallback");
     expect(stepped.snapshot.canResumeSafeMode).toBe(false);
     expect(stepped.snapshot.readings.filter((reading) => reading.label !== "OBS").every((reading) => !reading.measured)).toBe(true);
+    expect(stepped.snapshot.pressureLevel).not.toBe("crash_recovery");
+    expect(stepped.snapshot.pressureLevel).not.toBe("critical");
+    expect(stepped.decision.criticalPressure).toBe(false);
+    expect(stepped.snapshot.emergencyActive).toBe(false);
   });
 
   it("never claims full protection while only fallback telemetry is active", () => {
@@ -153,6 +157,18 @@ describe("tippyGuard", () => {
       ),
     ).toBe(true);
     expect(shouldRearmEmergencyStop(paused, false)).toBe(false);
+    expect(
+      shouldRearmEmergencyStop(
+        {
+          ...paused,
+          crashRecovery: false,
+          intensiveBlocked: false,
+          emergencyActive: false,
+          telemetryHealth: "unavailable",
+        },
+        true,
+      ),
+    ).toBe(false);
   });
 
   it("hides emergency popup after Keep Paused while crash recovery stays blocked", () => {

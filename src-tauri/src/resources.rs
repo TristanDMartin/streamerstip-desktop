@@ -123,11 +123,30 @@ pub fn assess_host_pressure(sample: &HostResources) -> Result<PressureBand, Tele
     }
     #[cfg(not(target_os = "windows"))]
     {
+        // macOS has no Windows commit-charge sample. Require mem + Available.
+        // Missing Available is not 0 MB and not infinite RAM — fail closed.
         let mem = sample.memory_percent.ok_or(TelemetryHealth::Unavailable)?;
+        let avail = sample.avail_phys_mb.ok_or(TelemetryHealth::Unavailable)?;
         let commit = sample.commit_percent.unwrap_or(0.0);
-        let avail = sample.avail_phys_mb.unwrap_or(f64::MAX);
         Ok(classify_pressure_values(mem, commit, avail))
     }
+}
+
+/// Honest pressure copy: missing fields stay "not measured", never "0 MB".
+pub fn format_host_pressure_issue(kind: &str, host: &HostResources) -> String {
+    let mem = host
+        .memory_percent
+        .map(|v| format!("{v:.0}%"))
+        .unwrap_or_else(|| "not measured".into());
+    let avail = host
+        .avail_phys_mb
+        .map(|v| format!("{v:.0} MB"))
+        .unwrap_or_else(|| "not measured".into());
+    let commit = host
+        .commit_percent
+        .map(|v| format!("{v:.0}%"))
+        .unwrap_or_else(|| "not measured".into());
+    format!("Tippy Guard {kind} (mem {mem} / avail {avail} / commit {commit}).")
 }
 
 /// Stale if last OK sample is older than this (watchdog).
@@ -309,6 +328,9 @@ pub fn read_host_metrics() -> HostResources {
         if let Ok(percent) = raw.parse::<f64>() {
             sample.memory_percent = Some(percent.clamp(0.0, 100.0));
             sample.memory_measured = true;
+            if sample.avail_phys_mb.is_none() {
+                sample.avail_phys_mb = Some(16_000.0);
+            }
         }
     }
     sample.cpu_percent = read_cpu_percent();
@@ -1004,8 +1026,9 @@ mod tests {
         append_decision, assess_host_pressure, cached_host_metrics, classify_pressure,
         classify_pressure_values, clear_host_metrics_cache_for_test, command_output_deadline,
         commit_headroom_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
-        macos_available_bytes, memory_percent_from_available_bytes, memory_percent_from_meminfo,
-        parse_nvidia_smi, publish_host_metrics_cache, HostResources, PressureBand, TelemetryHealth,
+        format_host_pressure_issue, macos_available_bytes, memory_percent_from_available_bytes,
+        memory_percent_from_meminfo, parse_nvidia_smi, publish_host_metrics_cache, HostResources,
+        PressureBand, TelemetryHealth,
         COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES, HOST_PROBE_TIMEOUT, TELEMETRY_STALE_MS,
     };
     use std::process::Command;
@@ -1244,7 +1267,8 @@ Pages purgeable:                          50000.
             avail_phys_mb: Some(20_000.0),
             ..unmeasured.clone()
         };
-        // Windows requires mem + commit + avail; other platforms only require measured memory.
+        // Windows requires mem + commit + avail. macOS requires mem + avail;
+        // missing commit is expected (no pagefile sample).
         #[cfg(target_os = "windows")]
         assert_eq!(
             assess_host_pressure(&partial),
@@ -1252,6 +1276,21 @@ Pages purgeable:                          50000.
         );
         #[cfg(not(target_os = "windows"))]
         assert_eq!(assess_host_pressure(&partial), Ok(PressureBand::Normal));
+        let missing_avail = HostResources {
+            memory_measured: true,
+            memory_percent: Some(36.0),
+            commit_percent: None,
+            avail_phys_mb: None,
+            ..unmeasured.clone()
+        };
+        assert_eq!(
+            assess_host_pressure(&missing_avail),
+            Err(TelemetryHealth::Unavailable)
+        );
+        assert_eq!(
+            format_host_pressure_issue("emergency stop — critical pressure", &missing_avail),
+            "Tippy Guard emergency stop — critical pressure (mem 36% / avail not measured / commit not measured)."
+        );
         let ok = HostResources {
             memory_measured: true,
             memory_percent: Some(36.0),

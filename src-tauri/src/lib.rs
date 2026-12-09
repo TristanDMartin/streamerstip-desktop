@@ -1249,11 +1249,9 @@ pub fn run() {
                                 critical_tripped = false;
                                 std::env::set_var("TIPPY_PARALLEL_LIMIT", "1");
                                 std::env::set_var("TIPPY_FFMPEG_THREADS", "1");
-                                let issue = format!(
-                                    "Tippy Guard elevated — deferring new heavy jobs (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
-                                    host.memory_percent.unwrap_or(0.0),
-                                    host.avail_phys_mb.unwrap_or(0.0),
-                                    host.commit_percent.unwrap_or(0.0)
+                                let issue = resources::format_host_pressure_issue(
+                                    "elevated — deferring new heavy jobs",
+                                    &host,
                                 );
                                 log::log_line(&log_path, "info", &issue);
                                 if let Ok(persisted) =
@@ -1267,11 +1265,9 @@ pub fn run() {
                                 critical_tripped = false;
                                 std::env::set_var("TIPPY_PARALLEL_LIMIT", "1");
                                 std::env::set_var("TIPPY_FFMPEG_THREADS", "1");
-                                let issue = format!(
-                                    "Tippy Guard high pressure — pausing intensive work (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
-                                    host.memory_percent.unwrap_or(0.0),
-                                    host.avail_phys_mb.unwrap_or(0.0),
-                                    host.commit_percent.unwrap_or(0.0)
+                                let issue = resources::format_host_pressure_issue(
+                                    "high pressure — pausing intensive work",
+                                    &host,
                                 );
                                 log::log_line(&log_path, "warn", &issue);
                                 if let Ok(cancels) = state.cancels.lock() {
@@ -1305,11 +1301,9 @@ pub fn run() {
                                     continue;
                                 }
                                 critical_tripped = true;
-                                let issue = format!(
-                                    "Tippy Guard emergency stop — critical pressure (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
-                                    host.memory_percent.unwrap_or(0.0),
-                                    host.avail_phys_mb.unwrap_or(0.0),
-                                    host.commit_percent.unwrap_or(0.0)
+                                let issue = resources::format_host_pressure_issue(
+                                    "emergency stop — critical pressure",
+                                    &host,
                                 );
                                 log::log_line(&log_path, "warn", &issue);
                                 // Best-effort offender attribution (was missing on the 37GB incident).
