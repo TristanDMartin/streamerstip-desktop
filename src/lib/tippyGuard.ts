@@ -206,7 +206,8 @@ export function pressureLevelFor(
 ): GuardPressureLevel {
   if (decision.criticalPressure) return "critical";
   if (decision.phase === "suspended" && decision.reasons.includes("not_measured")) {
-    return "crash_recovery";
+    // Missing telemetry fail-closes intensive work. It is not a crash or emergency.
+    return "high";
   }
   if (decision.suspendProcessing) {
     const high = decision.reasons.some((reason) =>

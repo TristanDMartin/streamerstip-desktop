@@ -48,6 +48,7 @@ import {
   verticalObjectFit,
   verticalObjectPosition,
 } from "../lib/studioLayout";
+import { timelineRulerMarks } from "../lib/timelineRuler";
 import { resolveTrimAtPlayhead } from "../lib/trimAtPlayhead";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
@@ -273,6 +274,12 @@ export function EditorBoard({
       : importJob
         ? "Reading media metadata…"
         : "";
+  const failedImportJob = project.jobs.find(
+    (job) =>
+      job.mediaId === media?.mediaId &&
+      isMediaOnlyImportJobType(job.type) &&
+      job.state === "failed",
+  );
   const previewJob = project.jobs.find(
     (job) =>
       job.mediaId === media?.mediaId &&
@@ -728,7 +735,7 @@ export function EditorBoard({
 
   function startTimelineScrub(event: ReactPointerEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement | null;
-    if (target?.closest(".track-meta, button, input, label, .track-icon")) return;
+    if (target?.closest(".track-meta, button, input, label, .track-icon, .clip-bar, .clip-trim-handle")) return;
     event.preventDefault();
     scrubbing.current = true;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -968,7 +975,7 @@ export function EditorBoard({
           </>
         ) : media && preview && !trackFlags.v1.visible && primaryClips.length === 0 ? (
           <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
-        ) : media && heavySource && !managedPath ? (
+        ) : media && (importPreparing || failedImportJob || (heavySource && !managedPath)) ? (
           <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
             {media.thumbnailPath ? (
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
@@ -976,9 +983,11 @@ export function EditorBoard({
             <p className="empty" data-testid="editor-preview-status">
               {restartForbidden
                 ? "This recording stays offline. Tippy will not reopen or process it."
-                : importPreparing
-                  ? `Importing… ${importStatusLabel} ${importProgressPct > 0 ? `${importProgressPct}%` : ""}`.trim()
-                  : previewBlocked
+                : failedImportJob
+                  ? `Import failed${failedImportJob.error ? `: ${failedImportJob.error}` : ""}. Fix the error and try again — Tippy will not sit in an infinite queue.`
+                  : importPreparing
+                    ? `Importing… ${importStatusLabel}${importProgressPct > 0 ? ` ${importProgressPct}%` : ""}`
+                    : previewBlocked
                     ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
                     : previewPreparing || previewBusy
                       ? `Preparing preview… ${previewProgressPct > 0 ? `${previewProgressPct}%` : ""}`.trim()
@@ -1293,6 +1302,26 @@ export function EditorBoard({
                           <span>Optional analysis — never auto-starts; Guard always applies.</span>
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        className="ai-feature-card sky"
+                        data-testid="auto-edit"
+                        disabled
+                        title="Not available in this Preview"
+                      >
+                        <strong>Auto Edit</strong>
+                        <span>Not available in this Preview.</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ai-feature-card more"
+                        data-testid="censor-tool"
+                        disabled
+                        title="Not available in this Preview"
+                      >
+                        <strong>Censor</strong>
+                        <span>Not available in this Preview.</span>
+                      </button>
                     </div>
                   </>
                 ) : null}
@@ -1415,9 +1444,15 @@ export function EditorBoard({
                   }}
                 >
                   <div className="timeline-ruler-gutter" aria-hidden="true" />
-                  <div className="timeline-ruler" aria-hidden="true">
-                    {[0, 0.2, 0.4, 0.6, 0.8, 1].map((ratio) => (
-                      <span key={ratio}>{formatDuration(Math.round(duration * ratio))}</span>
+                  <div className="timeline-ruler" aria-hidden="true" data-testid="timeline-ruler">
+                    {timelineRulerMarks(duration, timelineZoom).map((ms) => (
+                      <span
+                        key={ms}
+                        className="timeline-ruler-mark"
+                        style={{ left: `${duration ? (ms / duration) * 100 : 0}%` }}
+                      >
+                        {formatDuration(ms)}
+                      </span>
                     ))}
                   </div>
                   <div
@@ -1511,6 +1546,27 @@ export function EditorBoard({
                           setSelectedId(clipId);
                           seek(ms);
                         }}
+                        thumbnailUrl={
+                          track.id === "v1" && media?.thumbnailPath
+                            ? convertFileSrc(media.thumbnailPath)
+                            : undefined
+                        }
+                        onMove={
+                          flags.locked
+                            ? undefined
+                            : (clipId, atMs) => {
+                                setSelectedId(clipId);
+                                void run({ op: "move", clipId, atMs });
+                              }
+                        }
+                        onTrim={
+                          flags.locked
+                            ? undefined
+                            : (clipId, startMs, endMs) => {
+                                setSelectedId(clipId);
+                                void run({ op: "trim", clipId, startMs, endMs });
+                              }
+                        }
                       />
                     );
                   })}
@@ -1571,7 +1627,18 @@ export function EditorBoard({
               <div className="edit-clip-mascot" aria-hidden="true">
                 <TippyMascot mood={exporting ? "thinking" : "idle"} size="md" />
               </div>
-              {note ? <p className="editor-note">{note}</p> : null}
+              {importPreparing ? (
+                <p className="editor-note" data-testid="editor-import-status">
+                  {importStatusLabel}
+                  {importProgressPct > 0 ? ` ${importProgressPct}%` : ""}
+                </p>
+              ) : failedImportJob ? (
+                <p className="editor-note" data-testid="editor-import-error">
+                  Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
+                </p>
+              ) : note ? (
+                <p className="editor-note">{note}</p>
+              ) : null}
               <details className="editor-inspector fidelity-advanced">
                 <summary>Advanced edit controls</summary>
                 <div className="editor-tools studio-timeline-tools">
@@ -2077,9 +2144,12 @@ function TrackLane({
   visible = true,
   locked = false,
   emptyHint,
+  thumbnailUrl,
   onToggleVisible,
   onToggleLocked,
   onSelect,
+  onMove,
+  onTrim,
 }: {
   label: string;
   tone?: TrackTone;
@@ -2091,10 +2161,77 @@ function TrackLane({
   visible?: boolean;
   locked?: boolean;
   emptyHint?: string;
+  thumbnailUrl?: string;
   onToggleVisible?: () => void;
   onToggleLocked?: () => void;
   onSelect: (clipId: string, ms: number) => void;
+  onMove?: (clipId: string, atMs: number) => void;
+  onTrim?: (clipId: string, startMs: number, endMs: number) => void;
 }) {
+  const [draft, setDraft] = useState<{
+    clipId: string;
+    timelineInMs: number;
+    sourceInMs: number;
+    sourceOutMs: number;
+  } | null>(null);
+  function laneMs(lane: HTMLElement, clientX: number): number {
+    const rect = lane.getBoundingClientRect();
+    const ratio = (clientX - rect.left) / Math.max(1, rect.width);
+    return Math.round(Math.max(0, Math.min(1, ratio)) * Math.max(1, duration));
+  }
+  function startClipGesture(
+    event: ReactPointerEvent<HTMLElement>,
+    clip: EditorClip,
+    edge: "body" | "in" | "out",
+  ) {
+    if (locked) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const lane = event.currentTarget.closest(".track-lane");
+    if (!(lane instanceof HTMLElement)) return;
+    const origin = laneMs(lane, event.clientX);
+    const start = {
+      clipId: clip.clipId,
+      timelineInMs: clip.timelineInMs,
+      sourceInMs: clip.sourceInMs,
+      sourceOutMs: clip.sourceOutMs,
+    };
+    let latest = start;
+    setDraft(start);
+    onSelect(clip.clipId, origin);
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const now = laneMs(lane, moveEvent.clientX);
+      const delta = now - origin;
+      if (edge === "body") {
+        latest = { ...start, timelineInMs: Math.max(0, start.timelineInMs + delta) };
+      } else if (edge === "in") {
+        const sourceInMs = Math.min(start.sourceOutMs - 40, Math.max(0, start.sourceInMs + delta));
+        latest = {
+          ...start,
+          sourceInMs,
+          timelineInMs: start.timelineInMs + (sourceInMs - start.sourceInMs),
+        };
+      } else {
+        latest = {
+          ...start,
+          sourceOutMs: Math.max(start.sourceInMs + 40, start.sourceOutMs + delta),
+        };
+      }
+      setDraft(latest);
+    };
+    const onPointerUp = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      if (edge === "body") {
+        onMove?.(latest.clipId, latest.timelineInMs);
+      } else {
+        onTrim?.(latest.clipId, latest.sourceInMs, latest.sourceOutMs);
+      }
+      setDraft(null);
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+  }
   return (
     <div className={`track tone-${tone}${visible ? "" : " track-hidden"}${locked ? " track-locked" : ""}`}>
       <span className="track-meta">
@@ -2142,15 +2279,23 @@ function TrackLane({
           <span className="empty-track-hint">{emptyHint}</span>
         ) : null}
         {clips.map((clip) => {
-          const span = Math.max(40, clip.sourceOutMs - clip.sourceInMs);
-          const left = (clip.timelineInMs / duration) * 100;
-          const width = (span / duration) * 100;
+          const live = draft?.clipId === clip.clipId ? draft : clip;
+          const span = Math.max(40, live.sourceOutMs - live.sourceInMs);
+          const left = duration ? (live.timelineInMs / duration) * 100 : 0;
+          const width = duration ? (span / duration) * 100 : 0;
           return (
-            <button
+            <div
               key={clip.clipId}
-              type="button"
+              role="button"
+              tabIndex={0}
+              data-testid={`clip-bar-${clip.track}`}
               className={clip.clipId === selectedId ? `clip-bar tone-${tone} selected` : `clip-bar tone-${tone}`}
-              style={{ left: `${left}%`, width: `${Math.max(width, 4)}%` }}
+              style={{
+                left: `${left}%`,
+                width: `${width}%`,
+                backgroundImage: thumbnailUrl ? `url(${thumbnailUrl})` : undefined,
+              }}
+              onPointerDown={(event) => startClipGesture(event, clip, "body")}
               onClick={(event) => {
                 event.stopPropagation();
                 const lane = event.currentTarget.parentElement?.getBoundingClientRect();
@@ -2159,8 +2304,24 @@ function TrackLane({
                 onSelect(clip.clipId, Math.round(Math.max(0, Math.min(1, ratio)) * duration));
               }}
             >
-              {label === "Source audio" ? `${Math.round(clip.volume * 100)}%` : label}
-            </button>
+              {onTrim && !locked ? (
+                <>
+                  <span
+                    className="clip-trim-handle start"
+                    data-testid="clip-trim-in"
+                    onPointerDown={(event) => startClipGesture(event, clip, "in")}
+                  />
+                  <span
+                    className="clip-trim-handle end"
+                    data-testid="clip-trim-out"
+                    onPointerDown={(event) => startClipGesture(event, clip, "out")}
+                  />
+                </>
+              ) : null}
+              <span className="clip-bar-label">
+                {label === "Source audio" ? `${Math.round(clip.volume * 100)}%` : label}
+              </span>
+            </div>
           );
         })}
         {caption ? (
@@ -2169,7 +2330,7 @@ function TrackLane({
             className={`clip-bar caption-bar tone-${tone === "overlay" ? "overlay" : "captions"}`}
             style={{
               left: `${(caption.startMs / duration) * 100}%`,
-              width: `${Math.max(((caption.endMs - caption.startMs) / duration) * 100, 8)}%`,
+              width: `${Math.max(((caption.endMs - caption.startMs) / duration) * 100, 2)}%`,
             }}
             onClick={(event) => {
               event.stopPropagation();

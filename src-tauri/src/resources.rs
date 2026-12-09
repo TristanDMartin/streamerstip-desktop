@@ -123,11 +123,30 @@ pub fn assess_host_pressure(sample: &HostResources) -> Result<PressureBand, Tele
     }
     #[cfg(not(target_os = "windows"))]
     {
+        // macOS has no Windows commit-charge sample. Require mem + Available.
+        // Missing Available is not 0 MB and not infinite RAM — fail closed.
         let mem = sample.memory_percent.ok_or(TelemetryHealth::Unavailable)?;
+        let avail = sample.avail_phys_mb.ok_or(TelemetryHealth::Unavailable)?;
         let commit = sample.commit_percent.unwrap_or(0.0);
-        let avail = sample.avail_phys_mb.unwrap_or(f64::MAX);
         Ok(classify_pressure_values(mem, commit, avail))
     }
+}
+
+/// Honest pressure copy: missing fields stay "not measured", never "0 MB".
+pub fn format_host_pressure_issue(kind: &str, host: &HostResources) -> String {
+    let mem = host
+        .memory_percent
+        .map(|v| format!("{v:.0}%"))
+        .unwrap_or_else(|| "not measured".into());
+    let avail = host
+        .avail_phys_mb
+        .map(|v| format!("{v:.0} MB"))
+        .unwrap_or_else(|| "not measured".into());
+    let commit = host
+        .commit_percent
+        .map(|v| format!("{v:.0}%"))
+        .unwrap_or_else(|| "not measured".into());
+    format!("Tippy Guard {kind} (mem {mem} / avail {avail} / commit {commit}).")
 }
 
 /// Stale if last OK sample is older than this (watchdog).
@@ -283,7 +302,20 @@ pub fn read_host_metrics() -> HostResources {
             sample.memory_measured = true;
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(mac) = macos_memory_sample() {
+            sample.memory_percent = Some(mac.memory_percent);
+            sample.avail_phys_mb = Some(mac.avail_phys_mb);
+            sample.memory_measured = true;
+        } else {
+            sample.memory_percent = None;
+            sample.avail_phys_mb = None;
+            sample.memory_measured = false;
+        }
+        sample.commit_percent = None;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         sample.memory_percent = read_memory_percent();
         sample.memory_measured = sample.memory_percent.is_some();
@@ -296,6 +328,9 @@ pub fn read_host_metrics() -> HostResources {
         if let Ok(percent) = raw.parse::<f64>() {
             sample.memory_percent = Some(percent.clamp(0.0, 100.0));
             sample.memory_measured = true;
+            if sample.avail_phys_mb.is_none() {
+                sample.avail_phys_mb = Some(16_000.0);
+            }
         }
     }
     sample.cpu_percent = read_cpu_percent();
@@ -659,7 +694,7 @@ fn read_memory_percent() -> Option<f64> {
     }
     #[cfg(target_os = "macos")]
     {
-        return macos_memory_percent();
+        return macos_memory_sample().map(|sample| sample.memory_percent);
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
@@ -794,7 +829,27 @@ fn read_cpu_percent() -> Option<f64> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_memory_percent() -> Option<f64> {
+struct MacosMemorySample {
+    memory_percent: f64,
+    avail_phys_mb: f64,
+}
+
+/// Available = free + speculative + inactive + purgeable.
+/// Counting only "Pages free" treats file cache as used and falsely reads ~95%+ on a working Mac.
+#[cfg(any(test, target_os = "macos"))]
+pub fn macos_available_bytes(page_size: u64, vm_stat_text: &str) -> u64 {
+    let free = vm_stat_pages(vm_stat_text, "Pages free").unwrap_or(0);
+    let speculative = vm_stat_pages(vm_stat_text, "Pages speculative").unwrap_or(0);
+    let inactive = vm_stat_pages(vm_stat_text, "Pages inactive").unwrap_or(0);
+    let purgeable = vm_stat_pages(vm_stat_text, "Pages purgeable").unwrap_or(0);
+    free.saturating_add(speculative)
+        .saturating_add(inactive)
+        .saturating_add(purgeable)
+        .saturating_mul(page_size)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_memory_sample() -> Option<MacosMemorySample> {
     let total = sysctl_u64("hw.memsize")?;
     if total == 0 {
         return None;
@@ -805,11 +860,13 @@ fn macos_memory_percent() -> Option<f64> {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let free_pages = vm_stat_pages(&text, "Pages free").unwrap_or(0);
-    let speculative = vm_stat_pages(&text, "Pages speculative").unwrap_or(0);
-    let free = (free_pages.saturating_add(speculative)).saturating_mul(page_size);
-    let used = total.saturating_sub(free);
-    Some(((used as f64) / (total as f64)) * 100.0)
+    let available = macos_available_bytes(page_size, &text);
+    let memory_percent = memory_percent_from_available_bytes(total, available)?;
+    let avail_phys_mb = available as f64 / (1024.0 * 1024.0);
+    Some(MacosMemorySample {
+        memory_percent,
+        avail_phys_mb,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -848,7 +905,7 @@ fn sysctl_string(name: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn vm_stat_pages(text: &str, label: &str) -> Option<u64> {
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
@@ -969,8 +1026,9 @@ mod tests {
         append_decision, assess_host_pressure, cached_host_metrics, classify_pressure,
         classify_pressure_values, clear_host_metrics_cache_for_test, command_output_deadline,
         commit_headroom_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
-        memory_percent_from_available_bytes, memory_percent_from_meminfo, parse_nvidia_smi,
-        publish_host_metrics_cache, HostResources, PressureBand, TelemetryHealth,
+        format_host_pressure_issue, macos_available_bytes, memory_percent_from_available_bytes,
+        memory_percent_from_meminfo, parse_nvidia_smi, publish_host_metrics_cache, HostResources,
+        PressureBand, TelemetryHealth,
         COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES, HOST_PROBE_TIMEOUT, TELEMETRY_STALE_MS,
     };
     use std::process::Command;
@@ -1131,6 +1189,35 @@ mod tests {
     }
 
     #[test]
+    fn macos_vm_stat_counts_inactive_and_purgeable_as_available() {
+        let vm_stat = "\
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                1000.
+Pages active:                            500000.
+Pages inactive:                          400000.
+Pages speculative:                         2000.
+Pages wired down:                        200000.
+Pages purgeable:                          50000.
+";
+        let page_size = 4096u64;
+        let available = macos_available_bytes(page_size, vm_stat);
+        let expected_pages = 1000u64 + 2000 + 400000 + 50000;
+        assert_eq!(available, expected_pages * page_size);
+        let total = 16u64 * 1024 * 1024 * 1024;
+        let percent = memory_percent_from_available_bytes(total, available).unwrap();
+        assert!(
+            percent < 92.0,
+            "file cache must not look like critical used RAM: {percent}"
+        );
+        let free_only = macos_available_bytes(
+            page_size,
+            "Pages free: 1000.\nPages speculative: 0.\nPages inactive: 0.\nPages purgeable: 0.\n",
+        );
+        let false_percent = memory_percent_from_available_bytes(total, free_only).unwrap();
+        assert!(false_percent > 99.0);
+    }
+
+    #[test]
     fn genuine_low_available_memory_still_triggers_critical() {
         let total = 32u64 * 1024 * 1024 * 1024;
         let available = 1024u64 * 1024 * 1024; // 1 GiB Available
@@ -1180,7 +1267,8 @@ mod tests {
             avail_phys_mb: Some(20_000.0),
             ..unmeasured.clone()
         };
-        // Windows requires mem + commit + avail; other platforms only require measured memory.
+        // Windows requires mem + commit + avail. macOS requires mem + avail;
+        // missing commit is expected (no pagefile sample).
         #[cfg(target_os = "windows")]
         assert_eq!(
             assess_host_pressure(&partial),
@@ -1188,6 +1276,21 @@ mod tests {
         );
         #[cfg(not(target_os = "windows"))]
         assert_eq!(assess_host_pressure(&partial), Ok(PressureBand::Normal));
+        let missing_avail = HostResources {
+            memory_measured: true,
+            memory_percent: Some(36.0),
+            commit_percent: None,
+            avail_phys_mb: None,
+            ..unmeasured.clone()
+        };
+        assert_eq!(
+            assess_host_pressure(&missing_avail),
+            Err(TelemetryHealth::Unavailable)
+        );
+        assert_eq!(
+            format_host_pressure_issue("emergency stop — critical pressure", &missing_avail),
+            "Tippy Guard emergency stop — critical pressure (mem 36% / avail not measured / commit not measured)."
+        );
         let ok = HostResources {
             memory_measured: true,
             memory_percent: Some(36.0),

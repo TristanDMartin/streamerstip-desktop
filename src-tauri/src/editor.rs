@@ -156,6 +156,7 @@ pub fn apply(sequence: &mut Sequence, edit: &TimelineEdit) -> DesktopResult<()> 
         }
         "undo" => undo(sequence),
         "redo" => redo(sequence),
+        "move" => move_clip(sequence, &edit.clip_id, edit.at_ms),
         _ => Err(DesktopError::Message("That edit is not available.".into())),
     }
 }
@@ -251,6 +252,21 @@ fn split_clip(sequence: &mut Sequence, clip_id: &str, at_ms: u64) -> DesktopResu
     right.timeline_in_ms = at_ms;
     sequence.editor.clips[index].source_out_ms = current.source_in_ms + delta;
     sequence.editor.clips.insert(index + 1, right);
+    Ok(())
+}
+
+fn move_clip(sequence: &mut Sequence, clip_id: &str, at_ms: u64) -> DesktopResult<()> {
+    let index = sequence
+        .editor
+        .clips
+        .iter()
+        .position(|item| item.clip_id == clip_id)
+        .ok_or_else(|| DesktopError::Message("Select a clip to move.".into()))?;
+    if sequence.editor.clips[index].timeline_in_ms == at_ms {
+        return Ok(());
+    }
+    remember(sequence);
+    sequence.editor.clips[index].timeline_in_ms = at_ms;
     Ok(())
 }
 
@@ -748,5 +764,50 @@ mod tests {
         .unwrap();
         assert!(sequence.editor.clips.iter().all(|item| item.track != "v1"));
         assert!(sequence.editor.clips.iter().any(|item| item.track == "v2"));
+    }
+
+    #[test]
+    fn move_clip_updates_timeline_in_and_undo_restores() {
+        let mut sequence = assembly(8_000);
+        let clip_id = sequence
+            .editor
+            .clips
+            .iter()
+            .find(|item| item.track == "v1")
+            .unwrap()
+            .clip_id
+            .clone();
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "move".into(),
+                clip_id: clip_id.clone(),
+                at_ms: 1_250,
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        let moved = sequence
+            .editor
+            .clips
+            .iter()
+            .find(|item| item.clip_id == clip_id)
+            .unwrap();
+        assert_eq!(moved.timeline_in_ms, 1_250);
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "undo".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        let restored = sequence
+            .editor
+            .clips
+            .iter()
+            .find(|item| item.clip_id == clip_id)
+            .unwrap();
+        assert_eq!(restored.timeline_in_ms, 0);
     }
 }

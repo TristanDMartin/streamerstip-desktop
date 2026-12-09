@@ -50,6 +50,20 @@ const AI_FEATURES = [
     tone: "teal",
     supported: true,
   },
+  {
+    id: "auto-edit",
+    title: "Auto Edit",
+    detail: "Not available in this Preview.",
+    tone: "sky",
+    supported: false,
+  },
+  {
+    id: "censor",
+    title: "Censor",
+    detail: "Not available in this Preview.",
+    tone: "more",
+    supported: false,
+  },
 ] as const;
 
 const RAIL_TOOLS = [

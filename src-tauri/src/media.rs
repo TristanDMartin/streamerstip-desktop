@@ -255,7 +255,7 @@ impl MediaEngine for FfmpegMediaEngine {
                 path.display()
             )));
         }
-        let mut probe_cmd = Command::new("ffprobe");
+        let mut probe_cmd = media_command("ffprobe")?;
         probe_cmd
             .args([
                 "-v",
@@ -1326,7 +1326,7 @@ fn run_ffmpeg(
         "-nostats".into(),
     ];
     command_args.extend(args.iter().cloned());
-    let mut ffmpeg_cmd = Command::new("ffmpeg");
+    let mut ffmpeg_cmd = media_command("ffmpeg")?;
     ffmpeg_cmd
         .args(&command_args)
         .stdin(Stdio::null())
@@ -1522,7 +1522,7 @@ fn ffmpeg_stderr(args: &[String]) -> Result<String, MediaError> {
         ffmpeg_thread_limit().to_string(),
     ];
     command_args.extend(args.iter().cloned());
-    let mut ffmpeg_cmd = Command::new("ffmpeg");
+    let mut ffmpeg_cmd = media_command("ffmpeg")?;
     ffmpeg_cmd
         .args(&command_args)
         .stdin(Stdio::null())
@@ -1652,8 +1652,18 @@ fn seconds_token(value: &str) -> u64 {
     (seconds * 1000.0).round() as u64
 }
 
-fn binary_ok(name: &str) -> bool {
-    let mut cmd = Command::new(name);
+fn media_binary_candidates(name: &str) -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from(name)];
+    if cfg!(target_os = "macos") {
+        out.push(PathBuf::from(format!("/usr/local/bin/{name}")));
+        out.push(PathBuf::from(format!("/opt/homebrew/bin/{name}")));
+        out.push(PathBuf::from(format!("/opt/local/bin/{name}")));
+    }
+    out
+}
+
+fn media_binary_version_ok(path: &Path) -> bool {
+    let mut cmd = Command::new(path);
     cmd.arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -1661,6 +1671,23 @@ fn binary_ok(name: &str) -> bool {
     cmd.status()
         .map(|status| status.success())
         .unwrap_or(false)
+}
+
+fn resolved_media_binary(name: &str) -> Option<PathBuf> {
+    media_binary_candidates(name)
+        .into_iter()
+        .find(|path| media_binary_version_ok(path))
+}
+
+fn media_command(name: &str) -> Result<Command, MediaError> {
+    let path = resolved_media_binary(name).ok_or_else(|| {
+        MediaError::Message(format!("{name} was not found. {}", missing_ffmpeg_hint()))
+    })?;
+    Ok(Command::new(path))
+}
+
+fn binary_ok(name: &str) -> bool {
+    resolved_media_binary(name).is_some()
 }
 
 fn require_binary(name: &str) -> Result<(), MediaError> {
@@ -1695,7 +1722,7 @@ pub fn render_color_bars(output: &Path) -> Result<(), MediaError> {
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|err| MediaError::Message(err.to_string()))?;
     }
-    let mut bars_cmd = Command::new("ffmpeg");
+    let mut bars_cmd = media_command("ffmpeg")?;
     bars_cmd
         .args([
             "-y",
@@ -1768,6 +1795,16 @@ pub fn write_pcm16_wav(path: &Path, samples: &[i16]) -> Result<(), MediaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_media_binary_candidates_include_homebrew_paths() {
+        let names = media_binary_candidates("ffprobe");
+        assert_eq!(names[0], PathBuf::from("ffprobe"));
+        if cfg!(target_os = "macos") {
+            assert!(names.iter().any(|path| path.ends_with("usr/local/bin/ffprobe")));
+            assert!(names.iter().any(|path| path.ends_with("opt/homebrew/bin/ffprobe")));
+        }
+    }
 
     #[test]
     fn vertical_default_is_fitted_not_center_crop() {

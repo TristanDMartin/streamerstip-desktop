@@ -47,6 +47,21 @@ function levelFromBackend(level: string): GuardPressureLevel {
   }
 }
 
+/** Keep Paused must not be undone by the 5s poll calling emergency_stop again. */
+export function shouldRearmEmergencyStop(
+  remote: BackendGuardSnapshot | null,
+  criticalPressure: boolean,
+): boolean {
+  if (!criticalPressure) return false;
+  if (!remote) return true;
+  if (remote.emergencyActive) return false;
+  if (remote.crashRecovery || remote.intensiveBlocked) return false;
+  if (remote.telemetryHealth === "unavailable" || remote.telemetryHealth === "stale") {
+    return false;
+  }
+  return true;
+}
+
 export function snapshotFromBackend(
   remote: BackendGuardSnapshot,
   readingsHost?: TippyGuardSnapshot["readings"],
@@ -272,7 +287,11 @@ export function useTippyGuard(input: {
     readingsRef.current = stepped.snapshot.readings;
     void logResourceDecision(stepped.logLine).catch(() => undefined);
 
-    if (stepped.decision.criticalPressure) {
+    const remote = await guardGetSnapshot();
+    if (
+      stepped.decision.criticalPressure &&
+      shouldRearmEmergencyStop(remote, true)
+    ) {
       const stopped = await guardEmergencyStop(
         `Tippy Guard emergency stop — ${stepped.decision.reasons.join(", ") || "critical host pressure"}.`,
       );
@@ -281,8 +300,6 @@ export function useTippyGuard(input: {
         return applyBackend(stopped);
       }
     }
-
-    const remote = await guardGetSnapshot();
     if (remote) {
       if (remote.emergencyActive || remote.crashRecovery || remote.restartLoopBlocked) {
         void refreshRecoveryClaims();

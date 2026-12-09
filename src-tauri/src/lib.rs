@@ -595,9 +595,8 @@ fn kick(app: &AppHandle, project_id: &str) {
             log::log_line(
                 &state.log_path,
                 "info",
-                "Tippy Guard blocked auto job kick until manual resume",
+                "Tippy Guard holding intensive jobs; media-only import (probe/thumbnail) still runs",
             );
-            return;
         }
         let gate = drain_gate(&project_id);
         let _guard = gate.lock().unwrap_or_else(|err| err.into_inner());
@@ -1250,11 +1249,9 @@ pub fn run() {
                                 critical_tripped = false;
                                 std::env::set_var("TIPPY_PARALLEL_LIMIT", "1");
                                 std::env::set_var("TIPPY_FFMPEG_THREADS", "1");
-                                let issue = format!(
-                                    "Tippy Guard elevated — deferring new heavy jobs (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
-                                    host.memory_percent.unwrap_or(0.0),
-                                    host.avail_phys_mb.unwrap_or(0.0),
-                                    host.commit_percent.unwrap_or(0.0)
+                                let issue = resources::format_host_pressure_issue(
+                                    "elevated — deferring new heavy jobs",
+                                    &host,
                                 );
                                 log::log_line(&log_path, "info", &issue);
                                 if let Ok(persisted) =
@@ -1268,11 +1265,9 @@ pub fn run() {
                                 critical_tripped = false;
                                 std::env::set_var("TIPPY_PARALLEL_LIMIT", "1");
                                 std::env::set_var("TIPPY_FFMPEG_THREADS", "1");
-                                let issue = format!(
-                                    "Tippy Guard high pressure — pausing intensive work (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
-                                    host.memory_percent.unwrap_or(0.0),
-                                    host.avail_phys_mb.unwrap_or(0.0),
-                                    host.commit_percent.unwrap_or(0.0)
+                                let issue = resources::format_host_pressure_issue(
+                                    "high pressure — pausing intensive work",
+                                    &host,
                                 );
                                 log::log_line(&log_path, "warn", &issue);
                                 if let Ok(cancels) = state.cancels.lock() {
@@ -1306,11 +1301,9 @@ pub fn run() {
                                     continue;
                                 }
                                 critical_tripped = true;
-                                let issue = format!(
-                                    "Tippy Guard emergency stop — critical pressure (mem {:.0}% / avail {:.0} MB / commit {:.0}%).",
-                                    host.memory_percent.unwrap_or(0.0),
-                                    host.avail_phys_mb.unwrap_or(0.0),
-                                    host.commit_percent.unwrap_or(0.0)
+                                let issue = resources::format_host_pressure_issue(
+                                    "emergency stop — critical pressure",
+                                    &host,
                                 );
                                 log::log_line(&log_path, "warn", &issue);
                                 // Best-effort offender attribution (was missing on the 37GB incident).
@@ -1587,6 +1580,26 @@ mod pick_video_regression_tests {
         assert!(
             src.contains("publish_host_metrics_cache"),
             "watchdog must publish_host_metrics_cache for IPC readers"
+        );
+    }
+
+    #[test]
+    fn kick_must_run_pending_when_intensive_blocked() {
+        let src = include_str!("lib.rs");
+        let start = src.find("fn kick(").expect("kick present");
+        let body = &src[start..];
+        let end = body.find("\nfn drain_gate").unwrap_or(body.len());
+        let kick = &body[..end];
+        assert!(
+            kick.contains("run_pending"),
+            "kick must drain pending jobs including media-only import"
+        );
+        let blocked = kick
+            .find("intensive_blocked")
+            .expect("kick should still consult intensive_blocked");
+        assert!(
+            !kick[blocked..].contains("return;"),
+            "kick must not abort before run_pending when intensive work is blocked"
         );
     }
 

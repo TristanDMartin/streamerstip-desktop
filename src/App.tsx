@@ -272,23 +272,6 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [jobs, refreshOpenProject, refreshWorkspace]);
 
-  async function handleCreate(name: string) {
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError("project name is required");
-      return;
-    }
-    setError(null);
-    try {
-      const created = await createProject(trimmed);
-      setProject(created);
-      setRoute({ name: "home" });
-      await refreshWorkspace();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   async function handleOpen(projectId: string) {
     setError(null);
     try {
@@ -874,7 +857,7 @@ export function App() {
           {route.name === "projects" ? (
             <ProjectsView
               projects={projects}
-              onCreate={handleCreate}
+              onNewProject={() => handleNewProject()}
               onOpen={(id) => void handleOpen(id)}
             />
           ) : null}
