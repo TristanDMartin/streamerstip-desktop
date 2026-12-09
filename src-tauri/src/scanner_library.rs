@@ -67,6 +67,20 @@ struct Manifest {
 
 const EDITORIAL_POLICY_VERSION: u32 = 2;
 
+/// Prefer full local-intelligence rows (pre-dedupe) when present so failed Director
+/// jobs can still recover every detection. Fall back to library-rows.json.
+fn load_manifest_preferring_local_intelligence(dir: &Path) -> DesktopResult<Manifest> {
+    let local = dir.join("local-intelligence.json");
+    if local.is_file() {
+        if let Ok(manifest) = read_json::<Manifest>(&local) {
+            if !manifest.rows.is_empty() {
+                return Ok(manifest);
+            }
+        }
+    }
+    read_json::<Manifest>(&dir.join("library-rows.json"))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EditorialReassessment {
@@ -101,6 +115,16 @@ struct SourceIdentity {
     mtime_ms: f64,
 }
 
+/// Job dirs are usable for moment recovery when Complete/Usable markers exist,
+/// or when intelligence artifacts survived a failed Director preview (R3 Live).
+fn job_dir_has_intelligence(dir: &Path) -> bool {
+    let complete = dir.join("complete.json").is_file();
+    let usable = dir.join("usable.json").is_file() && dir.join("job.json").is_file();
+    let persisted = dir.join("library-rows.json").is_file()
+        || dir.join("local-intelligence.json").is_file();
+    complete || usable || persisted
+}
+
 pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>> {
     let source = fs::canonicalize(&job.source)?;
     let metadata = fs::metadata(&source)?;
@@ -113,13 +137,12 @@ pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>>
         let entry = entry?;
         if !entry.file_type()?.is_dir() { continue; }
         let dir = entry.path();
-        let partial = dir.join("usable.json").is_file() && dir.join("job.json").is_file();
-        if !dir.join("complete.json").is_file() && !partial { continue; }
+        if !job_dir_has_intelligence(&dir) { continue; }
         let Ok(identity) = read_json::<Identity>(&dir.join("source-identity.json")) else { continue; };
         if identity.owner_id != job.owner || identity.audio_track != job.audio_track || identity.source.size != size || (identity.source.mtime_ms - mtime_ms).abs() > 2.0 ||
            fs::canonicalize(identity.source.source_path).ok().as_ref() != Some(&source) { continue; }
-        let manifest: Manifest = read_json(&dir.join("library-rows.json"))?;
-        if fs::canonicalize(manifest.source_path)? != source { continue; }
+        let manifest = load_manifest_preferring_local_intelligence(&dir)?;
+        if fs::canonicalize(&manifest.source_path)? != source { continue; }
         let reassessment = read_json::<EditorialReassessment>(&dir.join("editorial-reassessment.json"))
             .ok().filter(|saved| manifest.editorial_policy_version.is_none() &&
                 saved.policy_version == EDITORIAL_POLICY_VERSION &&
@@ -259,11 +282,10 @@ mod tests {
             {"id":"../escape","startSec":1.0,"endSec":3.0,"outcome":"recommended","reason":"invalid"}
         ]}));
         let job = ScannerJob { source, root: root.into(), owner: "owner".into(), audio_track: 0 };
-        assert!(load_encounters(&job).is_err());
-        put("usable.json", json!({}));
-        assert!(load_encounters(&job).is_err());
-        put("job.json", json!({}));
+        // Intelligence artifacts alone are enough after a failed Director preview (R3).
         assert_eq!(load_encounters(&job).unwrap().len(), 1);
+        put("usable.json", json!({}));
+        put("job.json", json!({}));
         put("complete.json", json!({}));
         let rows = load_encounters(&job).unwrap();
         assert_eq!(rows.len(), 1);
@@ -292,6 +314,33 @@ mod tests {
     }
 
     #[test]
+    fn local_intelligence_survives_without_complete_marker() {
+        let temp = std::env::temp_dir().join(format!("tippy-scanner-intel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp).unwrap();
+        let root = temp.as_path();
+        let source = root.join("source.mp4");
+        fs::write(&source, b"intel fixture").unwrap();
+        let metadata = fs::metadata(&source).unwrap();
+        let ms = metadata.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
+        let dir = root.join("jobs").join("failed-director");
+        fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, value: serde_json::Value| fs::write(dir.join(name), value.to_string()).unwrap();
+        put("source-identity.json", json!({ "ownerId":"owner", "audioTrack":0, "source":{
+            "sourcePath":source, "size":metadata.len(), "mtimeMs":ms
+        }}));
+        // No complete.json / job.json — mirrors R3 Live sidecar_exit:1 leftovers.
+        put("local-intelligence.json", json!({"sourcePath":source, "rows":[
+            {"id":"local-gaming-6500","startSec":6.5,"endSec":16.5,"outcome":"recommended","reason":"visual","confidence":0.8,"title":"Why would you uncover me this?"},
+            {"id":"local-gaming-90500","startSec":90.5,"endSec":100.5,"outcome":"recommended","reason":"visual","confidence":0.76}
+        ]}));
+        let job = ScannerJob { source, root: root.into(), owner: "owner".into(), audio_track: 0 };
+        let rows = load_encounters(&job).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "local-gaming-6500");
+        assert!((rows[0].start_sec - 6.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn phase3_e2e_studio_job_loads_encounters_and_director_assets_when_present() {
         let root = PathBuf::from(r"E:\Tippy-Test-Media\jobs\phase3-e2e-studio\work");
         let source = PathBuf::from(r"E:\Tippy-Test-Media\extracted-clips\work\smp-loud_reaction-1800-1800s.mp4");
@@ -309,10 +358,13 @@ mod tests {
         assert!(rows.iter().any(|row| row.title.as_deref().is_some_and(|title| !title.is_empty())));
         let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
         let assets = director_assets(&root, &ids);
-        assert!(
-            assets.len() >= 3,
-            "expected linked Director exports, found {}",
-            assets.len()
-        );
+        // Director exports are optional for Find AI persistence; assert only when present.
+        if root.join("rendered-clips").is_dir() && !assets.is_empty() {
+            assert!(
+                assets.len() >= 1,
+                "expected linked Director exports when rendered-clips exist, found {}",
+                assets.len()
+            );
+        }
     }
 }

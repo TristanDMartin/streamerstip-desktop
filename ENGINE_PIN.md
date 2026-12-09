@@ -1,10 +1,11 @@
-# Canonical engine pin (PR #20 track)
+﻿# Canonical engine pin (PR #20 track)
 
 | Field | Value |
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
-| Branch | `cursor/tippy-guard-scanner-p0-cb23` (PR [#96](https://github.com/TristanDMartin/streamerstipReact/pull/96)) |
-| **Commit SHA** | `8ed05a12d64781f146fe07b39170d21fc5a8f65d` |
+| Branch | `cursor/r3-findai-persist-split-5aad` (R3 recovery; baseline incident pin was `8ed05a12` on PR [#96](https://github.com/TristanDMartin/streamerstipReact/pull/96)) |
+| **Commit SHA** | `b74078482bc060e1b216fea581dcc05ded9b056e` |
+| Incident baseline | `8ed05a12d64781f146fe07b39170d21fc5a8f65d` — R3 Live `sidecar_exit:1` |
 | Local checkout | `E:\tippy-vod-guard` (Preview `tippy-runtime/engine` junction) |
 
 `scripts/windows/provision-canonical-runtime.ps1` refuses to stage if HEAD ≠ this SHA.  
