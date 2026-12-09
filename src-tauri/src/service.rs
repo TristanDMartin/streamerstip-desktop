@@ -2051,18 +2051,51 @@ fn run_canonical_vod_job(
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    wait_result
+    let sidecar_result = wait_result
         .join()
-        .map_err(|_| "sidecar_failed".to_string())??;
-    report(0.85);
+        .map_err(|_| "sidecar_failed".to_string())?;
     let scanner = crate::scanner_library::ScannerJob {
         source: PathBuf::from(&claimed.input),
         root: out_dir.clone(),
         owner,
         audio_track: 0,
     };
-    ingest_scanner_job(state, &scanner).map_err(|err| err.to_string())?;
-    let rows = crate::scanner_library::load_encounters(&scanner).map_err(|err| err.to_string())?;
+    // Find AI must keep intelligence even when Director preview / sidecar exits non-zero.
+    let salvage = match &sidecar_result {
+        Ok(_) => None,
+        Err(err) => Some(err.clone()),
+    };
+    report(0.85);
+    let rows = match crate::scanner_library::load_encounters(&scanner) {
+        Ok(rows) => {
+            let _ = ingest_scanner_job(state, &scanner);
+            rows
+        }
+        Err(load_err) => {
+            return Err(match salvage {
+                Some(sidecar_err) => format!(
+                    "{sidecar_err}; also could not salvage intelligence ({load_err})"
+                ),
+                None => load_err.to_string(),
+            });
+        }
+    };
+    if rows.is_empty() {
+        if let Some(sidecar_err) = salvage {
+            return Err(sidecar_err);
+        }
+        return Err("Canonical scanner finished without recoverable moments".into());
+    }
+    if let Some(sidecar_err) = &salvage {
+        log_line(
+            &state.log_path,
+            "warn",
+            &format!(
+                "{project_id} canonical_vod_job sidecar failed ({sidecar_err}); salvaged {} intelligence rows without Director encode",
+                rows.len()
+            ),
+        );
+    }
     let moments = crate::canonical::moments_from_encounters(&claimed.media_id, &rows);
     if let Some(segments) = crate::canonical::transcript_segments_from_scanner_work(&out_dir) {
         let mut store = lock(&state.store);
@@ -2077,6 +2110,70 @@ fn run_canonical_vod_job(
     }
     report(1.0);
     Ok(Execution::Moments(moments))
+}
+
+/// Persist moments from an already-written scanner job dir (no Whisper/OCR/SigLIP/Qwen rerun).
+pub fn recover_canonical_moments(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let media = project
+        .media
+        .iter()
+        .find(|item| item.media_id == media_id)
+        .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?
+        .clone();
+    let owner = project.owner_id.clone();
+    let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, media_id);
+    drop(store);
+    let scanner = crate::scanner_library::ScannerJob {
+        source: PathBuf::from(&media.original_path),
+        root: out_dir,
+        owner,
+        audio_track: 0,
+    };
+    let _ = ingest_scanner_job(state, &scanner);
+    let rows = crate::scanner_library::load_encounters(&scanner)?;
+    let moments = crate::canonical::moments_from_encounters(media_id, &rows);
+    if moments.is_empty() {
+        return Err(DesktopError::Message(
+            "No recoverable Recommended/Needs Review moments in scanner intelligence artifacts"
+                .into(),
+        ));
+    }
+    let mut store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    project.moments.retain(|moment| moment.media_id != media_id);
+    project.moments.extend(moments);
+    // Mark failed canonical job completed-from-salvage so UI stops showing Failed.
+    for job in project.jobs.iter_mut() {
+        if job.media_id == media_id
+            && job.job_type == "canonical_vod_job"
+            && matches!(job.state, JobState::Failed)
+        {
+            job.state = JobState::Completed;
+            job.progress = 1.0;
+            job.error = None;
+            job.message = "Recovered intelligence without Director encode".into();
+        }
+    }
+    store.save_project(&project, true)?;
+    log_line(
+        &state.log_path,
+        "info",
+        &format!(
+            "{project_id} recovered {} moments for {media_id} from scanner intelligence (no provider rerun)",
+            project
+                .moments
+                .iter()
+                .filter(|moment| moment.media_id == media_id)
+                .count()
+        ),
+    );
+    Ok(project)
 }
 
 #[derive(Default, serde::Deserialize)]

@@ -5,7 +5,7 @@
 export const SHOW_ADVANCED_EDITOR = false;
 
 /** Lightweight studio tools kept on the V1 clipping surface. */
-export const V1_STUDIO_TOOLS = ["ai", "captions"] as const;
+export const V1_STUDIO_TOOLS = ["ai", "captions", "layouts"] as const;
 
 export type V1StudioTool = (typeof V1_STUDIO_TOOLS)[number];
 

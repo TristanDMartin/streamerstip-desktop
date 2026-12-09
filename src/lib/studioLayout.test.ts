@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   applySafeStudioLayout,
+  captionFromMoment,
+  DIRECTOR_PRESETS,
+  horizontalKeepsSource,
   layoutNeedsFacecam,
   nextStudioLayout,
 } from "./studioLayout";
@@ -43,5 +46,27 @@ describe("studioLayout", () => {
     const actual = applySafeStudioLayout(base, "balanced", true);
     expect(actual.settings.layout).toBe("balanced");
     expect(actual.settings.facecam.length).toBeGreaterThan(0);
+  });
+
+  it("exposes named Director presets without inventing encode", () => {
+    expect(DIRECTOR_PRESETS.map((preset) => preset.label)).toEqual([
+      "Balanced Split",
+      "Gameplay Focus",
+      "Reaction Focus",
+      "Gameplay Only",
+      "Safe Fit",
+    ]);
+    expect(horizontalKeepsSource()).toBe(true);
+  });
+
+  it("maps moment quote into caption timing for selected moment", () => {
+    const actual = captionFromMoment({
+      quote: "Why would you uncover me this?",
+      startMs: 6500,
+      endMs: 16500,
+    });
+    expect(actual.text).toBe("Why would you uncover me this?");
+    expect(actual.startMs).toBe(6500);
+    expect(actual.endMs).toBe(16500);
   });
 });

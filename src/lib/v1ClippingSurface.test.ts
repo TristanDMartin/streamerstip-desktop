@@ -10,10 +10,10 @@ describe("v1ClippingSurface", () => {
     expect(SHOW_ADVANCED_EDITOR).toBe(false);
   });
 
-  it("keeps AI and captions tools, not layouts", () => {
-    expect(V1_STUDIO_TOOLS).toEqual(["ai", "captions"]);
+  it("keeps AI, captions, and Director layout presets on V1", () => {
+    expect(V1_STUDIO_TOOLS).toEqual(["ai", "captions", "layouts"]);
     expect(isV1StudioTool("ai")).toBe(true);
     expect(isV1StudioTool("captions")).toBe(true);
-    expect(isV1StudioTool("layouts")).toBe(false);
+    expect(isV1StudioTool("layouts")).toBe(true);
   });
 });

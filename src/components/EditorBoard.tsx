@@ -44,6 +44,8 @@ import {
 } from "../lib/timelineCompositionPlayback";
 import {
   applySafeStudioLayout,
+  captionFromMoment,
+  DIRECTOR_PRESETS,
   nextStudioLayout,
   verticalObjectFit,
   verticalObjectPosition,
@@ -214,6 +216,16 @@ export function EditorBoard({
     clips.find((clip) => clip.clipId === selectedId) ??
     primaryClips[0] ??
     clips.find((clip) => isVideoTrackId(clip.track)) ??
+    null;
+  const selectedMoment =
+    project.moments.find(
+      (moment) =>
+        moment.mediaId === selected?.mediaId &&
+        playhead >= moment.startMs &&
+        playhead < moment.endMs,
+    ) ??
+    project.moments.find((moment) => /recommended/i.test(moment.category)) ??
+    project.moments[0] ??
     null;
   const sourceDuration = project.media.find((item) => item.mediaId === selected?.mediaId)?.probe?.durationMs ?? 0;
   const earliestStart = selected ? Math.max(0, selected.sourceInMs - selected.timelineInMs) : 0;
@@ -1368,25 +1380,131 @@ export function EditorBoard({
                     </button>
                   </>
                 ) : null}
-                {SHOW_ADVANCED_EDITOR && visibleStudioTool === "layouts" ? (
+                {visibleStudioTool === "layouts" ? (
                   <>
-                    <p className="section-label">Layouts</p>
-                    <p className="ai-inspector-lede">Crop and composition controls for this project.</p>
+                    <p className="section-label">Director presets</p>
+                    <p className="ai-inspector-lede">
+                      Composition for the selected moment. Horizontal keeps the source; vertical follows the preset. No encode here — Create Short is R4.
+                    </p>
+                    <div className="ai-feature-grid" role="group" aria-label="Director presets">
+                      {DIRECTOR_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={composition.layout === preset.layout ? "ai-feature-card on" : "ai-feature-card"}
+                          data-testid={`director-preset-${preset.id}`}
+                          title={preset.note}
+                          onClick={() => {
+                            const applied = applySafeStudioLayout(
+                              composition,
+                              preset.layout,
+                              Boolean(composition.facecam.trim()) || hasFacecamEvidence,
+                            );
+                            setComposition(applied.settings);
+                            setNote(applied.note);
+                          }}
+                        >
+                          <strong>{preset.label}</strong>
+                          <span>{preset.note}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <p className="section-label">Webcam localization</p>
+                    <p className="ai-inspector-lede">
+                      Prefer a full webcam region (YuNet / inset), not a face-only crop. Without evidence, Safe Fit stays full-frame.
+                    </p>
                     <button
                       type="button"
-                      className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
-                      onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
+                      className="ghost"
+                      disabled={checkingLayout || !geometry}
+                      data-testid="find-webcam-region"
+                      onClick={async () => {
+                        setCheckingLayout(true);
+                        setInsetSuggestion(null);
+                        try {
+                          const found = suggestCameraInset(await sampleSourceLayout(project.projectId));
+                          setInsetSuggestion(found);
+                          setNote(
+                            found
+                              ? "Possible webcam region found. Confirm it is the full webcam box before applying."
+                              : "No stable webcam region. Keep Safe Fit / full frame.",
+                          );
+                        } catch (error) {
+                          setNote(String(error));
+                        } finally {
+                          setCheckingLayout(false);
+                        }
+                      }}
                     >
-                      {sequence.editor.crop === "center" ? "Clear crop guides" : "Show crop guides"}
+                      Find webcam region
                     </button>
+                    {insetSuggestion ? (
+                      <button
+                        type="button"
+                        className="ghost"
+                        data-testid="apply-webcam-region"
+                        onClick={() => {
+                          setComposition((previous) => ({ ...previous, facecam: insetSuggestion }));
+                          setInsetSuggestion(null);
+                          setNote("Webcam region applied for vertical placement. Horizontal source is unchanged.");
+                        }}
+                      >
+                        Use webcam region ({insetSuggestion})
+                      </button>
+                    ) : null}
+                    <p className="section-label">Placement</p>
+                    <div className="studio-field-row">
+                      {([
+                        ["cameraSize", "Size", 15, 55],
+                        ["cameraX", "X", 0, 100],
+                        ["cameraY", "Y", 0, 100],
+                      ] as const).map(([key, label, min, max]) => (
+                        <label key={key} className="studio-field">
+                          {label}
+                          <input
+                            aria-label={`Camera ${label}`}
+                            type="range"
+                            min={min}
+                            max={max}
+                            value={composition[key]}
+                            onChange={(event) =>
+                              setComposition({ ...composition, [key]: event.target.valueAsNumber })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
                     <button
                       type="button"
                       className="secondary"
-                      disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
-                      onClick={() => void exportSequence("vertical", true)}
+                      data-testid="map-moment-caption"
+                      disabled={!selectedMoment}
+                      onClick={() => {
+                        if (!selectedMoment) return;
+                        const mapped = captionFromMoment({
+                          quote: selectedMoment.quote,
+                          startMs: selectedMoment.startMs,
+                          endMs: selectedMoment.endMs,
+                        });
+                        setCaptionText(mapped.text);
+                        setCaptionStart(mapped.startMs);
+                        setCaptionEnd(mapped.endMs);
+                        setNote("Caption mapped from the selected moment. Apply under Captions when ready.");
+                        selectStudioTool("captions");
+                      }}
                     >
-                      Compose vertical
+                      Map caption from moment
                     </button>
+                    {SHOW_ADVANCED_EDITOR ? (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                        onClick={() => void exportSequence("vertical", true)}
+                      >
+                        Compose vertical
+                      </button>
+                    ) : null}
                   </>
                 ) : null}
               </aside>
