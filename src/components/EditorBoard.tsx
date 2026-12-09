@@ -50,6 +50,7 @@ import {
 } from "../lib/studioLayout";
 import { timelineRulerMarks } from "../lib/timelineRuler";
 import { resolveTrimAtPlayhead } from "../lib/trimAtPlayhead";
+import { SHOW_ADVANCED_EDITOR, isV1StudioTool } from "../lib/v1ClippingSurface";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
@@ -107,6 +108,15 @@ export function EditorBoard({
   const [timelineZoom, setTimelineZoom] = useState(100);
   useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
   const [studioTool, setStudioTool] = useState<"ai" | "captions" | "layouts">("ai");
+  const visibleStudioTool: "ai" | "captions" | "layouts" =
+    SHOW_ADVANCED_EDITOR || isV1StudioTool(studioTool) ? studioTool : "ai";
+  const selectStudioTool = (id: "ai" | "captions" | "layouts") => {
+    if (!SHOW_ADVANCED_EDITOR && !isV1StudioTool(id)) {
+      setStudioTool("ai");
+      return;
+    }
+    setStudioTool(id);
+  };
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [playhead, setPlayhead] = useState(0);
@@ -1227,69 +1237,75 @@ export function EditorBoard({
                 </div>
               </div>
               <aside className="ai-inspector" aria-label="Inspector">
-                {studioTool === "ai" ? (
+                {visibleStudioTool === "ai" ? (
                   <>
-                    <p className="section-label">Studio tools</p>
-                    <p className="ai-inspector-lede">Local studio helpers — not AI Director analysis.</p>
+                    <p className="section-label">Clipping tools</p>
+                    <p className="ai-inspector-lede">
+                      Import, play, trim, and Find AI — advanced multitrack stays hidden for V1.
+                    </p>
                     <div className="ai-feature-cards ai-feature-grid">
-                      <button
-                        type="button"
-                        className="ai-feature-card purple"
-                        data-testid="auto-layout"
-                        title="Cycle composition layouts for the vertical preview. Does not start AI analysis."
-                        onClick={() => {
-                          const nextLayout = nextStudioLayout(composition.layout);
-                          const result = applySafeStudioLayout(
-                            composition,
-                            nextLayout,
-                            hasFacecamEvidence,
-                          );
-                          setComposition(result.settings);
-                          setNote(result.note);
-                          if (canvasAspect !== "9:16") {
-                            void run({ op: "set_aspect", kind: "9:16" });
-                          }
-                        }}
-                      >
-                        <strong>Auto Layout</strong>
-                        <span>
-                          {composition.layout === "blurred" || composition.layout === "full"
-                            ? "Safe fitted layout — vertical follows composition"
-                            : `Layout: ${composition.layout} — vertical updates live`}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-feature-card blue"
-                        data-testid="ripple-delete"
-                        disabled={selected?.track !== "v1"}
-                        title="Ripple-delete the selected gameplay clip"
-                        onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}
-                      >
-                        <strong>Ripple Delete</strong>
-                        <span>Remove the selected clip and close the gap.</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-feature-card teal"
-                        data-testid="text-overlay"
-                        title="Apply a text overlay on the timeline"
-                        onClick={() => void run({ op: "set_overlay", text: overlayText || "Title", startMs: overlayStart, endMs: overlayEnd })}
-                      >
-                        <strong>Text Overlay</strong>
-                        <span>Place on-screen text on the current range.</span>
-                      </button>
+                      {SHOW_ADVANCED_EDITOR ? (
+                        <>
+                          <button
+                            type="button"
+                            className="ai-feature-card purple"
+                            data-testid="auto-layout"
+                            title="Cycle composition layouts for the vertical preview. Does not start AI analysis."
+                            onClick={() => {
+                              const nextLayout = nextStudioLayout(composition.layout);
+                              const result = applySafeStudioLayout(
+                                composition,
+                                nextLayout,
+                                hasFacecamEvidence,
+                              );
+                              setComposition(result.settings);
+                              setNote(result.note);
+                              if (canvasAspect !== "9:16") {
+                                void run({ op: "set_aspect", kind: "9:16" });
+                              }
+                            }}
+                          >
+                            <strong>Auto Layout</strong>
+                            <span>
+                              {composition.layout === "blurred" || composition.layout === "full"
+                                ? "Safe fitted layout — vertical follows composition"
+                                : `Layout: ${composition.layout} — vertical updates live`}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-feature-card blue"
+                            data-testid="ripple-delete"
+                            disabled={selected?.track !== "v1"}
+                            title="Ripple-delete the selected gameplay clip"
+                            onClick={() => selected && void run({ op: "ripple_delete", clipId: selected.clipId })}
+                          >
+                            <strong>Ripple Delete</strong>
+                            <span>Remove the selected clip and close the gap.</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-feature-card teal"
+                            data-testid="text-overlay"
+                            title="Apply a text overlay on the timeline"
+                            onClick={() => void run({ op: "set_overlay", text: overlayText || "Title", startMs: overlayStart, endMs: overlayEnd })}
+                          >
+                            <strong>Text Overlay</strong>
+                            <span>Place on-screen text on the current range.</span>
+                          </button>
+                        </>
+                      ) : null}
                       {onFindAiHighlights && project.moments.length === 0 ? (
                         <button
                           type="button"
                           className="ai-feature-card more"
                           data-testid="find-ai-highlights"
                           disabled={findAiBusy || importPreparing || previewBusy}
-                          title="Optional — Tippy never starts AI analysis automatically"
+                          title="Optional — Tippy never starts AI analysis automatically; Scout is never the silent default"
                           onClick={() => {
                             if (findAiBusy) return;
                             setFindAiBusy(true);
-                            setNote("Starting AI highlights when Guard and resources allow…");
+                            setNote("Starting Tippy VOD Intelligence when Guard allows…");
                             void onFindAiHighlights()
                               .catch((err: unknown) => {
                                 const message = err instanceof Error ? err.message : String(err);
@@ -1299,7 +1315,7 @@ export function EditorBoard({
                           }}
                         >
                           <strong>{findAiBusy ? "Starting…" : "Find AI Highlights"}</strong>
-                          <span>Optional analysis — never auto-starts; Guard always applies.</span>
+                          <span>Canonical when ready — Scout is not the silent default.</span>
                         </button>
                       ) : null}
                       <button
@@ -1325,7 +1341,7 @@ export function EditorBoard({
                     </div>
                   </>
                 ) : null}
-                {studioTool === "captions" ? (
+                {visibleStudioTool === "captions" ? (
                   <>
                     <p className="section-label">Captions</p>
                     <p className="ai-inspector-lede">Edit caption text and timing on this clip.</p>
@@ -1352,7 +1368,7 @@ export function EditorBoard({
                     </button>
                   </>
                 ) : null}
-                {studioTool === "layouts" ? (
+                {SHOW_ADVANCED_EDITOR && visibleStudioTool === "layouts" ? (
                   <>
                     <p className="section-label">Layouts</p>
                     <p className="ai-inspector-lede">Crop and composition controls for this project.</p>
@@ -1462,46 +1478,48 @@ export function EditorBoard({
                       left: `calc(var(--track-meta-width) + var(--track-gap) + (100% - var(--track-meta-width) - var(--track-gap)) * var(--playhead-frac))`,
                     }}
                   />
-                  <TrackLane
-                    label="Text / Stickers"
-                    tone="overlay"
-                    clips={[]}
-                    duration={duration}
-                    selectedId=""
-                    transition=""
-                    caption={
-                      hasOverlayContent && trackFlags.overlay.visible
-                        ? {
-                            startMs: sequence.editor.overlayStartMs,
-                            endMs: sequence.editor.overlayEndMs,
-                            text: sequence.editor.overlayText,
-                          }
-                        : null
-                    }
-                    visible={trackFlags.overlay.visible}
-                    locked={trackFlags.overlay.locked}
-                    emptyHint={hasOverlayContent ? undefined : "No text or stickers yet"}
-                    onToggleVisible={() =>
-                      setTrackFlags((prev) => ({
-                        ...prev,
-                        overlay: { ...prev.overlay, visible: !prev.overlay.visible },
-                      }))
-                    }
-                    onToggleLocked={() =>
-                      setTrackFlags((prev) => ({
-                        ...prev,
-                        overlay: { ...prev.overlay, locked: !prev.overlay.locked },
-                      }))
-                    }
-                    onSelect={(_clipId, ms) => {
-                      if (trackFlags.overlay.locked) {
-                        setNote("Text / Stickers track is locked.");
-                        return;
+                  {SHOW_ADVANCED_EDITOR ? (
+                    <TrackLane
+                      label="Text / Stickers"
+                      tone="overlay"
+                      clips={[]}
+                      duration={duration}
+                      selectedId=""
+                      transition=""
+                      caption={
+                        hasOverlayContent && trackFlags.overlay.visible
+                          ? {
+                              startMs: sequence.editor.overlayStartMs,
+                              endMs: sequence.editor.overlayEndMs,
+                              text: sequence.editor.overlayText,
+                            }
+                          : null
                       }
-                      seek(ms);
-                      setStudioTool("captions");
-                    }}
-                  />
+                      visible={trackFlags.overlay.visible}
+                      locked={trackFlags.overlay.locked}
+                      emptyHint={hasOverlayContent ? undefined : "No text or stickers yet"}
+                      onToggleVisible={() =>
+                        setTrackFlags((prev) => ({
+                          ...prev,
+                          overlay: { ...prev.overlay, visible: !prev.overlay.visible },
+                        }))
+                      }
+                      onToggleLocked={() =>
+                        setTrackFlags((prev) => ({
+                          ...prev,
+                          overlay: { ...prev.overlay, locked: !prev.overlay.locked },
+                        }))
+                      }
+                      onSelect={(_clipId, ms) => {
+                        if (trackFlags.overlay.locked) {
+                          setNote("Text / Stickers track is locked.");
+                          return;
+                        }
+                        seek(ms);
+                        selectStudioTool("captions");
+                      }}
+                    />
+                  ) : null}
                   {TRACKS.filter((track) => track.id === "v1" || (track.id === "a1" && Boolean(media?.probe?.audioCodec))).map((track) => {
                     const flags = trackFlags[track.id] ?? { visible: true, locked: false };
                     return (
@@ -1570,24 +1588,26 @@ export function EditorBoard({
                       />
                     );
                   })}
-                  {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
-                    const layer = composition[key];
-                    return layer ? (
-                      <div className={`track tone-${key === "cameraSource" ? "video" : "audio"}`} key={key}>
-                        <span className="track-meta">
-                          <button type="button" className="ghost track-icon" aria-label="Visibility"
-                            onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
-                            {key === "cameraSource" ? (layer.hidden ? "◌" : "◉") : (layer.muted ? "◌" : "◉")}
-                          </button>
-                          <button type="button" className="ghost track-icon" disabled title="Lock is not available for imported layers yet" aria-label="Lock">▣</button>
-                          {label}
-                        </span>
-                        <div className="track-lane layer-lane">
-                          <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
-                        </div>
-                      </div>
-                    ) : null;
-                  })}
+                  {SHOW_ADVANCED_EDITOR
+                    ? ([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
+                        const layer = composition[key];
+                        return layer ? (
+                          <div className={`track tone-${key === "cameraSource" ? "video" : "audio"}`} key={key}>
+                            <span className="track-meta">
+                              <button type="button" className="ghost track-icon" aria-label="Visibility"
+                                onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
+                                {key === "cameraSource" ? (layer.hidden ? "◌" : "◉") : (layer.muted ? "◌" : "◉")}
+                              </button>
+                              <button type="button" className="ghost track-icon" disabled title="Lock is not available for imported layers yet" aria-label="Lock">▣</button>
+                              {label}
+                            </span>
+                            <div className="track-lane layer-lane">
+                              <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
+                            </div>
+                          </div>
+                        ) : null;
+                      })
+                    : null}
                   <TrackLane
                     label="Captions"
                     tone="captions"
@@ -1618,7 +1638,7 @@ export function EditorBoard({
                         return;
                       }
                       seek(ms);
-                      setStudioTool("captions");
+                      selectStudioTool("captions");
                     }}
                   />
                   {media && media.waveform.length > 0 ? <Waveform peaks={media.waveform} progress={playhead / duration} /> : null}
@@ -1639,27 +1659,29 @@ export function EditorBoard({
               ) : note ? (
                 <p className="editor-note">{note}</p>
               ) : null}
-              <details className="editor-inspector fidelity-advanced">
-                <summary>Advanced edit controls</summary>
-                <div className="editor-tools studio-timeline-tools">
-                  <label className="timeline-zoom-label">
-                    Height
-                    <input aria-label="Timeline height" type="range" min={140} max={480} value={timelineHeight}
-                      onChange={(event) => setTimelineHeight(event.currentTarget.valueAsNumber)} />
-                  </label>
-                  <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
-                    onClick={() => void exportSequence("horizontal")}>Export horizontal</button>
-                  <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
-                    onClick={() => void exportSequence("vertical")}>Export vertical</button>
-                  <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
-                    onClick={() => void exportSequence("vertical", true)}>Compose vertical</button>
-                </div>
-                {toolbar}
-                <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
-                <p className="editor-version" data-testid="editor-version">
-                  {latest ? latest.label : "No saved version yet"}
-                </p>
-              </details>
+              {SHOW_ADVANCED_EDITOR ? (
+                <details className="editor-inspector fidelity-advanced">
+                  <summary>Advanced edit controls</summary>
+                  <div className="editor-tools studio-timeline-tools">
+                    <label className="timeline-zoom-label">
+                      Height
+                      <input aria-label="Timeline height" type="range" min={140} max={480} value={timelineHeight}
+                        onChange={(event) => setTimelineHeight(event.currentTarget.valueAsNumber)} />
+                    </label>
+                    <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0}
+                      onClick={() => void exportSequence("horizontal")}>Export horizontal</button>
+                    <button type="button" className="secondary" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                      onClick={() => void exportSequence("vertical")}>Export vertical</button>
+                    <button type="button" className="ghost" disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                      onClick={() => void exportSequence("vertical", true)}>Compose vertical</button>
+                  </div>
+                  {toolbar}
+                  <p className="editor-keys">Space play/pause · S split · Delete · Ctrl+Z undo</p>
+                  <p className="editor-version" data-testid="editor-version">
+                    {latest ? latest.label : "No saved version yet"}
+                  </p>
+                </details>
+              ) : null}
             </div>
           </div>
           <aside className="edit-utility-rail" aria-label="Contextual tools">
@@ -1667,14 +1689,16 @@ export function EditorBoard({
               { id: "ai", label: "AI" },
               { id: "captions", label: "Captions" },
               { id: "layouts", label: "Layouts" },
-            ] as const).map((tool) => (
+            ] as const)
+              .filter((tool) => SHOW_ADVANCED_EDITOR || isV1StudioTool(tool.id))
+              .map((tool) => (
               <button
                 key={tool.id}
                 type="button"
-                className={studioTool === tool.id ? "ghost rail-tool on" : "ghost rail-tool"}
+                className={visibleStudioTool === tool.id ? "ghost rail-tool on" : "ghost rail-tool"}
                 title={tool.label}
-                aria-pressed={studioTool === tool.id}
-                onClick={() => setStudioTool(tool.id)}
+                aria-pressed={visibleStudioTool === tool.id}
+                onClick={() => selectStudioTool(tool.id)}
               >
                 <span className="rail-glyph">{tool.label.slice(0, 2)}</span>
                 <span>{tool.label}</span>
@@ -1775,24 +1799,28 @@ export function EditorBoard({
             }
           />
         </label>
-        <label>
-          Text overlay
-          <input
-            data-testid="overlay-text"
-            value={overlayText}
-            onChange={(event) => setOverlayText(event.target.value)}
-          />
-        </label>
-        <label>Overlay start (seconds)
-          <input type="number" min={0} step={0.01} value={overlayStart / 1000}
-            onChange={(event) => setOverlayStart(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
-        </label>
-        <label>Overlay end (seconds)
-          <input type="number" min={0} step={0.01} value={overlayEnd / 1000}
-            onChange={(event) => setOverlayEnd(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
-        </label>
-        <button type="button" className="ghost" disabled={overlayStart < 0 || overlayEnd <= overlayStart}
-          onClick={() => void run({ op: "set_overlay", text: overlayText, startMs: overlayStart, endMs: overlayEnd })}>Apply text overlay</button>
+        {SHOW_ADVANCED_EDITOR ? (
+          <>
+            <label>
+              Text overlay
+              <input
+                data-testid="overlay-text"
+                value={overlayText}
+                onChange={(event) => setOverlayText(event.target.value)}
+              />
+            </label>
+            <label>Overlay start (seconds)
+              <input type="number" min={0} step={0.01} value={overlayStart / 1000}
+                onChange={(event) => setOverlayStart(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
+            </label>
+            <label>Overlay end (seconds)
+              <input type="number" min={0} step={0.01} value={overlayEnd / 1000}
+                onChange={(event) => setOverlayEnd(Math.round((event.currentTarget.valueAsNumber || 0) * 1000))} />
+            </label>
+            <button type="button" className="ghost" disabled={overlayStart < 0 || overlayEnd <= overlayStart}
+              onClick={() => void run({ op: "set_overlay", text: overlayText, startMs: overlayStart, endMs: overlayEnd })}>Apply text overlay</button>
+          </>
+        ) : null}
         <label>
           Audio volume
           <input
@@ -1861,6 +1889,7 @@ export function EditorBoard({
           <button type="button" className="ghost" onClick={() => commitTrim(trimStart, trimEnd + 1000)}>Expand End</button>
         </div>
       )}
+      {SHOW_ADVANCED_EDITOR ? (
       <details className="editor-inspector">
         <summary>Camera and independent sources</summary>
       <fieldset className="editor-tools" aria-label="Independent sources">
@@ -1907,6 +1936,8 @@ export function EditorBoard({
         })}
       </fieldset>
       </details>
+      ) : null}
+      {SHOW_ADVANCED_EDITOR ? (
       <details className="editor-inspector"><summary>Layout</summary>
       <fieldset className="editor-tools" aria-label="Vertical composition">
         <label>Layout
@@ -1995,6 +2026,7 @@ export function EditorBoard({
           setComposition({ ...composition, layout: "blurred", facecam: "", gameplay: "" })}>Use safe full-frame layout</button>
       </fieldset>
       </details>
+      ) : null}
       <details className="editor-inspector"><summary>Captions and audio</summary>
       <fieldset className="editor-tools" aria-label="Director captions and audio">
         <label>Caption font
@@ -2090,25 +2122,29 @@ export function EditorBoard({
             }}
           />
         ))}
-        {([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
-          const layer = composition[key];
-          return layer && (
-            <div className="track" key={key}>
-              <span>{label}</span>
-              <div className="track-lane layer-lane">
-                <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
-                <button type="button" className="ghost" aria-pressed={key === "cameraSource" ? Boolean(layer.hidden) : Boolean(layer.muted)}
-                  onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
-                  {key === "cameraSource" ? (layer.hidden ? "Show" : "Hide") : (layer.muted ? "Unmute" : "Mute")}
-                </button>
-              </div>
-            </div>
-          );
-        })}
-        {sequence.editor.overlayText && <TrackLane
-          label="Text overlay" clips={[]} duration={duration} selectedId="" transition=""
-          caption={{ startMs: sequence.editor.overlayStartMs, endMs: sequence.editor.overlayEndMs, text: sequence.editor.overlayText }}
-          onSelect={(_clipId, ms) => seek(ms)} />}
+        {SHOW_ADVANCED_EDITOR
+          ? ([["cameraSource", "Camera"], ["audioSource", "Independent audio"]] as const).map(([key, label]) => {
+              const layer = composition[key];
+              return layer && (
+                <div className="track" key={key}>
+                  <span>{label}</span>
+                  <div className="track-lane layer-lane">
+                    <span>{layer.path.split(/[\\/]/).pop()} · {layer.offsetMs} ms</span>
+                    <button type="button" className="ghost" aria-pressed={key === "cameraSource" ? Boolean(layer.hidden) : Boolean(layer.muted)}
+                      onClick={() => changeLayer(key, key === "cameraSource" ? { hidden: !layer.hidden } : { muted: !layer.muted })}>
+                      {key === "cameraSource" ? (layer.hidden ? "Show" : "Hide") : (layer.muted ? "Unmute" : "Mute")}
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          : null}
+        {SHOW_ADVANCED_EDITOR && sequence.editor.overlayText ? (
+          <TrackLane
+            label="Text overlay" clips={[]} duration={duration} selectedId="" transition=""
+            caption={{ startMs: sequence.editor.overlayStartMs, endMs: sequence.editor.overlayEndMs, text: sequence.editor.overlayText }}
+            onSelect={(_clipId, ms) => seek(ms)} />
+        ) : null}
         <TrackLane
           label="Captions"
           clips={[]}
