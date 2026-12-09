@@ -43,7 +43,7 @@ const STAGE_DEFS: ReadonlyArray<{
   {
     id: "preparing",
     label: "Preparing your recording",
-    jobTypes: ["probe_media", "create_proxy", "create_thumbnail"],
+    jobTypes: ["probe_media", "create_proxy", "create_thumbnail", "create_preview_window"],
   },
   {
     id: "listening",
@@ -53,12 +53,12 @@ const STAGE_DEFS: ReadonlyArray<{
   {
     id: "story",
     label: "Understanding the story",
-    jobTypes: ["transcribe_media"],
+    jobTypes: ["transcribe_media", "canonical_vod_job"],
   },
   {
     id: "moments",
     label: "Finding your best moments",
-    jobTypes: ["detect_scenes", "scout_moments"],
+    jobTypes: ["detect_scenes", "scout_moments", "canonical_vod_job"],
   },
   {
     id: "editing",
@@ -210,10 +210,10 @@ export function activityStatusLabel(jobs: JobListItem[]): string {
   if (jobs.some((job) => ["create_short", "refresh_short"].includes(job.jobType) && isJobActive(job.state))) {
     return "Preparing clips and captions";
   }
-  if (jobs.some((job) => ["transcribe_media", "scout_moments", "detect_scenes"].includes(job.jobType) && isJobActive(job.state))) {
+  if (jobs.some((job) => ["transcribe_media", "scout_moments", "detect_scenes", "canonical_vod_job"].includes(job.jobType) && isJobActive(job.state))) {
     return "Tippy is finding highlights";
   }
-  if (jobs.some((job) => ["probe_media", "create_proxy", "extract_audio", "create_thumbnail"].includes(job.jobType) && (job.state === "running" || job.state === "retrying"))) {
+  if (jobs.some((job) => ["probe_media", "create_proxy", "extract_audio", "create_thumbnail", "create_preview_window"].includes(job.jobType) && (job.state === "running" || job.state === "retrying"))) {
     return "Checking recording";
   }
   if (jobs.some((job) => job.state === "queued" || job.state === "ready" || job.state === "planning")) {
@@ -272,7 +272,8 @@ export function summarizeProjectJobs(
     projectId,
     projectName,
     fileName,
-    active: activeJobs.length > 0 || Boolean(failed),
+    // Failed/cancelled are history — never "active" for Tippy Activity (ED-028/030/031).
+    active: activeJobs.length > 0,
     percent,
     elapsedMs,
     etaMs,
@@ -285,24 +286,54 @@ export function summarizeProjectJobs(
   };
 }
 
+const MEDIA_FOUNDATION_JOB_TYPES = new Set([
+  "probe_media",
+  "create_proxy",
+  "create_thumbnail",
+  "create_preview_window",
+  "extract_audio",
+]);
+
+/** Media-only import jobs — Tippy Activity must open the project, not Highlights. */
+export function isMediaFoundationJobSet(jobs: Array<{ jobType?: string; type?: string }>): boolean {
+  if (jobs.length === 0) return false;
+  return jobs.every((job) => {
+    const type = job.jobType ?? job.type ?? "";
+    return MEDIA_FOUNDATION_JOB_TYPES.has(type);
+  });
+}
+
 export function groupActiveProjects(jobs: JobListItem[]): string[] {
   const ids: string[] = [];
   for (const job of jobs) {
-    if ((isJobActive(job.state) || job.state === "paused" || job.state === "failed") && !ids.includes(job.projectId)) {
+    // Never treat failed/cancelled as Activity-active (ED-028/031). History only.
+    if ((isJobActive(job.state) || job.state === "paused") && !ids.includes(job.projectId)) {
       ids.push(job.projectId);
     }
   }
   return ids;
 }
 
-export function leadActiveJob(jobs: JobListItem[]): JobListItem | null {
-  return (
-    jobs.find((job) => job.state === "running" || job.state === "retrying") ??
-    jobs.find((job) => job.state === "paused") ??
-    jobs.find((job) => job.state === "failed") ??
-    jobs.find((job) => isJobActive(job.state)) ??
-    null
-  );
+/**
+ * Pick the job Tippy Activity should surface.
+ * Prefer the caller's current project. Never lead with failed/cancelled —
+ * those must not show "Tippy is working on your content" (ED-028/031).
+ */
+export function leadActiveJob(
+  jobs: JobListItem[],
+  preferredProjectId?: string | null,
+): JobListItem | null {
+  if (jobs.length === 0) return null;
+  const preferred = preferredProjectId
+    ? jobs.filter((job) => job.projectId === preferredProjectId)
+    : [];
+  const pool = preferred.length > 0 ? preferred : jobs;
+  const pick = (candidates: JobListItem[]): JobListItem | null =>
+    candidates.find((job) => job.state === "running" || job.state === "retrying") ??
+    candidates.find((job) => job.state === "paused") ??
+    candidates.find((job) => isJobActive(job.state)) ??
+    null;
+  return pick(pool) ?? (preferred.length > 0 ? pick(jobs) : null);
 }
 
 export function phaseChip(state: JobState): string {

@@ -15,6 +15,9 @@ interface EditClipViewProps {
   previewOrigin: string;
   onOpen: (projectId: string) => void;
   onEdit: (edit: TimelineEdit) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
+  onFindAiHighlights?: () => Promise<void>;
   onExportAssembly: (
     orientation: "horizontal" | "vertical",
     settings: AssemblyLayout,
@@ -27,46 +30,25 @@ interface EditClipViewProps {
 
 const AI_FEATURES = [
   {
-    id: "auto-edit",
-    title: "Auto Edit",
-    detail: "Let Tippy cut, caption, and style your clip.",
-    tone: "hero",
-    supported: false,
-  },
-  {
     id: "auto-layout",
     title: "Auto Layout",
-    detail: "Best format for each platform.",
+    detail: "Cycle safe vertical layouts after import.",
     tone: "purple",
     supported: true,
   },
   {
-    id: "remove-silence",
-    title: "Remove Silence",
-    detail: "Cut dead air & keep the action.",
+    id: "ripple-delete",
+    title: "Ripple Delete",
+    detail: "Remove a clip and close the gap.",
     tone: "blue",
     supported: true,
   },
   {
-    id: "title-hook",
-    title: "Title Hook",
-    detail: "Generate attention-grabbing titles.",
+    id: "text-overlay",
+    title: "Text Overlay",
+    detail: "Place on-screen text on the timeline.",
     tone: "teal",
     supported: true,
-  },
-  {
-    id: "censor",
-    title: "Censor Words",
-    detail: "Blur or bleep profanity.",
-    tone: "sky",
-    supported: false,
-  },
-  {
-    id: "more-ai",
-    title: "More AI Tools",
-    detail: "Audio cleanup, highlights, and more.",
-    tone: "more",
-    supported: false,
   },
 ] as const;
 
@@ -80,6 +62,9 @@ export function EditClipView({
   project,
   previewOrigin,
   onEdit,
+  onRequestPreviewWindow,
+  onRequestPlaybackProxy,
+  onFindAiHighlights,
   onExportAssembly,
   onBrowseFiles,
   onConnectObs,
@@ -92,6 +77,9 @@ export function EditClipView({
           project={project}
           previewOrigin={previewOrigin}
           onEdit={onEdit}
+          onRequestPreviewWindow={onRequestPreviewWindow}
+          onRequestPlaybackProxy={onRequestPlaybackProxy}
+          onFindAiHighlights={onFindAiHighlights}
           onExportAssembly={onExportAssembly}
           studio
         />
@@ -179,11 +167,11 @@ function EmptyStudioBoard({
                 </div>
               </div>
             </div>
-            <aside className="ai-inspector" aria-label="AI Features">
+            <aside className="ai-inspector" aria-label="Studio tools">
               <p className="section-label">
-                <IconSparkles /> AI Features
+                <IconSparkles /> Studio tools
               </p>
-              <p className="ai-inspector-lede">Edit faster, look better, and create more with Tippy.</p>
+              <p className="ai-inspector-lede">Local studio helpers — not AI Director analysis.</p>
               <div className="ai-feature-cards ai-feature-grid">
                 {AI_FEATURES.map((feature) => (
                   <button
@@ -219,9 +207,6 @@ function EmptyStudioBoard({
               </button>
               <button type="button" className="ghost" disabled>
                 Delete
-              </button>
-              <button type="button" className="ghost" disabled>
-                Duplicate
               </button>
               <label className="timeline-zoom-label">
                 Zoom

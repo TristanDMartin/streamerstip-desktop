@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - cursor/obs-replay-prototype-a23e
+      - cursor/m1-m2-closure-heavy-dnd-5aad
+      - cursor/t2-followup-clips-5aad
 
 permissions:
   contents: read
@@ -32,9 +34,41 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 12
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev pkg-config build-essential libssl-dev patchelf ffmpeg
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          APT_OPTS=(
+            -o Acquire::Retries=5
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::ftp::Timeout=15
+          )
+          PKGS=(
+            libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+            librsvg2-dev libsoup-3.0-dev pkg-config build-essential
+            libssl-dev patchelf ffmpeg
+          )
+          for attempt in 1 2 3; do
+            echo "::group::apt attempt ${attempt}"
+            sudo apt-get clean || true
+            sudo rm -rf /var/lib/apt/lists/*
+            if ! sudo apt-get update "${APT_OPTS[@]}"; then
+              echo "apt-get update failed on attempt ${attempt}"
+              echo "::endgroup::"
+              sleep 3
+              continue
+            fi
+            if sudo apt-get install -y --no-install-recommends "${APT_OPTS[@]}" "${PKGS[@]}"; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "apt-get install failed on attempt ${attempt}"
+            echo "::endgroup::"
+            sleep 5
+          done
+          echo "Linux dependency install failed after 3 attempts" >&2
+          exit 1
 
       - name: Install FFmpeg
         if: runner.os == 'Windows'
@@ -68,7 +102,29 @@ jobs:
         run: node --experimental-strip-types contracts/runner/run-fixtures.ts
 
       - name: Test Rust
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+        # Single-threaded: process-local Tippy Guard / canonical session atomics + FFmpeg.
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1
+
+      - name: Test destructive-env gate (refusal logic only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyDestructiveGate.ps1
+
+      - name: Test host-memory telemetry (offline fixtures)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyHostMemory.ps1
+
+      - name: Test FP10 harness StrictMode / JO classify (offline)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyFp10Harness.ps1
+
+      # Offline-only regression: live PowerShell FP10 acceptance is retired (Option 2).
+      - name: Test FP10 acceptance entry (offline scenarios only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Test-TippyFp10Acceptance.ps1
 
       - name: Build frontend
         run: npm run build

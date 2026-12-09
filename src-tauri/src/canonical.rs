@@ -1,0 +1,696 @@
+//! Browse / import bridge onto the existing tippy-vod-scanner job path.
+//! Does not implement a second intelligence engine — only readiness, planning,
+//! Guard-gated spawn args, and encounter→moment mapping.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::flags::{self, FeatureFlags};
+use crate::project::{Moment, MomentScores};
+use crate::scanner_library::ScannerEncounter;
+
+/// Free VRAM below this → Qwen temporal marked degraded (SigLIP may still run).
+pub const QWEN_MIN_FREE_VRAM_MB: f64 = 4096.0;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CanonicalReadiness {
+    pub flag_enabled: bool,
+    /// True when Guard admitted a process-local canonical session (SAFE_STARTUP may still be on).
+    pub session_authorized: bool,
+    /// Effective post-override enablement used for Browse/import planning.
+    pub effective_enabled: bool,
+    /// Selected Browse engine: "canonical" | "scout" | "blocked".
+    pub selected_engine: String,
+    /// Full canonical job may start (never falls back to Rust Scout while effective).
+    pub can_run: bool,
+    pub scout_fallback_forbidden: bool,
+    pub safe_startup_active: bool,
+    pub speech_ready: bool,
+    pub ocr_ready: bool,
+    pub vision_ready: bool,
+    pub qwen_ready: bool,
+    pub scanner_cli: Option<String>,
+    pub speech_python: Option<String>,
+    pub ocr_python: Option<String>,
+    pub vision_python: Option<String>,
+    pub director_worker: Option<String>,
+    pub free_vram_mb: Option<f64>,
+    /// Resolved faster-whisper model id (HF / CT2), never a ggml path.
+    pub faster_whisper_model: Option<String>,
+    pub faster_whisper_model_ready: bool,
+    pub rapid_ocr_ready: bool,
+    pub siglip_ready: bool,
+    pub qwen_model_ready: bool,
+    pub degraded: Vec<String>,
+    pub reasons: Vec<String>,
+    pub blocked_reason: Option<String>,
+}
+
+pub fn readiness(feature_flags: &FeatureFlags) -> CanonicalReadiness {
+    let session_authorized = crate::guard::is_canonical_session_authorized();
+    let flag_enabled = feature_flags.desktop_vod_intelligence || session_authorized;
+    let safe_startup_active = matches!(
+        std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    );
+    let mut reasons = Vec::new();
+    let mut degraded = Vec::new();
+    // Sticky crash-clear notes must not block ordinary Scout unless a forbid is active.
+    let blocked_reason = if flag_enabled || crate::guard::canonical_scout_fallback_forbidden() {
+        crate::guard::canonical_session_block_reason()
+    } else {
+        None
+    };
+    if let Some(reason) = blocked_reason.as_ref() {
+        reasons.push(format!("canonical session blocked: {reason}"));
+    }
+    if !flag_enabled {
+        reasons.push("desktop_vod_intelligence is off (no Guard session authorization)".into());
+    }
+    let root = flags::resolved_streamerstip_react_root(feature_flags);
+    let scanner_cli = root.as_ref().and_then(|value| {
+        let cli = Path::new(value).join("services/tippy-vod-scanner/src/cli.ts");
+        cli.is_file().then(|| cli.display().to_string())
+    });
+    if scanner_cli.is_none() {
+        reasons.push("tippy-vod-scanner cli.ts not found (set TIPPY_STREAMERSTIP_REACT_ROOT or streamerstipReactRoot)".into());
+    }
+    let speech_python = env_python("TIPPY_FASTER_WHISPER_PYTHON");
+    let ocr_python = env_python("TIPPY_OCR_PYTHON");
+    let vision_python = env_python("TIPPY_VISION_PYTHON");
+    let speech_ready = speech_python.is_some();
+    let ocr_ready = ocr_python.is_some();
+    let vision_ready = vision_python.is_some();
+    let (faster_whisper_model, faster_whisper_model_ready) = resolve_faster_whisper_model();
+    let rapid_ocr_ready = ocr_ready;
+    let siglip_ready = vision_ready && hf_hub_model_present("models--google--siglip-base-patch16-224");
+    let qwen_model_ready = vision_ready && hf_hub_model_present("models--Qwen--Qwen3-VL-2B-Instruct");
+    if !speech_ready {
+        reasons.push(
+            "blocked:component=faster-whisper-python TIPPY_FASTER_WHISPER_PYTHON missing or not a file"
+                .into(),
+        );
+    }
+    if !faster_whisper_model_ready {
+        reasons.push(format!(
+            "blocked:component=faster-whisper-model TIPPY_WHISPER_MODEL must be HF/CT2 id (got {:?}); ggml is for TIPPY_WHISPER_CPP_MODEL only",
+            std::env::var("TIPPY_WHISPER_MODEL").ok()
+        ));
+    }
+    if !ocr_ready {
+        degraded.push("RapidOCR unavailable — OCR stage will degrade".into());
+    }
+    if !vision_ready {
+        degraded.push("Vision Python unavailable — SigLIP/Qwen will degrade to histogram nomination".into());
+    }
+    if vision_ready && !siglip_ready {
+        reasons.push(
+            "blocked:component=siglip HF cache models--google--siglip-base-patch16-224 missing".into(),
+        );
+    }
+    if vision_ready && !qwen_model_ready {
+        reasons.push(
+            "blocked:component=qwen3-vl HF cache models--Qwen--Qwen3-VL-2B-Instruct missing".into(),
+        );
+    }
+    let director_worker = root.as_ref().and_then(|value| {
+        let path = Path::new(value).join("services/tippy-vod-scanner/src/desktopDirector.ts");
+        path.is_file().then(|| path.display().to_string())
+    });
+    if director_worker.is_none() {
+        reasons.push("desktopDirector.ts missing in scanner checkout".into());
+    }
+    let free_vram_mb = free_vram_mb();
+    let mut qwen_ready = vision_ready;
+    if vision_ready {
+        match free_vram_mb {
+            Some(free) if free < QWEN_MIN_FREE_VRAM_MB => {
+                qwen_ready = false;
+                degraded.push(format!(
+                    "Qwen deferred: free VRAM {free:.0} MB < {QWEN_MIN_FREE_VRAM_MB:.0} MB ceiling"
+                ));
+            }
+            None => {
+                degraded.push(
+                    "Qwen VRAM unknown (nvidia-smi unavailable) — temporal path may defer at runtime"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    // Minimum to start the canonical job: effective enable + CLI + speech model + Director.
+    // OCR/vision gaps degrade stages; they do not unlock Rust Scout — unless SigLIP/Qwen
+    // caches are required for this Preview canonical retest path (can_run stays strict).
+    let scout_fallback_forbidden =
+        flag_enabled || crate::guard::canonical_scout_fallback_forbidden();
+    let effective_enabled = flag_enabled && blocked_reason.is_none();
+    let can_run = effective_enabled
+        && scanner_cli.is_some()
+        && speech_ready
+        && faster_whisper_model_ready
+        && director_worker.is_some()
+        && (!vision_ready || (siglip_ready && qwen_model_ready));
+    let selected_engine = if scout_fallback_forbidden && !can_run {
+        "blocked".into()
+    } else if can_run || effective_enabled {
+        "canonical".into()
+    } else {
+        "scout".into()
+    };
+    CanonicalReadiness {
+        flag_enabled,
+        session_authorized,
+        effective_enabled,
+        selected_engine,
+        can_run,
+        scout_fallback_forbidden,
+        safe_startup_active,
+        speech_ready,
+        ocr_ready,
+        vision_ready,
+        qwen_ready: qwen_ready && qwen_model_ready,
+        scanner_cli,
+        speech_python,
+        ocr_python,
+        vision_python,
+        director_worker,
+        free_vram_mb,
+        faster_whisper_model,
+        faster_whisper_model_ready,
+        rapid_ocr_ready,
+        siglip_ready,
+        qwen_model_ready,
+        degraded,
+        reasons,
+        blocked_reason,
+    }
+}
+
+fn resolve_faster_whisper_model() -> (Option<String>, bool) {
+    let raw = std::env::var("TIPPY_WHISPER_MODEL").unwrap_or_else(|_| {
+        crate::packaged_runtime::FASTER_WHISPER_HF_MODEL.to_string()
+    });
+    if raw.is_empty() {
+        return (None, false);
+    }
+    let path = Path::new(&raw);
+    if path.extension().is_some_and(|ext| ext == "bin") || raw.contains("ggml") {
+        return (Some(raw), false);
+    }
+    let hub_ok = hf_hub_model_present("models--Systran--faster-whisper-small.en")
+        || raw == "small.en"
+        || raw.contains("faster-whisper");
+    (Some(raw), hub_ok)
+}
+
+fn hf_hub_model_present(folder: &str) -> bool {
+    let mut roots = Vec::new();
+    if let Ok(hub) = std::env::var("HUGGINGFACE_HUB_CACHE") {
+        roots.push(PathBuf::from(hub));
+    }
+    if let Ok(home) = std::env::var("HF_HOME") {
+        roots.push(PathBuf::from(home).join("hub"));
+    }
+    if let Ok(runtime) = std::env::var("TIPPY_PACKAGED_RUNTIME") {
+        roots.push(PathBuf::from(runtime).join("models/huggingface/hub"));
+    }
+    roots.into_iter().any(|root| root.join(folder).is_dir())
+}
+
+fn free_vram_mb() -> Option<f64> {
+    // Readiness/preflight can run on the UI thread — use cache only.
+    let host = crate::resources::cached_host_metrics();
+    match (host.vram_total_mb, host.vram_used_mb) {
+        (Some(total), Some(used)) if total >= used => Some(total - used),
+        _ => None,
+    }
+}
+
+fn env_python(key: &str) -> Option<String> {
+    std::env::var_os(key).and_then(|value| {
+        let path = PathBuf::from(value);
+        path.is_file().then(|| path.display().to_string())
+    })
+}
+
+/// True when Browse/import must use the canonical scanner job (not Rust Scout).
+pub fn uses_canonical_import(feature_flags: &FeatureFlags) -> bool {
+    feature_flags.desktop_vod_intelligence || crate::guard::is_canonical_session_authorized()
+}
+
+/// When canonical is required for this session (flag/session) but cannot run,
+/// Browse must fail closed (never silently plan Rust Scout).
+pub fn refuse_scout_fallback(feature_flags: &FeatureFlags) -> Option<String> {
+    let ready = readiness(feature_flags);
+    if !ready.scout_fallback_forbidden {
+        return None;
+    }
+    // Only skip the refuse when canonical will actually be selected and can run.
+    // A blocked authorize (forbidden sticky, session not authorized) must never Scout.
+    if uses_canonical_import(feature_flags) && ready.can_run {
+        return None;
+    }
+    Some(
+        ready
+            .blocked_reason
+            .or_else(|| ready.reasons.first().cloned())
+            .unwrap_or_else(|| {
+                "Canonical intelligence is required for this session but is not runnable.".into()
+            }),
+    )
+}
+
+pub fn scanner_work_dir(project_root: &Path, project_id: &str, media_id: &str) -> PathBuf {
+    project_root
+        .join("projects")
+        .join(project_id)
+        .join("derived")
+        .join(media_id)
+        .join("scanner-work")
+}
+
+pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_track: u32) -> Vec<String> {
+    vec![
+        "--experimental-strip-types".into(),
+        cli.into(),
+        "job".into(),
+        "--file".into(),
+        source.display().to_string(),
+        "--out".into(),
+        out_dir.display().to_string(),
+        "--owner".into(),
+        owner.into(),
+        "--desktop-local".into(),
+        "true".into(),
+        "--consent".into(),
+        "creator_authorized_local_file".into(),
+        "--audio-track".into(),
+        audio_track.to_string(),
+        // Enable existing YuNet FaceDetectorYN when weights + vision venv are present.
+        // Falls back to motion inside the engine when YuNet is unavailable.
+        "--face".into(),
+        "yunet".into(),
+    ]
+}
+
+/// Map scanner library rows into project moments.
+/// Recommended and Needs Review become moments; false-positive / Rejected stay library-only.
+/// Editorial version bounds (social preferred) become the moment window when present.
+pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec<Moment> {
+    let mut moments = Vec::new();
+    for row in rows {
+        if !matches!(row.outcome.as_str(), "recommended" | "needs-review") {
+            continue;
+        }
+        let (start_sec, end_sec) = editorial_bounds(row).unwrap_or((row.start_sec, row.end_sec));
+        if !start_sec.is_finite() || !end_sec.is_finite() || end_sec <= start_sec {
+            continue;
+        }
+        let start_ms = (start_sec * 1000.0).round().max(0.0) as u64;
+        let end_ms = (end_sec * 1000.0).round().max(0.0) as u64;
+        if end_ms <= start_ms {
+            continue;
+        }
+        let confidence = row.confidence.unwrap_or(0.5).clamp(0.0, 1.0);
+        let category = if row.outcome == "needs-review" {
+            "Needs Review".into()
+        } else {
+            "Recommended".into()
+        };
+        let quote = row
+            .title
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| row.why_worth_clipping.clone())
+            .unwrap_or_else(|| row.reason.clone());
+        let explanation = row
+            .description
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| row.reason.clone());
+        moments.push(Moment {
+            moment_id: format!("enc_{}", row.id),
+            media_id: media_id.into(),
+            start_ms,
+            end_ms,
+            usable_ms: end_ms.saturating_sub(start_ms),
+            category,
+            quote,
+            explanation,
+            preview_path: row
+                .thumbnail_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            scores: MomentScores {
+                hook_strength: confidence,
+                emotion: confidence * 0.8,
+                clarity: confidence,
+                payoff: confidence * 0.85,
+                pacing: 0.55,
+                standalone_context: confidence,
+            },
+        });
+    }
+    moments
+}
+
+fn editorial_bounds(row: &ScannerEncounter) -> Option<(f64, f64)> {
+    let editorial = row.editorial.as_ref()?;
+    let versions = editorial.get("versions")?.as_array()?;
+    let mut social: Option<(f64, f64, bool)> = None;
+    let mut full: Option<(f64, f64)> = None;
+    let mut quick: Option<(f64, f64)> = None;
+    for cut in versions {
+        let Some(id) = cut.get("id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let Some(start) = cut.get("startSec").and_then(|value| value.as_f64()) else {
+            continue;
+        };
+        let Some(end) = cut.get("endSec").and_then(|value| value.as_f64()) else {
+            continue;
+        };
+        if end <= start {
+            continue;
+        }
+        let content = cut
+            .get("boundary")
+            .and_then(|value| value.as_str())
+            == Some("content");
+        match id {
+            "social" => social = Some((start, end, content)),
+            "full" => full = Some((start, end)),
+            "quick" => quick = Some((start, end)),
+            _ => {}
+        }
+    }
+    // Prefer a content-backed social cut. If social is only a speech-fallback shrink
+    // (<< full window), keep the full nominated cause→payoff span instead.
+    if let (Some((s0, s1, content)), Some((f0, f1))) = (social, full) {
+        let social_dur = s1 - s0;
+        let full_dur = f1 - f0;
+        if content || full_dur <= 0.0 || social_dur >= full_dur * 0.6 {
+            return Some((s0, s1));
+        }
+        return Some((f0, f1));
+    }
+    social
+        .map(|(start, end, _)| (start, end))
+        .or(full)
+        .or(quick)
+}
+
+/// Map scanner `transcript.json` (passages + words) into desktop caption segments.
+/// Searches `scanner-work/jobs/*/transcript.json` without re-running ASR.
+pub fn transcript_segments_from_scanner_work(
+    scanner_work: &Path,
+) -> Option<Vec<crate::project::TranscriptSegment>> {
+    let jobs = scanner_work.join("jobs");
+    let transcript_path = if scanner_work.join("transcript.json").is_file() {
+        scanner_work.join("transcript.json")
+    } else if jobs.is_dir() {
+        std::fs::read_dir(&jobs)
+            .ok()?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path().join("transcript.json"))
+            .find(|path| path.is_file())?
+    } else {
+        return None;
+    };
+    let raw = std::fs::read_to_string(transcript_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let passages = value.get("passages")?.as_array()?;
+    // Desktop scanner writes word timestamps under sourceWords; `words` is often a count.
+    let words = value
+        .get("sourceWords")
+        .and_then(|item| item.as_array())
+        .or_else(|| value.get("words").and_then(|item| item.as_array()))
+        .cloned()
+        .unwrap_or_default();
+    let mut segments = Vec::new();
+    for (index, passage) in passages.iter().enumerate() {
+        let start_sec = passage.get("startSec")?.as_f64()?;
+        let end_sec = passage.get("endSec")?.as_f64()?;
+        let text = passage
+            .get("text")
+            .and_then(|item| item.as_str())
+            .unwrap_or("")
+            .trim();
+        if text.is_empty() || end_sec <= start_sec {
+            continue;
+        }
+        let start_ms = (start_sec * 1000.0).round().max(0.0) as u64;
+        let end_ms = (end_sec * 1000.0).round().max(0.0) as u64;
+        let passage_words = words
+            .iter()
+            .filter_map(|word| {
+                let w_start = word.get("startSec")?.as_f64()?;
+                let w_end = word.get("endSec")?.as_f64()?;
+                let w_text = word
+                    .get("word")
+                    .or_else(|| word.get("text"))
+                    .and_then(|item| item.as_str())?
+                    .trim();
+                if w_text.is_empty() || w_end <= w_start {
+                    return None;
+                }
+                if w_end < start_sec - 0.05 || w_start > end_sec + 0.05 {
+                    return None;
+                }
+                Some(crate::project::TranscriptWord {
+                    start_ms: (w_start * 1000.0).round().max(0.0) as u64,
+                    end_ms: (w_end * 1000.0).round().max(0.0) as u64,
+                    text: w_text.into(),
+                })
+            })
+            .collect::<Vec<_>>();
+        segments.push(crate::project::TranscriptSegment {
+            segment_id: format!("scan_seg_{index}"),
+            start_ms,
+            end_ms,
+            text: text.into(),
+            speaker: None,
+            profanity: crate::speech::flags_profanity(text),
+            words: passage_words,
+        });
+    }
+    (!segments.is_empty()).then_some(segments)
+}
+
+/// Component readiness labels for operator reports (no inference).
+pub fn component_status(ready: &CanonicalReadiness) -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "faster-whisper (TIPPY_FASTER_WHISPER_PYTHON)",
+            if ready.speech_python.is_some() {
+                "path present — functional only after provider import succeeds at runtime"
+            } else {
+                "not ready on this desktop (env path missing)"
+            },
+        ),
+        (
+            "RapidOCR (TIPPY_OCR_PYTHON)",
+            if ready.ocr_python.is_some() {
+                "path present — functional only after provider import succeeds at runtime"
+            } else {
+                "not ready on this desktop (env path missing)"
+            },
+        ),
+        (
+            "SigLIP / Qwen vision (TIPPY_VISION_PYTHON)",
+            if ready.vision_python.is_some() {
+                "path present — Qwen loads only when VRAM headroom check passes; may degrade"
+            } else {
+                "not ready on this desktop (env path missing)"
+            },
+        ),
+        (
+            "desktopDirector / tippy-media",
+            if ready.director_worker.is_some() {
+                "worker file present — export path exists when flag on"
+            } else {
+                "not ready (desktopDirector.ts missing)"
+            },
+        ),
+        (
+            "Rust Whisper Scout (legacy Browse)",
+            if ready.flag_enabled {
+                "bypassed when desktop_vod_intelligence is on"
+            } else {
+                "active fallback while flag is off"
+            },
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner_library::ScannerEncounter;
+    use serde_json::json;
+
+    #[test]
+    fn import_plan_gate_follows_flag_not_scout_by_default() {
+        let _lock = crate::guard::canonical_session_test_lock();
+        crate::guard::reset_canonical_session_for_test();
+        let mut flags = FeatureFlags::default();
+        assert!(!uses_canonical_import(&flags));
+        flags.desktop_vod_intelligence = true;
+        assert!(uses_canonical_import(&flags));
+        let ready = readiness(&flags);
+        assert!(ready.scout_fallback_forbidden);
+        assert!(!ready.can_run); // missing CLI/python in unit env is expected
+        assert_eq!(ready.selected_engine, "blocked");
+        assert!(refuse_scout_fallback(&flags).is_some());
+    }
+
+    #[test]
+    fn flag_on_never_selects_scout_plan() {
+        assert!(crate::runtime::plan_has_canonical(
+            &crate::runtime::plan_import_canonical()
+        ));
+        assert!(!crate::runtime::plan_has_scout(
+            &crate::runtime::plan_import_canonical()
+        ));
+    }
+
+    #[test]
+    fn blocked_canonical_never_falls_back_to_scout_plan() {
+        let _lock = crate::guard::canonical_session_test_lock();
+        crate::guard::reset_canonical_session_for_test();
+        crate::guard::mark_canonical_session_blocked("unit blocked");
+        let flags = FeatureFlags::default();
+        assert!(!uses_canonical_import(&flags));
+        assert!(refuse_scout_fallback(&flags).is_some());
+        assert!(!crate::runtime::plan_has_scout(
+            &crate::runtime::plan_import_canonical()
+        ));
+        assert!(crate::guard::canonical_scout_fallback_forbidden());
+        crate::guard::reset_canonical_session_for_test();
+    }
+
+    #[test]
+    fn rejected_encounters_do_not_become_moments() {
+        let rows = vec![
+            encounter("a", "recommended", 10.0, 25.0, None),
+            encounter("b", "needs-review", 40.0, 55.0, None),
+            encounter("c", "false-positive", 70.0, 80.0, None),
+        ];
+        let moments = moments_from_encounters("media_1", &rows);
+        assert_eq!(moments.len(), 2);
+        assert_eq!(moments[0].category, "Recommended");
+        assert_eq!(moments[1].category, "Needs Review");
+        assert!(moments.iter().all(|moment| moment.moment_id.starts_with("enc_")));
+    }
+
+    #[test]
+    fn social_editorial_bounds_win_over_raw_window() {
+        let editorial = json!({
+            "versions": [
+                { "id": "quick", "startSec": 12.0, "endSec": 18.0 },
+                { "id": "social", "startSec": 10.0, "endSec": 28.0, "boundary": "content" },
+                { "id": "full", "startSec": 8.0, "endSec": 32.0 }
+            ]
+        });
+        let rows = vec![encounter("soc", "recommended", 8.0, 32.0, Some(editorial))];
+        let moments = moments_from_encounters("media_1", &rows);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].start_ms, 10_000);
+        assert_eq!(moments[0].end_ms, 28_000);
+        assert_eq!(moments[0].usable_ms, 18_000);
+    }
+
+    #[test]
+    fn speech_fallback_social_does_not_overwrite_full_window() {
+        // Cached T3 local-gaming-6500 shape: speech social 3.32s vs full 10s.
+        let editorial = json!({
+            "versions": [
+                { "id": "quick", "startSec": 6.5, "endSec": 7.82, "boundary": "fallback" },
+                { "id": "social", "startSec": 6.5, "endSec": 9.82, "boundary": "fallback" },
+                { "id": "full", "startSec": 6.5, "endSec": 16.5, "boundary": "content" }
+            ]
+        });
+        let rows = vec![encounter("t3", "recommended", 6.5, 16.5, Some(editorial))];
+        let moments = moments_from_encounters("media_1", &rows);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].start_ms, 6_500);
+        assert_eq!(moments[0].end_ms, 16_500);
+        assert_eq!(moments[0].usable_ms, 10_000);
+    }
+
+    #[test]
+    fn scanner_transcript_json_maps_to_caption_segments() {
+        let root = std::env::temp_dir().join(format!("tippy-transcript-{}", uuid::Uuid::new_v4()));
+        let job = root.join("jobs").join("abc");
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(
+            job.join("transcript.json"),
+            r#"{
+              "provider":"faster-whisper",
+              "passages":[{"startSec":6.18,"endSec":6.82,"text":"Ain't no way."}],
+              "words": 3,
+              "sourceWords":[
+                {"word":"Ain't","startSec":6.18,"endSec":6.4},
+                {"word":"no","startSec":6.4,"endSec":6.6},
+                {"word":"way.","startSec":6.6,"endSec":6.82}
+              ]
+            }"#,
+        )
+        .unwrap();
+        let segments = transcript_segments_from_scanner_work(&root).expect("segments");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "Ain't no way.");
+        assert_eq!(segments[0].start_ms, 6_180);
+        assert_eq!(segments[0].end_ms, 6_820);
+        assert_eq!(segments[0].words.len(), 3);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job_argv_is_desktop_local_single_job() {
+        let args = job_argv(
+            "D:/engine/services/tippy-vod-scanner/src/cli.ts",
+            Path::new("D:/clips/game.mp4"),
+            Path::new("D:/out/scanner-work"),
+            "owner_1",
+            0,
+        );
+        assert_eq!(args[2], "job");
+        assert!(args.contains(&"--desktop-local".into()));
+        assert!(args.windows(2).any(|pair| pair[0] == "--face" && pair[1] == "yunet"));
+        assert!(!args.iter().any(|arg| arg == "scout_moments"));
+        assert!(!args.iter().any(|arg| arg == "transcribe_media"));
+    }
+
+    fn encounter(
+        id: &str,
+        outcome: &str,
+        start: f64,
+        end: f64,
+        editorial: Option<serde_json::Value>,
+    ) -> ScannerEncounter {
+        ScannerEncounter {
+            id: id.into(),
+            start_sec: start,
+            end_sec: end,
+            outcome: outcome.into(),
+            editorial_policy_version: Some(2),
+            historical_reason: None,
+            reason: "test".into(),
+            title: Some(format!("title-{id}")),
+            description: None,
+            why_worth_clipping: None,
+            confidence: Some(0.9),
+            path: None,
+            editorial,
+            job_dir: None,
+            audio_track: Some(0),
+            thumbnail_path: None,
+            evidence_timeline: Vec::new(),
+            evidence: None,
+        }
+    }
+}

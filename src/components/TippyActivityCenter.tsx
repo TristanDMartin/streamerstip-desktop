@@ -2,6 +2,7 @@ import { TippyMascot } from "./TippyMascot";
 import {
   formatElapsedLabel,
   groupActiveProjects,
+  isMediaFoundationJobSet,
   leadActiveJob,
   summarizeProjectJobs,
 } from "../lib/processingStages";
@@ -11,10 +12,13 @@ import type { JobListItem, ProjectCard } from "../types";
 interface TippyActivityCenterProps {
   jobs: JobListItem[];
   projects: ProjectCard[];
+  /** Current editor/project selection — keeps Activity on the video the user just imported. */
+  preferredProjectId?: string | null;
   collapsed: boolean;
   guard?: TippyGuardSnapshot | null;
   emergency?: EmergencyPauseState | null;
   onViewProgress: (projectId: string) => void;
+  onOpenProject?: (projectId: string) => void;
   onOpenQueue: () => void;
   onOpenGuard?: () => void;
   onAskTippy?: () => void;
@@ -29,10 +33,12 @@ function protectionLabel(guard: TippyGuardSnapshot | null | undefined): string |
 export function TippyActivityCenter({
   jobs,
   projects,
+  preferredProjectId = null,
   collapsed,
   guard = null,
   emergency = null,
   onViewProgress,
+  onOpenProject,
   onOpenQueue,
   onOpenGuard,
   onAskTippy,
@@ -40,7 +46,20 @@ export function TippyActivityCenter({
 }: TippyActivityCenterProps) {
   const activeIds = groupActiveProjects(jobs);
   const showEmergency = Boolean(emergency?.visible);
-  const lead = leadActiveJob(jobs.filter((job) => activeIds.includes(job.projectId)));
+  // Failed/cancelled never enter activeIds — Activity stays idle unless real work
+  // or a just-completed preferred project should surface (ED-028/031).
+  let lead = leadActiveJob(
+    jobs.filter((job) => activeIds.includes(job.projectId)),
+    preferredProjectId,
+  );
+  if (preferredProjectId && !lead) {
+    const preferredJobs = jobs.filter((job) => job.projectId === preferredProjectId);
+    const preferredComplete =
+      preferredJobs.length > 0 && preferredJobs.every((job) => job.state === "completed");
+    if (preferredComplete) {
+      lead = preferredJobs[preferredJobs.length - 1] ?? null;
+    }
+  }
   const project = lead ? projects.find((item) => item.projectId === lead.projectId) : null;
   const summary = lead
     ? summarizeProjectJobs(
@@ -53,6 +72,9 @@ export function TippyActivityCenter({
   const queueCount = Math.max(0, activeIds.length - (summary ? 1 : 0));
   const idleOnly = activeIds.length === 0 && !showEmergency;
   const isComplete = summary?.tone === "complete";
+  const mediaOnlyComplete = Boolean(
+    isComplete && summary && isMediaFoundationJobSet(summary.jobs),
+  );
   const mood =
     showEmergency || summary?.tone === "failed"
       ? "error"
@@ -64,16 +86,34 @@ export function TippyActivityCenter({
   const protection = protectionLabel(guard);
   const title = showEmergency
     ? "Tippy paused to protect this PC"
-    : isComplete
-      ? "Your highlights are ready."
-      : idleOnly
-        ? "Tippy is ready"
-        : "Tippy is working on your content";
+    : mediaOnlyComplete
+      ? "Your recording is ready."
+      : isComplete
+        ? "Your highlights are ready."
+        : idleOnly
+          ? "Tippy is ready"
+          : "Tippy is working on your content";
   const statusLine = showEmergency
     ? emergency?.issue || "Work stays paused until you resume"
     : summary
       ? summary.projectName
       : "No active projects";
+
+  function openLeadActivity() {
+    if (!summary) {
+      onAskTippy?.();
+      return;
+    }
+    if (mediaOnlyComplete) {
+      (onOpenProject ?? onViewProgress)(summary.projectId);
+      return;
+    }
+    if (isComplete && onReviewHighlights) {
+      onReviewHighlights();
+      return;
+    }
+    onViewProgress(summary.projectId);
+  }
 
   if (collapsed) {
     return (
@@ -84,9 +124,7 @@ export function TippyActivityCenter({
         data-testid="tippy-activity-compact"
         onClick={() => {
           if (showEmergency && onOpenGuard) onOpenGuard();
-          else if (isComplete && onReviewHighlights) onReviewHighlights();
-          else if (summary) onViewProgress(summary.projectId);
-          else onAskTippy?.();
+          else openLeadActivity();
         }}
       >
         <TippyMascot mood={mood} size="sm" />
@@ -171,11 +209,15 @@ export function TippyActivityCenter({
           type="button"
           className="tippy-activity-card"
           data-testid="tippy-activity-complete"
-          onClick={() => onReviewHighlights?.() ?? onViewProgress(summary.projectId)}
+          onClick={openLeadActivity}
         >
           <span className="tippy-activity-file">{summary.projectName}</span>
-          <span className="tippy-activity-status">Ready for review</span>
-          <span className="tippy-activity-cta">Review Highlights</span>
+          <span className="tippy-activity-status">
+            {mediaOnlyComplete ? "Ready to edit" : "Ready for review"}
+          </span>
+          <span className="tippy-activity-cta">
+            {mediaOnlyComplete ? "Open Project" : "Review Highlights"}
+          </span>
         </button>
       ) : null}
       {!idleOnly && !summary && !showEmergency ? (

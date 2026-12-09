@@ -35,32 +35,60 @@ pub struct WhisperCli {
 
 impl WhisperCli {
     pub fn discover() -> Self {
-        let model = std::env::var("TIPPY_WHISPER_MODEL")
-            .ok()
+        Self::discover_with(
+            std::env::var_os("TIPPY_WHISPER_CPP_MODEL")
+                .or_else(|| std::env::var_os("TIPPY_WHISPER_MODEL")),
+            std::env::var_os("TIPPY_PACKAGED_RUNTIME"),
+            ["HOME", "USERPROFILE"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key))
+                .collect(),
+            which_first(&["whisper-cli", "whisper-cpp"]),
+        )
+    }
+
+    fn discover_with(
+        model_env: Option<std::ffi::OsString>,
+        packaged_runtime: Option<std::ffi::OsString>,
+        homes: Vec<std::ffi::OsString>,
+        binary: Option<PathBuf>,
+    ) -> Self {
+        // Scout uses whisper.cpp ggml files only. Ignore HF ids (faster-whisper).
+        let model = model_env
             .map(PathBuf::from)
             .filter(|path| path.is_file())
             .or_else(|| {
-                let mut candidates = vec![
-                    PathBuf::from("/usr/local/share/tippy/ggml-tiny.en.bin"),
-                    PathBuf::from("/usr/share/tippy/ggml-tiny.en.bin"),
-                ];
-                if let Some(home) = std::env::var_os("HOME") {
-                    candidates.insert(
-                        0,
+                let mut candidates = Vec::new();
+                if let Some(runtime) = packaged_runtime {
+                    candidates.push(
+                        PathBuf::from(runtime).join("models/whisper/ggml-tiny.en.bin"),
+                    );
+                }
+                for home in homes {
+                    candidates.push(
                         PathBuf::from(home).join(".local/share/tippy/ggml-tiny.en.bin"),
                     );
                 }
+                candidates.push(PathBuf::from("/usr/local/share/tippy/ggml-tiny.en.bin"));
+                candidates.push(PathBuf::from("/usr/share/tippy/ggml-tiny.en.bin"));
                 candidates.into_iter().find(|path| path.is_file())
             });
-        Self {
-            binary: which_first(&["whisper-cli", "whisper-cpp"]),
-            model,
-        }
+        Self { binary, model }
     }
 
     #[cfg(test)]
     pub fn is_ready(&self) -> bool {
         self.binary.is_some() && self.model.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn binary_path(&self) -> Option<&Path> {
+        self.binary.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn model_path(&self) -> Option<&Path> {
+        self.model.as_deref()
     }
 }
 
@@ -69,8 +97,8 @@ impl SpeechEngine for WhisperCli {
         let binary = self.binary.as_ref().ok_or_else(missing_transcriber)?;
         let model = self.model.as_ref().ok_or_else(missing_transcriber)?;
         let output = std::env::temp_dir().join(format!("tippy-whisper-{}", uuid_tail()));
-        let status = Command::new(binary)
-            .args([
+        let mut whisper_cmd = Command::new(binary);
+        whisper_cmd.args([
                 "-m",
                 &model.display().to_string(),
                 "-f",
@@ -81,7 +109,9 @@ impl SpeechEngine for WhisperCli {
                 "-np",
                 "-of",
                 &output.display().to_string(),
-            ])
+            ]);
+        crate::win_cmd::apply_create_no_window(&mut whisper_cmd);
+        let status = whisper_cmd
             .output()
             .map_err(|err| format!("could not start {}: {err}", binary.display()))?;
         let json_path = PathBuf::from(format!("{}.json", output.display()));
@@ -310,7 +340,7 @@ fn normalize_mention(text: &str) -> String {
     words.join(" ")
 }
 
-fn flags_profanity(text: &str) -> bool {
+pub(crate) fn flags_profanity(text: &str) -> bool {
     let words: Vec<String> = text
         .to_lowercase()
         .split_whitespace()
@@ -401,8 +431,13 @@ fn which_first(names: &[&str]) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&path));
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/bin"));
+    if let Some(runtime) = std::env::var_os("TIPPY_PACKAGED_RUNTIME") {
+        dirs.insert(0, PathBuf::from(runtime).join("bin"));
+    }
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(key) {
+            dirs.push(PathBuf::from(home).join(".local/bin"));
+        }
     }
     dirs.push(PathBuf::from("/usr/local/bin"));
     #[cfg(target_os = "macos")]
@@ -505,6 +540,37 @@ mod tests {
     }
 
     #[test]
+    fn packaged_runtime_whisper_without_home_local() {
+        let root = std::env::temp_dir().join(format!("tippy-whisper-packaged-{}", uuid_tail()));
+        let runtime = root.join("tippy-runtime");
+        let bin = runtime.join("bin");
+        let model_dir = runtime.join("models/whisper");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let cli = if cfg!(windows) {
+            bin.join("whisper-cli.exe")
+        } else {
+            bin.join("whisper-cli")
+        };
+        let model = model_dir.join("ggml-tiny.en.bin");
+        std::fs::write(&cli, b"fake").unwrap();
+        std::fs::write(&model, b"fake-model").unwrap();
+        let empty_home = root.join("empty-home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+        // No TIPPY_WHISPER_MODEL, empty home (no ~/.local), packaged runtime only.
+        let engine = WhisperCli::discover_with(
+            None,
+            Some(runtime.as_os_str().to_os_string()),
+            vec![empty_home.as_os_str().to_os_string()],
+            Some(cli.clone()),
+        );
+        assert!(engine.is_ready(), "{}", engine.status());
+        assert_eq!(engine.binary_path(), Some(cli.as_path()));
+        assert_eq!(engine.model_path(), Some(model.as_path()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn installed_whisper_answers_gta_with_a_timestamp() {
         let engine = WhisperCli::discover();
         if !engine.is_ready() {
@@ -519,20 +585,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let raw = dir.join("raw.wav");
         let wav = dir.join("speech.wav");
-        let spoken = Command::new(&espeak)
+        let mut espeak_cmd = Command::new(&espeak);
+        espeak_cmd
             .args(["-s", "140", "-w"])
             .arg(&raw)
-            .arg("I was talking about GTA six")
-            .status()
-            .expect("espeak");
+            .arg("I was talking about GTA six");
+        crate::win_cmd::apply_create_no_window(&mut espeak_cmd);
+        let spoken = espeak_cmd.status().expect("espeak");
         assert!(spoken.success());
-        let converted = Command::new(&ffmpeg)
+        let mut ffmpeg_cmd = Command::new(&ffmpeg);
+        ffmpeg_cmd
             .args(["-y", "-i"])
             .arg(&raw)
             .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
-            .arg(&wav)
-            .status()
-            .expect("ffmpeg");
+            .arg(&wav);
+        crate::win_cmd::apply_create_no_window(&mut ffmpeg_cmd);
+        let converted = ffmpeg_cmd.status().expect("ffmpeg");
         assert!(converted.success());
         let segments = segments_from(engine.transcribe(&wav).expect("local whisper"));
         let (message, hits) =

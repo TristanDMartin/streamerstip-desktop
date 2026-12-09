@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveClipPlayback } from "./clipPlayback";
+import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "./clipPlayback";
 import type { LibraryItem } from "../types";
 
 function base(partial: Partial<LibraryItem> & Pick<LibraryItem, "id" | "kind" | "title">): LibraryItem {
@@ -75,5 +75,60 @@ describe("resolveClipPlayback", () => {
     const resolved = resolveClipPlayback(item);
     expect(resolved.isSourceView).toBe(true);
     expect(resolved.durationSec).toBe(45);
+  });
+});
+
+describe("isHeavyLibraryPreviewSource", () => {
+  it("blocks long or huge original recordings but not exports", () => {
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 31 * 60 * 1000,
+        sizeBytes: 1_000_000_000,
+      }),
+    ).toBe(true);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "export",
+        durationMs: 31 * 60 * 1000,
+      }),
+    ).toBe(false);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 10 * 60 * 1000,
+        sizeBytes: 500_000_000,
+      }),
+    ).toBe(false);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 10 * 60 * 1000,
+        sizeBytes: 8_000_000_000,
+      }),
+    ).toBe(true);
+  });
+
+  it("fails closed when original size is unknown (PERF-002)", () => {
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 10 * 60 * 1000,
+      }),
+    ).toBe(true);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "original",
+        durationMs: 10 * 60 * 1000,
+        sizeBytes: 0,
+      }),
+    ).toBe(true);
+    expect(
+      isHeavyLibraryPreviewSource({
+        kind: "recording",
+        durationMs: 60_000,
+        sizeBytes: null,
+      }),
+    ).toBe(true);
   });
 });

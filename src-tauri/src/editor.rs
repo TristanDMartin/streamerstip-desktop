@@ -141,6 +141,19 @@ pub fn apply(sequence: &mut Sequence, edit: &TimelineEdit) -> DesktopResult<()> 
         }
         "set_transition" => set_transition(sequence, &edit.kind),
         "set_overlay" => set_overlay(sequence, edit),
+        "set_aspect" => {
+            remember(sequence);
+            let aspect = edit.kind.trim();
+            sequence.aspect_ratio = match aspect {
+                "16:9" | "9:16" | "1:1" | "4:5" => aspect.into(),
+                _ => {
+                    return Err(DesktopError::Message(
+                        "Choose 16:9, 9:16, 1:1, or 4:5.".into(),
+                    ))
+                }
+            };
+            Ok(())
+        }
         "undo" => undo(sequence),
         "redo" => redo(sequence),
         _ => Err(DesktopError::Message("That edit is not available.".into())),
@@ -201,6 +214,7 @@ fn snapshot(sequence: &Sequence) -> EditorSnapshot {
         overlay_text: sequence.editor.overlay_text.clone(),
         overlay_start_ms: sequence.editor.overlay_start_ms,
         overlay_end_ms: sequence.editor.overlay_end_ms,
+        aspect_ratio: sequence.aspect_ratio.clone(),
     }
 }
 
@@ -395,6 +409,7 @@ fn restore(sequence: &mut Sequence, previous: EditorSnapshot) {
     sequence.editor.overlay_text = previous.overlay_text;
     sequence.editor.overlay_start_ms = previous.overlay_start_ms;
     sequence.editor.overlay_end_ms = previous.overlay_end_ms;
+    sequence.aspect_ratio = previous.aspect_ratio;
 }
 
 #[cfg(test)]
@@ -643,5 +658,95 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(sequence.editor.transition, "crossfade");
+    }
+
+    #[test]
+    fn set_aspect_persists_and_undoes() {
+        let mut sequence = assembly(4_000);
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "set_aspect".into(),
+                kind: "9:16".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(sequence.aspect_ratio, "9:16");
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "undo".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(sequence.aspect_ratio, "9:16");
+    }
+
+    #[test]
+    fn delete_clip_leaves_other_tracks_and_undo_redo_restores() {
+        let mut sequence = assembly(8_000);
+        let media_id = sequence
+            .editor
+            .clips
+            .iter()
+            .find(|item| item.track == "v1")
+            .unwrap()
+            .media_id
+            .clone();
+        let v1_id = sequence
+            .editor
+            .clips
+            .iter()
+            .find(|item| item.track == "v1")
+            .unwrap()
+            .clip_id
+            .clone();
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "delete".into(),
+                clip_id: v1_id,
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert!(sequence.editor.clips.iter().all(|item| item.track != "v1"));
+        assert!(sequence.editor.clips.iter().any(|item| item.track == "v2"));
+        assert!(sequence.editor.clips.iter().any(|item| item.track == "a1"));
+        // Delete only mutates timeline clips — media identity on remaining clips unchanged.
+        assert!(sequence
+            .editor
+            .clips
+            .iter()
+            .all(|item| item.media_id == media_id));
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "undo".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            sequence
+                .editor
+                .clips
+                .iter()
+                .filter(|item| item.track == "v1")
+                .count(),
+            1
+        );
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "redo".into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert!(sequence.editor.clips.iter().all(|item| item.track != "v1"));
+        assert!(sequence.editor.clips.iter().any(|item| item.track == "v2"));
     }
 }

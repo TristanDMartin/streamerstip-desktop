@@ -134,15 +134,23 @@ export interface TippyGuardControllerState {
 /** Stages that can still be expensive; Guard gates them via resources, not an 8GB size pause. */
 export const INTENSIVE_IMPORT_STAGES = [
   'create_proxy',
+  'create_preview_window',
   'extract_audio',
   'detect_silence',
   'detect_scenes',
   'transcribe_media',
   'scout_moments',
+  'canonical_vod_job',
 ] as const
 
-/** Default import plan must not include full-length proxy creation. */
+/** Milestone 1 default import: media foundation only (no AI / full proxy). */
 export const DEFAULT_IMPORT_STAGES = [
+  'probe_media',
+  'create_thumbnail',
+] as const
+
+/** Explicit Scout analysis plan (not auto-started by import). */
+export const ANALYSIS_IMPORT_STAGES = [
   'probe_media',
   'create_thumbnail',
   'extract_audio',
@@ -150,6 +158,13 @@ export const DEFAULT_IMPORT_STAGES = [
   'detect_scenes',
   'transcribe_media',
   'scout_moments',
+] as const
+
+/** Canonical Browse import — one scanner job, no Rust Scout / duplicate ASR. */
+export const CANONICAL_IMPORT_STAGES = [
+  'probe_media',
+  'create_thumbnail',
+  'canonical_vod_job',
 ] as const
 
 /** @deprecated Size-based deferral removed — architecture uses lightweight discovery instead. */
@@ -228,6 +243,8 @@ export function stageFromJobType(jobType: string): TippyJobStage {
   switch (jobType) {
     case 'probe_media':
       return 'probing'
+    case 'create_preview_window':
+      return 'proxy'
     case 'create_proxy':
       return 'proxy'
     case 'extract_audio':
@@ -237,6 +254,8 @@ export function stageFromJobType(jobType: string): TippyJobStage {
     case 'transcribe_media':
       return 'transcription'
     case 'scout_moments':
+      return 'visual_nomination'
+    case 'canonical_vod_job':
       return 'visual_nomination'
     case 'create_export':
     case 'create_short':

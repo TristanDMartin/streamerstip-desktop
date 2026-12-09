@@ -104,7 +104,8 @@ describe("tippyGuard", () => {
     expect(mapped.backendGuardActive).toBe(true);
     expect(mapped.protectionSource).toBe("backend");
     expect(mapped.crashRecovery).toBe(true);
-    expect(mapped.canResumeSafeMode).toBe(false);
+    expect(mapped.emergencyActive).toBe(true);
+    expect(mapped.canResumeSafeMode).toBe(true);
     const emergency = buildEmergencyPauseState({
       snapshot: mapped,
       processingStopped: true,
@@ -112,9 +113,34 @@ describe("tippyGuard", () => {
       issue: remote.lastIssue,
     });
     expect(emergency.visible).toBe(true);
+    expect(emergency.canResumeSafeMode).toBe(true);
     expect(emergency.processingStopped).toBe(true);
     expect(emergency.workersTerminated).toBe(true);
     expect(emergency.recoveryState).toContain("Crash recovery");
+    expect(protectionBanner(mapped)).toContain("unexpected stop");
+  });
+
+  it("hides emergency popup after Keep Paused while crash recovery stays blocked", () => {
+    const remote: BackendGuardSnapshot = {
+      schemaVersion: 1,
+      policy: "tippy.guard.v1",
+      profile: "streaming_safe",
+      level: "crash_recovery",
+      crashRecovery: true,
+      emergencyActive: false,
+      processingAllowed: false,
+      intensiveBlocked: true,
+      restartLoopBlocked: false,
+      uncleanExitCount: 1,
+      lastIssue: "Tippy restarted after an unexpected stop. Intensive work stays paused.",
+      lastHeartbeatAt: "2026-12-05T21:00:00.000Z",
+      message: "Tippy restarted after an unexpected stop. Intensive work stays paused.",
+    };
+    const mapped = snapshotFromBackend(remote);
+    const emergency = buildEmergencyPauseState({ snapshot: mapped });
+    expect(emergency.visible).toBe(false);
+    expect(mapped.intensiveBlocked).toBe(true);
+    expect(mapped.crashRecovery).toBe(true);
     expect(protectionBanner(mapped)).toContain("unexpected stop");
   });
 
@@ -123,5 +149,43 @@ describe("tippyGuard", () => {
       humanizeGuardReasons(["critical_vram", "not_measured"]),
       "GPU memory critically low · Host metrics not measured yet",
     );
+  });
+
+  it("maps backend safety surface and keeps unverified values unmeasured", () => {
+    const remote: BackendGuardSnapshot = {
+      schemaVersion: 1,
+      policy: "tippy.guard.v1",
+      profile: "streaming_safe",
+      level: "high",
+      crashRecovery: false,
+      emergencyActive: false,
+      processingAllowed: false,
+      intensiveBlocked: true,
+      restartLoopBlocked: false,
+      uncleanExitCount: 0,
+      lastIssue: "Tippy Guard paused intensive work — host telemetry unavailable or invalid (fail closed).",
+      lastHeartbeatAt: "2026-12-06T22:00:00.000Z",
+      message: "Tippy Guard paused intensive work — host telemetry unavailable or invalid (fail closed).",
+      telemetryHealth: "unavailable",
+      containmentStatus: "unverified",
+      containmentVerified: false,
+      activeAiProvider: null,
+      processingStage: null,
+      analysisWindowsCompleted: null,
+      analysisWindowsTotal: null,
+      lastVerifiedCheckpoint: null,
+      workerMemoryMb: null,
+    };
+    const mapped = snapshotFromBackend(remote);
+    expect(mapped.intensiveBlocked).toBe(true);
+    expect(mapped.telemetryHealth).toBe("unavailable");
+    expect(mapped.containmentVerified).toBe(false);
+    const telem = mapped.readings.find((r) => r.label === "Telemetry");
+    const contain = mapped.readings.find((r) => r.label === "Containment");
+    const provider = mapped.readings.find((r) => r.label === "AI provider");
+    expect(telem?.measured).toBe(false);
+    expect(contain?.measured).toBe(false);
+    expect(provider?.measured).toBe(false);
+    expect(provider?.value).toBeNull();
   });
 });

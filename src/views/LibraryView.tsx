@@ -1,5 +1,5 @@
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
-import { resolveClipPlayback } from "../lib/clipPlayback";
+import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
   applyCanonicalMediaContract,
   reportDuplicateHighlightOrigins,
@@ -54,6 +54,8 @@ interface LibraryViewProps {
   initialFilter?: LibraryFilter;
   highlights?: boolean;
   onOpenHighlight?: (itemId: string, version: string | null) => Promise<void>;
+  /** Open a linked project in the studio (originals / indexed media). */
+  onOpenProject?: (projectId: string) => void;
 }
 
 function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragData> {
@@ -66,7 +68,7 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false, onOpenHighlight }: LibraryViewProps) {
+export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false, onOpenHighlight, onOpenProject }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -525,7 +527,15 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   showEvidence={highlights}
                   useApprovedRange={filter === "approved"}
                   folders={folders}
-                  onOpenEditor={onOpenHighlight ? (version) => run(() => onOpenHighlight(item.id, version)) : undefined}
+                  onOpenEditor={
+                    item.encounter && onOpenHighlight
+                      ? (version) => run(() => onOpenHighlight(item.id, version))
+                      : !item.encounter && item.projectId && onOpenProject
+                        ? async () => {
+                            onOpenProject(item.projectId!);
+                          }
+                        : undefined
+                  }
                   onSaveBounds={(bounds) => run(() => saveHighlightBounds(item.id, bounds))}
                   onFeedback={(action) => run(() => recordHighlightFeedback(item.id, action))}
                   onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
@@ -835,7 +845,8 @@ function LibraryCard({
     item.width && item.height ? `${item.width}×${item.height}` : item.kind;
   const portrait = item.aspect === "vertical";
   const aspectRatio = portrait ? "9 / 16" : item.aspect === "square" ? "1 / 1" : "16 / 9";
-  const canPreview = !item.missing && isVideoFile(item.sourcePath);
+  const heavySource = isHeavyLibraryPreviewSource(item);
+  const canPreview = !item.missing && isVideoFile(item.sourcePath) && !heavySource;
   const previewSrc = canPreview ? convertFileSrc(item.sourcePath) : "";
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
@@ -911,6 +922,15 @@ function LibraryCard({
           height={item.height ?? undefined}
           aria-label={playback.isSourceView ? "Source recording preview" : "Clip preview"}
         />
+      ) : heavySource && !item.missing ? (
+        <div className="library-preview" style={{ aspectRatio }} data-testid="library-heavy-offline">
+          {item.thumbnailPath ? (
+            <img src={convertFileSrc(item.thumbnailPath)} alt="" />
+          ) : null}
+          <p className="empty">
+            Large recording kept offline until a Guard-admitted playback copy exists.
+          </p>
+        </div>
       ) : null}
       <div className="library-card-head">
         <strong>{item.title}</strong>
@@ -1034,6 +1054,23 @@ function LibraryCard({
           ))}
         </div>
       )}
+      {!encounter && onOpenEditor && !trashed && !heavySource && (
+        <div onClick={(event) => event.stopPropagation()}>
+          <button
+            type="button"
+            className="secondary"
+            data-testid="library-open-in-editor"
+            onClick={() => void onOpenEditor(null)}
+          >
+            Open in editor
+          </button>
+        </div>
+      )}
+      {!encounter && onOpenEditor && !trashed && heavySource && !item.missing ? (
+        <p className="notice" data-testid="library-open-heavy-blocked">
+          Large original stays offline until a Guard-admitted preview copy exists.
+        </p>
+      ) : null}
       <p className="notice library-path" title={item.sourcePath}>
         {item.sourcePath}
       </p>
@@ -1111,7 +1148,7 @@ function LibraryCard({
             Copy path
           </button>
         )}
-        {trashed ? (
+        {trashed && !isOriginalLibraryItem(item) ? (
           <button
             type="button"
             className="ghost"

@@ -22,9 +22,18 @@ pub struct MediaAsset {
     pub proxy_path: Option<String>,
     pub audio_path: Option<String>,
     pub thumbnail_path: Option<String>,
+    /// Bounded preview window (not full-length); scrub-safe for heavy sources.
+    #[serde(default)]
+    pub preview_path: Option<String>,
+    /// Source timeline offset (ms) covered by `preview_path`.
+    #[serde(default)]
+    pub preview_window_start_ms: u64,
     pub waveform: Vec<f32>,
     pub probe: Option<ProbeInfo>,
     pub imported_at: String,
+    /// Source file size at import (metadata only; not a decoded buffer).
+    #[serde(default)]
+    pub source_bytes: u64,
     #[serde(default)]
     pub scenes: Vec<crate::media::SceneSpan>,
     #[serde(default)]
@@ -113,6 +122,8 @@ pub struct EditorSnapshot {
     pub overlay_text: String,
     pub overlay_start_ms: u64,
     pub overlay_end_ms: u64,
+    #[serde(default)]
+    pub aspect_ratio: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -458,13 +469,17 @@ impl ProjectStore {
         self.read_best(project_id, false)
     }
 
-    pub fn recover_on_launch(&self, project_id: &str) -> DesktopResult<Project> {
+    /// Load project and settle any interrupted jobs. Returns `(project, settled)` where
+    /// `settled` is true only when in-flight work was closed — callers must not treat a
+    /// clean load as crash recovery.
+    pub fn recover_on_launch(&self, project_id: &str) -> DesktopResult<(Project, bool)> {
         let mut project = self.read_best(project_id, true)?;
-        if crate::runtime::settle_interrupted(&mut project) {
+        let settled = crate::runtime::settle_interrupted(&mut project);
+        if settled {
             project.touch();
             self.save_project(&project, true)?;
         }
-        Ok(project)
+        Ok((project, settled))
     }
 
     pub fn save_project(&self, project: &Project, snapshot: bool) -> DesktopResult<()> {
@@ -717,14 +732,15 @@ mod tests {
             .unwrap()
             .join("project.json");
         fs::write(&main, b"{\"schemaVersion\":1, \"torn\":").unwrap();
-        let loaded = store.recover_on_launch(&project.project_id).unwrap();
+        let (loaded, settled) = store.recover_on_launch(&project.project_id).unwrap();
         assert_eq!(loaded.name, "Recover me");
         assert_eq!(loaded.project_id, project.project_id);
+        assert!(!settled);
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn running_jobs_are_paused_for_manual_resume_on_launch() {
+    fn running_jobs_are_cancelled_on_launch_after_unclean_exit() {
         let (dir, store) = store();
         let mut project = store.create_project("Jobs", "owner_1").unwrap();
         project.jobs.push(Job {
@@ -745,11 +761,12 @@ mod tests {
             explanation: String::new(),
         });
         store.save_project(&project, true).unwrap();
-        let recovered = store.recover_on_launch(&project.project_id).unwrap();
-        assert_eq!(recovered.jobs[0].state, JobState::Paused);
-        assert!(recovered.jobs[0].message.contains("Resume manually"));
+        let (recovered, settled) = store.recover_on_launch(&project.project_id).unwrap();
+        assert!(settled);
+        assert_eq!(recovered.jobs[0].state, JobState::Cancelled);
+        assert!(recovered.jobs[0].message.contains("Tippy closed"));
         let again = store.load_project(&project.project_id).unwrap();
-        assert_eq!(again.jobs[0].state, JobState::Paused);
+        assert_eq!(again.jobs[0].state, JobState::Cancelled);
         let _ = fs::remove_dir_all(dir);
     }
 }

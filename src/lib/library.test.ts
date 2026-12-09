@@ -4,6 +4,7 @@ import {
   activeItems,
   canMoveFolder,
   dropActionForPayload,
+  findProjectIdForSource,
   folderDropTargetId,
   libraryDragData,
   LIBRARY_ROOT_DROP_ID,
@@ -11,6 +12,7 @@ import {
   normalizeSourcePath,
   parseLibraryDragData,
   resolveFolderDropTarget,
+  sameSourcePath,
   sortLibraryItems,
   uniqueBySourcePath,
   visibleLibraryItems,
@@ -44,6 +46,34 @@ describe("library helpers", () => {
     ]);
     expect(items.map((row) => row.id)).toEqual(["a", "c"]);
     expect(normalizeSourcePath("C:\\Videos\\stream.mp4/")).toBe("C:/Videos/stream.mp4");
+  });
+
+  it("reuses an existing project id for the same recording path", () => {
+    expect(sameSourcePath("C:\\Videos\\A.mp4", "c:/Videos/A.mp4")).toBe(true);
+    const items = [
+      item({
+        id: "a",
+        sourcePath: "C:\\Downloads\\2026-10-15 22-00-21.mp4",
+        projectId: "proj_existing",
+        kind: "original",
+      }),
+      item({
+        id: "b",
+        sourcePath: "C:\\Downloads\\2026-10-15 22-00-21.mp4",
+        projectId: null,
+        kind: "export",
+      }),
+      item({
+        id: "c",
+        sourcePath: "C:\\Downloads\\other.mp4",
+        projectId: "proj_other",
+        trashedAt: "2026-12-01T00:00:00.000Z",
+      }),
+    ];
+    expect(
+      findProjectIdForSource(items, "C:/Downloads/2026-10-15 22-00-21.mp4"),
+    ).toBe("proj_existing");
+    expect(findProjectIdForSource(items, "C:\\Downloads\\missing.mp4")).toBeNull();
   });
 
   it("hides trashed items until the trash filter is selected", () => {

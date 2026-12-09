@@ -24,18 +24,51 @@ fn external_pids() -> &'static Mutex<HashMap<u32, ()>> {
 }
 
 /// Track FFmpeg (and similar) children that are not sidecar.js workers so Guard can kill them.
-pub fn register_external_worker(pid: u32) {
+/// Returns Err when Job Object assign/verify fails — caller must not continue intensive work.
+pub fn register_external_worker(pid: u32) -> Result<crate::job_containment::JobContainmentReport, String> {
     if pid == 0 {
-        return;
+        return Err("assign_failed:pid_zero".into());
     }
-    assign_to_kill_job(pid);
+    let report = assign_to_kill_job(pid)?;
+    crate::guard::record_containment_status(&report);
     if let Ok(mut map) = external_pids().lock() {
         map.insert(pid, ());
+    }
+    Ok(report)
+}
+
+/// Assign worker to Tippy kill-job, read back 8/10 GiB limits, verify membership.
+/// Never silently ignores failures — caller must refuse / kill on Err.
+pub fn assign_and_verify_worker_job(
+    pid: u32,
+) -> Result<crate::job_containment::JobContainmentReport, String> {
+    #[cfg(windows)]
+    {
+        windows_assign_and_verify_worker_job(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        // Job Objects are Windows-only; non-Windows CI uses this explicit marker.
+        let mut report = crate::job_containment::report_limits_ok(
+            crate::job_containment::EXPECT_PROCESS_LIMIT_BYTES,
+            crate::job_containment::EXPECT_JOB_LIMIT_BYTES,
+        );
+        report.state = "platform_no_job_object".into();
+        report.in_job = false;
+        report.note =
+            "Job Object containment is Windows-only; non-Windows build skips JO".into();
+        Ok(report)
     }
 }
 
 #[cfg(windows)]
-fn assign_to_kill_job(pid: u32) {
+fn windows_assign_and_verify_worker_job(
+    pid: u32,
+) -> Result<crate::job_containment::JobContainmentReport, String> {
+    use crate::job_containment::{
+        evaluate_job_limits, report_limits_ok, EXPECT_JOB_LIMIT_BYTES, EXPECT_PROCESS_LIMIT_BYTES,
+    };
     use std::ptr;
     #[link(name = "kernel32")]
     extern "system" {
@@ -46,69 +79,187 @@ fn assign_to_kill_job(pid: u32) {
             info: *mut std::ffi::c_void,
             length: u32,
         ) -> i32;
+        fn QueryInformationJobObject(
+            job: *mut std::ffi::c_void,
+            info_class: u32,
+            info: *mut std::ffi::c_void,
+            length: u32,
+            ret_len: *mut u32,
+        ) -> i32;
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
         fn AssignProcessToJobObject(
             job: *mut std::ffi::c_void,
             process: *mut std::ffi::c_void,
         ) -> i32;
+        fn IsProcessInJob(
+            process: *mut std::ffi::c_void,
+            job: *mut std::ffi::c_void,
+            result: *mut i32,
+        ) -> i32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
-    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    const LIMIT_PROCESS_MEMORY: u32 = 0x100;
+    const LIMIT_JOB_MEMORY: u32 = 0x200;
+    const LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    // JOBOBJECT_BASIC_LIMIT_INFORMATION is 64 bytes on x64 (LimitFlags @ 16).
+    // IO_COUNTERS is 48 bytes. Extended limit info is therefore 144 bytes.
     #[repr(C)]
     struct JobObjectExtendedLimitInformation {
-        basic: [u8; 48],
-        io_info: [u8; 32],
+        basic: [u8; 64],
+        io_info: [u8; 48],
         max_process_memory: usize,
         max_job_memory: usize,
         peak_process_memory: usize,
         peak_job_memory: usize,
     }
+    fn empty_job_info() -> JobObjectExtendedLimitInformation {
+        JobObjectExtendedLimitInformation {
+            basic: [0; 64],
+            io_info: [0; 48],
+            max_process_memory: 0,
+            max_job_memory: 0,
+            peak_process_memory: 0,
+            peak_job_memory: 0,
+        }
+    }
+    if pid == 0 {
+        return Err("assign_failed:pid_zero".into());
+    }
+    debug_assert_eq!(
+        std::mem::size_of::<JobObjectExtendedLimitInformation>(),
+        144,
+        "JO extended limit layout must match Windows x64"
+    );
     static JOB: OnceLock<usize> = OnceLock::new();
     let job_ptr = *JOB.get_or_init(|| unsafe {
         let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
         if job.is_null() {
             return 0;
         }
-        let mut info = JobObjectExtendedLimitInformation {
-            basic: [0; 48],
-            io_info: [0; 32],
-            max_process_memory: 0,
-            max_job_memory: 0,
-            peak_process_memory: 0,
-            peak_job_memory: 0,
-        };
-        // BasicLimitInformation.LimitFlags at offset 16 on x64 for JOBOBJECT_BASIC_LIMIT_INFORMATION
-        // We set LimitFlags via the first u32 after two usize fields in BASIC_LIMIT — use raw bytes.
-        // Simpler portable approach: store LimitFlags at byte offset 16.
-        let flags_offset = 16usize;
-        let flags: u32 = 0x2000; // KILL_ON_JOB_CLOSE
-        info.basic[flags_offset..flags_offset + 4].copy_from_slice(&flags.to_le_bytes());
-        // JobObjectExtendedLimitInformation = 9
-        let _ = SetInformationJobObject(
+        let mut info = empty_job_info();
+        info.max_process_memory = EXPECT_PROCESS_LIMIT_BYTES as usize;
+        info.max_job_memory = EXPECT_JOB_LIMIT_BYTES as usize;
+        let flags: u32 = LIMIT_PROCESS_MEMORY | LIMIT_JOB_MEMORY | LIMIT_KILL_ON_JOB_CLOSE;
+        info.basic[16..20].copy_from_slice(&flags.to_le_bytes());
+        let ok = SetInformationJobObject(
             job,
             9,
             &mut info as *mut _ as *mut std::ffi::c_void,
             std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
         );
+        if ok == 0 {
+            let _ = CloseHandle(job);
+            return 0;
+        }
+        // Read back limits immediately after set — refuse silent misconfig.
+        let mut verify = empty_job_info();
+        let mut ret = 0u32;
+        let qok = QueryInformationJobObject(
+            job,
+            9,
+            &mut verify as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            &mut ret,
+        );
+        if qok == 0 {
+            let _ = CloseHandle(job);
+            return 0;
+        }
+        let flag_bytes = &verify.basic[16..20];
+        let got_flags = u32::from_le_bytes([flag_bytes[0], flag_bytes[1], flag_bytes[2], flag_bytes[3]]);
+        let has_proc = (got_flags & LIMIT_PROCESS_MEMORY) != 0;
+        let has_job = (got_flags & LIMIT_JOB_MEMORY) != 0;
+        if evaluate_job_limits(
+            verify.max_process_memory as u64,
+            verify.max_job_memory as u64,
+            has_proc,
+            has_job,
+        )
+        .is_err()
+        {
+            let _ = CloseHandle(job);
+            return 0;
+        }
         job as usize
     });
-    if job_ptr == 0 || pid == 0 {
-        return;
+    if job_ptr == 0 {
+        return Err("limits_mismatch_or_job_create_failed".into());
     }
     unsafe {
-        // PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_DUP_HANDLE | SYNCHRONIZE ≈ 0x1F0FFF is overkill;
-        // PROCESS_ALL_ACCESS varies — use 0x1FFFFF
         let process = OpenProcess(0x1F0FFF, 0, pid);
         if process.is_null() {
-            return;
+            return Err("assign_failed:open_process".into());
         }
-        let _ = AssignProcessToJobObject(job_ptr as *mut std::ffi::c_void, process);
+        let assigned = AssignProcessToJobObject(job_ptr as *mut std::ffi::c_void, process);
+        if assigned == 0 {
+            let _ = CloseHandle(process);
+            return Err("assign_failed:AssignProcessToJobObject".into());
+        }
+        let mut in_job: i32 = 0;
+        let ok = IsProcessInJob(process, job_ptr as *mut std::ffi::c_void, &mut in_job);
         let _ = CloseHandle(process);
+        if ok == 0 || in_job == 0 {
+            return Err("containment_unverified:IsProcessInJob".into());
+        }
+        // Re-query job limits after assign.
+        let mut verify = empty_job_info();
+        let mut ret = 0u32;
+        let qok = QueryInformationJobObject(
+            job_ptr as *mut std::ffi::c_void,
+            9,
+            &mut verify as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            &mut ret,
+        );
+        if qok == 0 {
+            return Err("query_failed:QueryInformationJobObject".into());
+        }
+        let flag_bytes = &verify.basic[16..20];
+        let got_flags = u32::from_le_bytes([flag_bytes[0], flag_bytes[1], flag_bytes[2], flag_bytes[3]]);
+        evaluate_job_limits(
+            verify.max_process_memory as u64,
+            verify.max_job_memory as u64,
+            (got_flags & LIMIT_PROCESS_MEMORY) != 0,
+            (got_flags & LIMIT_JOB_MEMORY) != 0,
+        )
+        .map_err(|e| format!("limits_mismatch:{e}"))?;
+        Ok(report_limits_ok(
+            verify.max_process_memory as u64,
+            verify.max_job_memory as u64,
+        ))
     }
 }
 
-#[cfg(not(windows))]
-fn assign_to_kill_job(_pid: u32) {}
+fn assign_to_kill_job(pid: u32) -> Result<crate::job_containment::JobContainmentReport, String> {
+    assign_and_verify_worker_job(pid)
+}
+
+#[cfg(windows)]
+fn resume_suspended_process(pid: u32) -> Result<(), String> {
+    use std::ptr;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe {
+        let process = OpenProcess(0x1F0FFF, 0, pid);
+        if process.is_null() {
+            return Err("open_process_for_resume".into());
+        }
+        let status = NtResumeProcess(process);
+        let _ = CloseHandle(process);
+        if status < 0 {
+            return Err(format!("NtResumeProcess_ntstatus=0x{:08X}", status as u32));
+        }
+        let _ = ptr::null::<()>();
+        Ok(())
+    }
+}
 
 pub fn unregister_external_worker(pid: u32) {
     if let Ok(mut map) = external_pids().lock() {
@@ -123,12 +274,14 @@ fn terminate_pid_tree(pid: u32) {
     #[cfg(windows)]
     if let Ok(root) = std::env::var("SystemRoot") {
         let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
-        let _ = Command::new(taskkill)
+        let mut kill_cmd = Command::new(taskkill);
+        kill_cmd
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        crate::win_cmd::apply_create_no_window(&mut kill_cmd);
+        let _ = kill_cmd.status();
     }
     #[cfg(unix)]
     {
@@ -154,22 +307,37 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     } else {
         None
     };
-    if args.get(2).map(String::as_str) == Some("job") {
-        crate::guard::admit_media_spawn("sidecar_job")
-            .map_err(|err| format!("guard_refused:{err}"))?;
-    }
-    let mut child = Command::new(program)
+    // Every scanner sidecar spawn is Guard-admitted (job/scan/edit are intensive;
+    // authorize/review/label stay lightweight but still refused under emergency/critical).
+    let admit_kind = sidecar_admit_kind(args.get(2).map(String::as_str));
+    crate::guard::admit_media_spawn(admit_kind).map_err(|err| format!("guard_refused:{err}"))?;
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "sidecar_failed".to_string())?;
+        .stderr(Stdio::piped());
+    // Windows: hidden + suspended so containment is verified before the worker runs.
+    crate::win_cmd::apply_create_no_window_suspended(&mut command);
+    let mut child = command.spawn().map_err(|_| "sidecar_failed".to_string())?;
     let pid = child.id();
-    assign_to_kill_job(pid);
-    register_external_worker(pid);
+    match register_external_worker(pid) {
+        Ok(_report) => {
+            #[cfg(windows)]
+            if let Err(err) = resume_suspended_process(pid) {
+                terminate_tree(&mut child);
+                crate::guard::record_containment_failure(&err);
+                return Err(format!("guard_refused:containment_resume:{err}"));
+            }
+        }
+        Err(err) => {
+            terminate_tree(&mut child);
+            crate::guard::record_containment_failure(&err);
+            return Err(format!("guard_refused:containment:{err}"));
+        }
+    }
     let mut stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let progress = Arc::new(Mutex::new(None));
@@ -177,9 +345,35 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             if let Some(stage) = line.strip_prefix("progress ") {
+                let trimmed: String = stage.chars().take(500).collect();
                 if let Ok(mut current) = update.lock() {
-                    *current = Some(stage.chars().take(500).collect());
+                    *current = Some(trimmed.clone());
                 }
+                let provider = if trimmed.to_ascii_lowercase().contains("whisper")
+                    || trimmed.to_ascii_lowercase().contains("speech")
+                {
+                    Some("fasterWhisper".into())
+                } else if trimmed.to_ascii_lowercase().contains("ocr") {
+                    Some("rapidOcr".into())
+                } else if trimmed.to_ascii_lowercase().contains("siglip") {
+                    Some("siglip".into())
+                } else if trimmed.to_ascii_lowercase().contains("yunet")
+                    || trimmed.to_ascii_lowercase().contains("face")
+                {
+                    Some("yunet".into())
+                } else if trimmed.to_ascii_lowercase().contains("qwen") {
+                    Some("qwen".into())
+                } else {
+                    None
+                };
+                crate::guard::update_processing_visibility(
+                    provider,
+                    Some(trimmed),
+                    None,
+                    None,
+                    None,
+                    None,
+                );
             }
         }
     });
@@ -228,10 +422,10 @@ fn process_is_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        let output = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output();
-        match output {
+        let mut list_cmd = Command::new("tasklist");
+        list_cmd.args(["/FI", &format!("PID eq {pid}"), "/NH"]);
+        crate::win_cmd::apply_create_no_window(&mut list_cmd);
+        match list_cmd.output() {
             Ok(output) => String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()),
             Err(_) => false,
         }
@@ -258,13 +452,18 @@ fn process_is_alive(pid: u32) -> bool {
 /// Caller must gate on TIPPY_GUARD_SIMULATE.
 pub fn spawn_harmless_dummy() -> Result<(String, u32), String> {
     #[cfg(windows)]
-    let child = Command::new("cmd")
-        .args(["/C", "ping", "-n", "180", "127.0.0.1", ">NUL"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| format!("dummy_spawn_failed:{err}"))?;
+    let child = {
+        let mut dummy = Command::new("cmd");
+        dummy
+            .args(["/C", "ping", "-n", "180", "127.0.0.1", ">NUL"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        crate::win_cmd::apply_create_no_window(&mut dummy);
+        dummy
+            .spawn()
+            .map_err(|err| format!("dummy_spawn_failed:{err}"))?
+    };
     #[cfg(not(windows))]
     let child = Command::new("sleep")
         .arg("180")
@@ -362,6 +561,14 @@ pub fn wait(id: &str) -> Result<String, String> {
         }
         drop(map);
         thread::sleep(Duration::from_millis(100));
+    }
+}
+
+pub fn sidecar_admit_kind(command: Option<&str>) -> &'static str {
+    match command {
+        Some("job") | Some("scan") | Some("edit") => "sidecar_job",
+        Some("authorize") | Some("review") | Some("label") => "sidecar_meta",
+        _ => "sidecar_job",
     }
 }
 
@@ -463,6 +670,14 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
                 }
                 claude_mock = true;
             }
+            // Forwarded to scanner CLI (YuNet / motion). Must be allowlisted here or
+            // canonical job_argv(--face yunet) fails as bad_desktop_job before spawn.
+            "--face" => {
+                let mode = value.trim();
+                if mode != "yunet" && mode != "motion" {
+                    return Err("bad_desktop_job".to_string());
+                }
+            }
             _ => return Err("bad_desktop_job".to_string()),
         }
         index += 2;
@@ -527,6 +742,31 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_path_kills_spawned_job_with_no_leftover_workers() {
+        // M1: close/quit uses the same kill path as Guard emergency_stop_all.
+        // Serialize with the other dummy kill test via a process-global stop first.
+        let _ = super::emergency_stop_all();
+        let (_id, pid) = super::spawn_harmless_dummy().expect("dummy");
+        assert!(super::process_is_alive(pid));
+        let kills = super::emergency_stop_all();
+        assert!(
+            kills.iter().any(|k| k.pid == pid && k.verified_dead),
+            "shutdown must verify child dead, got {kills:?}"
+        );
+        for _ in 0..20 {
+            if !super::any_worker_alive() && !super::process_is_alive(pid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            !super::any_worker_alive(),
+            "no leftover ffmpeg/worker after shutdown kill"
+        );
+        assert!(!super::process_is_alive(pid));
+    }
+
+    #[test]
     fn accepts_node_and_the_scanner_commands_without_spawning() {
         let args = vec![
             "--experimental-strip-types".to_string(),
@@ -578,5 +818,91 @@ mod tests {
         let parsed = parse_job_options(&args[3..]).unwrap();
         assert_eq!(parsed.audio_track, 0);
         assert_eq!(parsed.owner, "owner_1");
+    }
+
+    #[test]
+    fn accepts_desktop_job_with_face_yunet_matching_job_argv() {
+        let (cli, file, out) = if cfg!(windows) {
+            (
+                "E:/tippy-vod-guard/services/tippy-vod-scanner/src/cli.ts",
+                "E:/media/clip.mp4",
+                "E:/jobs/out",
+            )
+        } else {
+            (
+                "/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts",
+                "/tmp/media/clip.mp4",
+                "/tmp/jobs/out",
+            )
+        };
+        let args = vec![
+            "--experimental-strip-types".into(),
+            cli.into(),
+            "job".into(),
+            "--file".into(),
+            file.into(),
+            "--out".into(),
+            out.into(),
+            "--owner".into(),
+            "owner_1".into(),
+            "--desktop-local".into(),
+            "true".into(),
+            "--consent".into(),
+            "creator_authorized_local_file".into(),
+            "--audio-track".into(),
+            "0".into(),
+            "--face".into(),
+            "yunet".into(),
+        ];
+        assert!(validate("node", &args).is_ok());
+        assert!(parse_job_options(&args[3..]).is_ok());
+    }
+
+    #[test]
+    fn rejects_desktop_job_with_unknown_face_mode() {
+        let (cli, file, out) = if cfg!(windows) {
+            (
+                "E:/tippy-vod-guard/services/tippy-vod-scanner/src/cli.ts",
+                "E:/media/clip.mp4",
+                "E:/jobs/out",
+            )
+        } else {
+            (
+                "/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts",
+                "/tmp/media/clip.mp4",
+                "/tmp/jobs/out",
+            )
+        };
+        let args = vec![
+            "--experimental-strip-types".into(),
+            cli.into(),
+            "job".into(),
+            "--file".into(),
+            file.into(),
+            "--out".into(),
+            out.into(),
+            "--owner".into(),
+            "owner_1".into(),
+            "--desktop-local".into(),
+            "true".into(),
+            "--consent".into(),
+            "creator_authorized_local_file".into(),
+            "--audio-track".into(),
+            "0".into(),
+            "--face".into(),
+            "unknown_detector".into(),
+        ];
+        assert_eq!(validate("node", &args).unwrap_err(), "bad_desktop_job");
+    }
+
+    #[test]
+    fn every_scanner_command_maps_to_a_guard_admit_kind() {
+        assert_eq!(super::sidecar_admit_kind(Some("job")), "sidecar_job");
+        assert_eq!(super::sidecar_admit_kind(Some("scan")), "sidecar_job");
+        assert_eq!(super::sidecar_admit_kind(Some("edit")), "sidecar_job");
+        assert_eq!(super::sidecar_admit_kind(Some("authorize")), "sidecar_meta");
+        assert_eq!(super::sidecar_admit_kind(Some("review")), "sidecar_meta");
+        assert_eq!(super::sidecar_admit_kind(Some("label")), "sidecar_meta");
+        assert_eq!(super::sidecar_admit_kind(None), "sidecar_job");
     }
 }

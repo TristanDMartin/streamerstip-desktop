@@ -16,6 +16,10 @@ import {
   isJobActive,
   summarizeProjectJobs,
 } from "../lib/processingStages";
+import {
+  jobForbidsRestart,
+  projectMediaForbidsRestart,
+} from "../lib/mediaRestartPolicy";
 import type { TippyGuardSnapshot } from "../lib/tippyGuard";
 import type { JobListItem, Project } from "../types";
 
@@ -39,6 +43,7 @@ interface NewProjectViewProps {
   onResumeActive: () => Promise<void>;
   onRetryFailed: () => Promise<void>;
   onOpenHighlights: () => void;
+  onFindAiHighlights: () => Promise<void>;
   onOpenProject: () => void;
   onOpenLibrary: () => void;
   onOpenApprovals: () => void;
@@ -62,6 +67,7 @@ export function NewProjectView({
   onResumeActive,
   onRetryFailed,
   onOpenHighlights,
+  onFindAiHighlights,
   onOpenProject,
   onOpenLibrary,
   onOpenApprovals,
@@ -73,6 +79,8 @@ export function NewProjectView({
     return saved === "tippy-ai-enhanced" ? "tippy-ai-enhanced" : "tippy-local";
   });
   const [busy, setBusy] = useState(false);
+  const [resumeBusy, setResumeBusy] = useState(false);
+  const [findAiBusy, setFindAiBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const guardVerified = Boolean(guard?.backendGuardActive);
@@ -133,6 +141,22 @@ export function NewProjectView({
   const needReview = moments;
   const activeJob = projectJobs.find((job) => isJobActive(job.state) || job.state === "paused");
   const failedJob = projectJobs.find((job) => job.state === "failed");
+  const restartForbidden = Boolean(
+    project &&
+      projectMediaForbidsRestart({
+        sourceBytes: media?.sourceBytes ?? media?.probe?.sizeBytes ?? null,
+        sizeBytes: media?.probe?.sizeBytes ?? null,
+        jobs: project.jobs,
+        mediaId: media?.mediaId ?? null,
+      }),
+  );
+  const canRetryFailed =
+    Boolean(failedJob) &&
+    !restartForbidden &&
+    !jobForbidsRestart(failedJob ?? {}) &&
+    !(activeJob?.state === "paused" && jobForbidsRestart(activeJob));
+  const canResumeActive =
+    activeJob?.state === "paused" && !restartForbidden && !jobForbidsRestart(activeJob);
 
   async function startImport(path: string) {
     if (!isVideoFile(path)) {
@@ -201,13 +225,22 @@ export function NewProjectView({
   }
 
   if (phase === "complete" && project && summary) {
+    // Media-only imports auto-open the studio (App.tsx). This screen is reserved for
+    // completed AI analysis / clip generation; mediaOnly below is a rare fallback only.
+    const mediaOnly = moments === 0;
     return (
       <section className="workspace new-project-view" data-testid="new-project-complete">
         <header className="new-project-head">
           <TippyMascot mood="done" size="lg" />
-          <p className="eyebrow">New Project</p>
-          <h1>Your content is ready!</h1>
-          <p className="lede">Tippy finished analyzing your recording.</p>
+          <p className="eyebrow">{mediaOnly ? "Recording" : "New Project"}</p>
+          <h1>{mediaOnly ? "Your recording is imported!" : "Your content is ready!"}</h1>
+          <p className="lede">
+            {mediaOnly
+              ? "Your recording is ready to edit. Start AI analysis whenever you're ready."
+              : moments === 1
+                ? "Tippy found 1 highlight ready for review."
+                : `Tippy found ${moments} highlights ready for review.`}
+          </p>
         </header>
         <div className="new-project-stats">
           <article><strong>{moments}</strong><span>Moments found</span></article>
@@ -215,17 +248,67 @@ export function NewProjectView({
           <article><strong>{needReview}</strong><span>Need review</span></article>
         </div>
         <ul className="new-project-checklist">
-          <li>Recording analyzed</li>
-          <li>Highlight previews created</li>
-          <li>Completed videos organized</li>
-          <li>Ready for creator review</li>
+          {mediaOnly ? (
+            <>
+              <li>Original recording preserved</li>
+              <li>Metadata loaded</li>
+              <li>AI analysis not started</li>
+            </>
+          ) : (
+            <>
+              <li>Recording analyzed</li>
+              <li>Highlight previews created</li>
+              <li>Completed videos organized</li>
+              <li>Ready for creator review</li>
+            </>
+          )}
         </ul>
+        {mediaOnly ? (
+          <p className="notice" data-testid="media-only-ai-note">
+            AI analysis begins only when you request it and resources permit.
+          </p>
+        ) : null}
         <div className="new-project-actions">
-          <button type="button" className="primary" onClick={onOpenHighlights}>Review My Highlights</button>
-          <button type="button" className="ghost" onClick={onOpenProject}>Open Project</button>
+          <button type="button" className="primary" onClick={onOpenProject}>
+            Open Project
+          </button>
+          {mediaOnly ? (
+            <button
+              type="button"
+              className="ghost"
+              disabled={findAiBusy}
+              data-testid="find-ai-highlights"
+              onClick={() => {
+                if (findAiBusy) return;
+                setFindAiBusy(true);
+                setLocalError(null);
+                void onFindAiHighlights()
+                  .catch((err: unknown) => {
+                    setLocalError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setFindAiBusy(false));
+              }}
+            >
+              {findAiBusy ? "Starting…" : "Find AI Highlights"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="ghost"
+            disabled={moments === 0}
+            aria-disabled={moments === 0}
+            title={moments === 0 ? "No highlights yet" : undefined}
+            data-testid="review-my-highlights"
+            onClick={onOpenHighlights}
+          >
+            Review My Highlights
+          </button>
           <button type="button" className="ghost" onClick={onOpenLibrary}>Media Library</button>
           <button type="button" className="ghost" onClick={onOpenApprovals}>Approvals</button>
         </div>
+        {(localError || error) ? (
+          <p className="banner" role="alert">{localError ?? error}</p>
+        ) : null}
       </section>
     );
   }
@@ -285,18 +368,57 @@ export function NewProjectView({
         </div>
         <div className="new-project-actions">
           <button type="button" className="primary" onClick={onContinueBackground}>Continue in Background</button>
-          {activeJob?.state === "paused" ? (
-            <button type="button" className="ghost" onClick={() => void onResumeActive()}>Resume</button>
-          ) : activeJob ? (
-            <button type="button" className="ghost" onClick={() => void onPauseActive()}>Pause</button>
+          {canResumeActive ? (
+            <button
+              type="button"
+              className="ghost"
+              disabled={resumeBusy}
+              aria-busy={resumeBusy}
+              data-testid="resume-active-job"
+              onClick={() => {
+                if (resumeBusy) return;
+                setResumeBusy(true);
+                setLocalError(null);
+                void onResumeActive()
+                  .catch((err: unknown) => {
+                    setLocalError(err instanceof Error ? err.message : String(err));
+                  })
+                  .finally(() => setResumeBusy(false));
+              }}
+            >
+              {resumeBusy ? "Resuming…" : "Resume"}
+            </button>
+          ) : activeJob && activeJob.state !== "paused" ? (
+            <button type="button" className="ghost" onClick={() => void onPauseActive()} disabled={resumeBusy}>
+              Pause
+            </button>
           ) : null}
-          {failedJob ? (
-            <button type="button" className="ghost" onClick={() => void onRetryFailed()}>Retry</button>
+          {canRetryFailed ? (
+            <button
+              type="button"
+              className="ghost"
+              data-testid="retry-failed-job"
+              onClick={() => void onRetryFailed()}
+              disabled={resumeBusy}
+            >
+              Retry
+            </button>
           ) : null}
-          <button type="button" className="ghost" onClick={() => void onCancelActive()} disabled={!activeJob && !failedJob}>
+          {restartForbidden ? (
+            <p className="notice" data-testid="restart-forbidden-notice">
+              This recording stays offline. Tippy will not reopen or process it.
+            </p>
+          ) : null}
+          <button type="button" className="ghost" onClick={() => void onCancelActive()} disabled={resumeBusy || (!activeJob && !failedJob)}>
             Cancel
           </button>
         </div>
+        {resumeBusy ? (
+          <p className="notice" data-testid="resume-loading">Resuming paused work…</p>
+        ) : null}
+        {localError ? (
+          <p className="banner" role="alert">{localError}</p>
+        ) : null}
       </section>
     );
   }
@@ -342,15 +464,10 @@ export function NewProjectView({
             onDragOver={(event) => event.preventDefault()}
             onDragLeave={() => setDragOver(false)}
             onDrop={(event) => {
+              // Visual-only. WebView2 DataTransfer does not expose OS paths; App.tsx
+              // getCurrentWebview().onDragDropEvent owns Explorer→window import (ED-018).
               event.preventDefault();
               setDragOver(false);
-              const file = event.dataTransfer.files?.[0];
-              const path = (file as File & { path?: string })?.path;
-              if (path) {
-                void startImport(path);
-              } else {
-                setLocalError("Drop a video file from Explorer, or choose Browse Files.");
-              }
             }}
           >
             <span className="new-project-drop-icon" aria-hidden="true">

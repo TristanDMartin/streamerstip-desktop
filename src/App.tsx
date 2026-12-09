@@ -17,14 +17,18 @@ import {
   getAppMeta,
   guardSimulateEmergency,
   importVideo,
+  listLibrary,
   listWorkspace,
   onTippyEvent,
   openProject,
   projectFromHighlight,
   pickVideo,
+  requestPlaybackProxy,
+  requestPreviewWindow,
+  startMediaAnalysis,
   undoShortChange,
 } from "./api";
-import { isVideoFile } from "./lib/library";
+import { findProjectIdForSource, isVideoFile } from "./lib/library";
 import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
 import {
@@ -41,6 +45,8 @@ import {
   IconProjects,
   IconReview,
   IconSettings,
+  IconSidebarCollapse,
+  IconSidebarExpand,
   IconSparkles,
   IconSun,
   IconUser,
@@ -50,7 +56,15 @@ import type { LibraryNavFilter, PlaceholderDestinationId } from "./lib/nav";
 import { SHELL_NAV, SHELL_SETTINGS_NAV } from "./lib/nav";
 import type { LibraryFilter } from "./lib/library";
 import { bindWindowResizeStability } from "./lib/layoutStability";
+import {
+  isMediaOnlyImportJobSet,
+} from "./lib/mediaOnlyImport";
 import { isJobActive } from "./lib/processingStages";
+import {
+  clearLastProjectId,
+  readLastProjectId,
+  writeLastProjectId,
+} from "./lib/lastProject";
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
@@ -125,6 +139,7 @@ export function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(() => localStorage.getItem(ONBOARDING_KEY) !== "1");
   const importingDrop = useRef(false);
+  const resumeInFlight = useRef(false);
   const [route, setRoute] = useState<Route>({ name: "home" });
   const [meta, setMeta] = useState<AppMeta | null>(null);
   const [projects, setProjects] = useState<ProjectCard[]>([]);
@@ -133,9 +148,11 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [seek, setSeek] = useState<{ ms: number; token: number } | null>(null);
   const routeRef = useRef(route);
+  const projectIdRef = useRef<string | null>(null);
   const workspaceGen = useRef(0);
   const projectGen = useRef(0);
   routeRef.current = route;
+  projectIdRef.current = project?.projectId ?? null;
   const tippyGuard = useTippyGuard({ jobs, project });
 
   const refreshWorkspace = useCallback(async () => {
@@ -164,6 +181,18 @@ export function App() {
       try {
         const [nextMeta] = await Promise.all([getAppMeta(), refreshWorkspace()]);
         setMeta(nextMeta);
+        // ED-016: restore last opened project into Home studio on cold start.
+        const lastProjectId = readLastProjectId();
+        if (lastProjectId && routeRef.current.name === "home") {
+          try {
+            const opened = await openProject(lastProjectId);
+            setProject(opened);
+            writeLastProjectId(opened.projectId);
+            setRoute({ name: "home" });
+          } catch {
+            clearLastProjectId();
+          }
+        }
         unlisten = await onTippyEvent(() => {
           window.clearTimeout(timer);
           timer = window.setTimeout(() => {
@@ -181,6 +210,15 @@ export function App() {
                 setError(err instanceof Error ? err.message : String(err));
               });
             }
+            // ED-017: Home/edit-clip studio must refresh while probe/preview jobs complete.
+            if (
+              (current.name === "home" || current.name === "edit-clip") &&
+              projectIdRef.current
+            ) {
+              void refreshOpenProject(projectIdRef.current).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err));
+              });
+            }
           }, 120);
         });
       } catch (err: unknown) {
@@ -192,6 +230,12 @@ export function App() {
       unlisten?.();
     };
   }, [refreshOpenProject, refreshWorkspace]);
+
+  useEffect(() => {
+    if (project?.projectId) {
+      writeLastProjectId(project.projectId);
+    }
+  }, [project?.projectId]);
 
   useEffect(() => {
     const active = jobs.some((job) => {
@@ -217,6 +261,12 @@ export function App() {
       }
       if (current.name === "new-project" && current.projectId) {
         void refreshOpenProject(current.projectId);
+      }
+      if (
+        (current.name === "home" || current.name === "edit-clip") &&
+        projectIdRef.current
+      ) {
+        void refreshOpenProject(projectIdRef.current);
       }
     }, 1000);
     return () => window.clearInterval(timer);
@@ -244,6 +294,8 @@ export function App() {
     try {
       const opened = await openProject(projectId);
       setProject(opened);
+      writeLastProjectId(opened.projectId);
+      // MED-001 / ED-006: Library + Projects open land in Home studio (bounded preview path).
       setRoute({ name: "home" });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -256,11 +308,42 @@ export function App() {
 
   async function handleNewProjectImport(path: string, _mode: IntelligenceMode) {
     setError(null);
+    const catalog = await listLibrary();
+    const existingId = findProjectIdForSource(catalog.items, path);
+    if (existingId) {
+      const opened = await openProject(existingId);
+      setProject(opened);
+      const hasPausedOrActive = opened.jobs.some(
+        (job) => isJobActive(job.state) || job.state === "paused",
+      );
+      const allComplete =
+        opened.jobs.length > 0 && opened.jobs.every((job) => job.state === "completed");
+      const mediaOnly = opened.moments.length === 0 && isMediaOnlyImportJobSet(opened.jobs);
+      if (hasPausedOrActive && mediaOnly) {
+        // Media-only import progress belongs in the main editor workspace.
+        setRoute({ name: "home" });
+      } else if (hasPausedOrActive) {
+        setRoute({ name: "new-project", phase: "processing", projectId: existingId });
+      } else if (allComplete && mediaOnly) {
+        setRoute({ name: "home" });
+      } else if (allComplete && opened.moments.length > 0) {
+        setRoute({ name: "new-project", phase: "complete", projectId: existingId });
+      } else {
+        setRoute(
+          opened.moments.length > 0
+            ? { name: "project", projectId: existingId }
+            : { name: "home" },
+        );
+      }
+      await refreshWorkspace();
+      return;
+    }
     const fileName = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
     const created = await createProject(fileName);
     const imported = await importVideo(created.projectId, path);
     setProject(imported);
-    setRoute({ name: "new-project", phase: "processing", projectId: imported.projectId });
+    // Media-only import: open the studio immediately; progress + preview stay in-editor.
+    setRoute({ name: "home" });
     await refreshWorkspace();
   }
 
@@ -295,6 +378,12 @@ export function App() {
     const anyActive = projectJobs.some((job) => isJobActive(job.state) || job.state === "paused");
     const allComplete = projectJobs.every((job) => job.state === "completed");
     if (!anyActive && allComplete) {
+      // Content-ready completion is reserved for AI / clip results.
+      // Media-only import never parks on a separate completion screen.
+      if (project.moments.length === 0) {
+        setRoute({ name: "home" });
+        return;
+      }
       setRoute({ name: "new-project", phase: "complete", projectId: project.projectId });
     }
   }, [route, project, jobs]);
@@ -387,14 +476,14 @@ export function App() {
         const name = paths[0].split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Imported recording";
         const projectId = previous.name === "project" ? previous.projectId : (await createProject(name)).projectId;
         for (const path of paths) await importVideo(projectId, path);
+        // ED-018: always bind the imported project to Home studio even if route changed mid-drop.
         if (previous.name === "project") {
           await refreshOpenProject(projectId);
-        } else if (routeRef.current === previous) {
+          setRoute({ name: "home" });
+        } else {
           const opened = await openProject(projectId);
-          if (routeRef.current === previous) {
-            setProject(opened);
-            setRoute({ name: "project", projectId });
-          }
+          setProject(opened);
+          setRoute({ name: "home" });
         }
       })().catch((err: unknown) => setError(String(err))).finally(() => {
         importingDrop.current = false;
@@ -715,10 +804,12 @@ export function App() {
             <TippyActivityCenter
               jobs={jobs}
               projects={projects}
+              preferredProjectId={project?.projectId ?? null}
               collapsed={navCollapsed}
               guard={tippyGuard.snapshot}
               emergency={tippyGuard.emergency}
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
+              onOpenProject={(projectId) => void handleOpen(projectId)}
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
               onAskTippy={() => setRoute({ name: "tippy" })}
@@ -743,7 +834,7 @@ export function App() {
               title={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
               onClick={() => setNavCollapsed((value) => !value)}
             >
-              <IconPlanner />
+              {navCollapsed ? <IconSidebarExpand /> : <IconSidebarCollapse />}
               <span className="nav-label">{navCollapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
             </button>
           </div>
@@ -803,6 +894,13 @@ export function App() {
               projectId={project?.projectId ?? null}
               projectMedia={project?.media ?? []}
               initialFilter={route.filter}
+              onOpenHighlight={async (itemId, version) => {
+                const opened = await projectFromHighlight(itemId, version);
+                setProject(opened);
+                setRoute({ name: "home" });
+                await refreshWorkspace();
+              }}
+              onOpenProject={(id) => void handleOpen(id)}
             />
           ) : null}
           {route.name === "placeholder" ? (
@@ -815,6 +913,52 @@ export function App() {
               previewOrigin={meta?.previewOrigin ?? ""}
               onOpen={(id) => void handleOpen(id)}
               onEdit={handleEdit}
+              onRequestPreviewWindow={async (mediaId, startMs) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPreviewWindow(
+                    project.projectId,
+                    mediaId,
+                    startMs,
+                  );
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                  throw err;
+                }
+              }}
+              onRequestPlaybackProxy={async (mediaId) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPlaybackProxy(project.projectId, mediaId);
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                  throw err;
+                }
+              }}
+              onFindAiHighlights={
+                project && project.moments.length === 0
+                  ? async () => {
+                      const media = project.media[project.media.length - 1];
+                      if (!media) {
+                        throw new Error("No imported recording is available to analyze.");
+                      }
+                      const next = await startMediaAnalysis(project.projectId, media.mediaId);
+                      setProject(next);
+                      setRoute({
+                        name: "new-project",
+                        phase: "processing",
+                        projectId: project.projectId,
+                      });
+                      await refreshWorkspace();
+                    }
+                  : undefined
+              }
               onExportAssembly={async (orientation, settings, previewOnly) => {
                 if (!project) {
                   return;
@@ -881,12 +1025,23 @@ export function App() {
                 await refreshWorkspace();
               }}
               onResumeActive={async () => {
-                if (!project) return;
-                const active = project.jobs.find((job) => job.state === "paused");
-                if (!active) return;
-                const next = await resumeJob(project.projectId, active.jobId);
-                setProject(next);
-                await refreshWorkspace();
+                if (!project || resumeInFlight.current) return;
+                resumeInFlight.current = true;
+                try {
+                  const paused = project.jobs.filter((job) => job.state === "paused");
+                  if (paused.length === 0) return;
+                  // Resume the first paused job only; pipeline deps unlock the rest.
+                  const next = await resumeJob(project.projectId, paused[0].jobId);
+                  setProject(next);
+                  setRoute({
+                    name: "new-project",
+                    phase: "processing",
+                    projectId: project.projectId,
+                  });
+                  await refreshWorkspace();
+                } finally {
+                  resumeInFlight.current = false;
+                }
               }}
               onRetryFailed={async () => {
                 if (!project) return;
@@ -897,8 +1052,29 @@ export function App() {
                 await refreshWorkspace();
               }}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onFindAiHighlights={async () => {
+                if (!project) return;
+                const media = project.media[project.media.length - 1];
+                if (!media) {
+                  throw new Error("No imported recording is available to analyze.");
+                }
+                const next = await startMediaAnalysis(project.projectId, media.mediaId);
+                setProject(next);
+                setRoute({
+                  name: "new-project",
+                  phase: "processing",
+                  projectId: project.projectId,
+                });
+                await refreshWorkspace();
+              }}
               onOpenProject={() => {
-                if (project) setRoute({ name: "home" });
+                if (!project) return;
+                // AI/clip-ready → project review surface; media-only fallback → studio.
+                setRoute(
+                  project.moments.length > 0
+                    ? { name: "project", projectId: project.projectId }
+                    : { name: "home" },
+                );
               }}
               onOpenLibrary={() => setRoute({ name: "library", filter: "all" })}
               onOpenApprovals={() => setRoute({ name: "review" })}
@@ -919,7 +1095,45 @@ export function App() {
               seekMs={seek?.ms ?? null}
               onSeek={requestSeek}
               onImport={handleImport}
-              onAnalyze={meta?.flags.desktopVodIntelligence && meta.vodScannerCli ? () => setRoute({ name: "capture" }) : undefined}
+              onAnalyze={async (mediaId) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await startMediaAnalysis(project.projectId, mediaId);
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onRequestPreviewWindow={async (mediaId, startMs) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPreviewWindow(
+                    project.projectId,
+                    mediaId,
+                    startMs,
+                  );
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                  throw err;
+                }
+              }}
+              onRequestPlaybackProxy={async (mediaId) => {
+                if (!project) return;
+                setError(null);
+                try {
+                  const next = await requestPlaybackProxy(project.projectId, mediaId);
+                  setProject(next);
+                  await refreshWorkspace();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                  throw err;
+                }
+              }}
               onExport={handleExport}
               onCreateShort={handleCreateShort}
               onPauseJob={async (jobId) => {

@@ -99,6 +99,16 @@ pub trait MediaEngine: Send + Sync {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError>;
+    /// Bounded scrub window — never full-VOD. `window_ms` caps encoded length.
+    fn create_preview_window(
+        &self,
+        input: &Path,
+        output: &Path,
+        start_ms: u64,
+        window_ms: u64,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError>;
     fn extract_audio(&self, input: &Path, output: &Path) -> Result<(), MediaError>;
     fn extract_audio_with_progress(
         &self,
@@ -138,6 +148,55 @@ pub trait MediaEngine: Send + Sync {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError>;
+    /// Shared-editorial H+V pair: default encodes twice; FFmpeg joins once.
+    fn render_short_pair(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
+        self.render_short_pair_with_vertical_plan(
+            segments,
+            captions,
+            horizontal,
+            vertical,
+            has_audio,
+            progress,
+            &VerticalShortPlan::default(),
+        )
+    }
+    /// Same as render_short_pair but applies an Intelligent Director vertical plan.
+    fn render_short_pair_with_vertical_plan(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+        plan: &VerticalShortPlan,
+    ) -> Result<(), MediaError> {
+        let _ = plan;
+        self.render_short(
+            segments,
+            captions,
+            false,
+            horizontal,
+            has_audio,
+            &mut |value| progress(value * 0.5),
+        )?;
+        self.render_short(
+            segments,
+            captions,
+            true,
+            vertical,
+            has_audio,
+            &mut |value| progress(0.5 + value * 0.5),
+        )
+    }
     fn create_thumbnail(&self, input: &Path, output: &Path, at_ms: u64) -> Result<(), MediaError>;
     fn detect_scenes(&self, input: &Path, duration_ms: u64) -> Result<Vec<SceneSpan>, MediaError>;
     fn detect_silence(
@@ -196,10 +255,15 @@ impl MediaEngine for FfmpegMediaEngine {
                 path.display()
             )));
         }
-        let mut child = Command::new("ffprobe")
+        let mut probe_cmd = Command::new("ffprobe");
+        probe_cmd
             .args([
                 "-v",
                 "error",
+                "-probesize",
+                "5M",
+                "-analyzeduration",
+                "10M",
                 "-print_format",
                 "json",
                 "-show_format",
@@ -208,11 +272,20 @@ impl MediaEngine for FfmpegMediaEngine {
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::win_cmd::apply_create_no_window(&mut probe_cmd);
+        let mut child = probe_cmd
             .spawn()
             .map_err(|err| MediaError::Ffprobe(err.to_string()))?;
         let pid = child.id();
-        crate::sidecar::register_external_worker(pid);
+        if let Err(err) = crate::sidecar::register_external_worker(pid) {
+            let _ = child.kill();
+            let _ = child.wait();
+            crate::guard::record_containment_failure(&err);
+            return Err(MediaError::Message(format!(
+                "Tippy Guard refused ffprobe — containment unverified ({err})"
+            )));
+        }
         let output = child
             .wait_with_output()
             .map_err(|err| MediaError::Ffprobe(err.to_string()))?;
@@ -265,6 +338,78 @@ impl MediaEngine for FfmpegMediaEngine {
             fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
         });
         if result.is_err() { let _ = fs::remove_file(&temporary); }
+        result
+    }
+
+    fn create_preview_window(
+        &self,
+        input: &Path,
+        output: &Path,
+        start_ms: u64,
+        window_ms: u64,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
+        let window_ms = window_ms.max(1_000);
+        if output.is_file() {
+            if let Ok(probe) = self.probe(output) {
+                if probe.video_codec == "h264"
+                    && probe.width > 0
+                    && probe.duration_ms > 0
+                    && probe.duration_ms <= window_ms.saturating_add(1_000)
+                {
+                    progress(1.0);
+                    return Ok(());
+                }
+            }
+        }
+        ensure_parent(output)?;
+        let temporary =
+            output.with_extension(format!("{}.partial.mp4", uuid::Uuid::new_v4().simple()));
+        let start_sec = format!("{:.3}", start_ms as f64 / 1000.0);
+        let dur_sec = format!("{:.3}", window_ms as f64 / 1000.0);
+        let mut args = vec![
+            "-y".into(),
+            "-ss".into(),
+            start_sec,
+            "-i".into(),
+            input.display().to_string(),
+            "-t".into(),
+            dur_sec,
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "0:a?".into(),
+            "-vf".into(),
+            "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2".into(),
+        ];
+        if cfg!(windows) {
+            args.extend([
+                "-c:v".into(),
+                "h264_mf".into(),
+                "-b:v".into(),
+                "2500k".into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "128k".into(),
+            ]);
+        } else {
+            args.extend(encode_args(has_audio, 6));
+        }
+        args.extend([
+            "-movflags".into(),
+            "+faststart".into(),
+            temporary.display().to_string(),
+        ]);
+        let result = run_ffmpeg(&args, window_ms, progress).and_then(|()| {
+            fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
         result
     }
 
@@ -387,64 +532,63 @@ impl MediaEngine for FfmpegMediaEngine {
         let scratch = output.with_extension("shortparts");
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).map_err(|err| MediaError::Message(err.to_string()))?;
-        let intermediate = scratch.join("joined.mp4");
-        let joined = self.join_segments(segments, &intermediate, has_audio, progress);
-        if let Err(err) = joined {
-            let _ = fs::remove_dir_all(&scratch);
-            return Err(err);
-        }
-        let font = caption_font();
-        let burn = !captions.is_empty() && font.is_some();
-        if !vertical && !burn {
-            let moved = fs::rename(&intermediate, output);
-            let _ = fs::remove_dir_all(&scratch);
-            moved.map_err(|err| MediaError::Message(err.to_string()))?;
-            progress(1.0);
-            return Ok(());
-        }
-        let mut filters = Vec::new();
-        if vertical {
-            filters.push(
-                "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280".to_string(),
-            );
-        }
-        if let Some(font) = font {
-            for (index, caption) in captions.iter().enumerate() {
-                if caption.end_ms <= caption.start_ms || caption.text.trim().is_empty() {
-                    continue;
-                }
-                let text_path = scratch.join(format!("cap-{index}.txt"));
-                fs::write(&text_path, caption.text.trim())
-                    .map_err(|err| MediaError::Message(err.to_string()))?;
-                let start = caption.start_ms as f64 / 1000.0;
-                let end = caption.end_ms as f64 / 1000.0;
-                filters.push(format!(
-                    "drawtext=fontfile={}:textfile={}:expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-text_h-200:enable='between(t\\,{start:.3}\\,{end:.3})'",
-                    escape_filter_path(&font),
-                    escape_filter_path(&text_path),
-                ));
-            }
-        }
-        if filters.is_empty() {
-            let moved = fs::rename(&intermediate, output);
-            let _ = fs::remove_dir_all(&scratch);
-            moved.map_err(|err| MediaError::Message(err.to_string()))?;
-            progress(1.0);
-            return Ok(());
-        }
-        let duration_ms = segments
-            .iter()
-            .map(|segment| segment.end_ms.saturating_sub(segment.start_ms))
-            .sum();
-        let mut args = base_args(&intermediate);
-        args.push("-vf".into());
-        args.push(filters.join(","));
-        args.extend(encode_args(has_audio, 5));
-        args.extend(["-movflags".into(), "+faststart".into()]);
-        args.push(output.display().to_string());
-        let result = run_ffmpeg(&args, duration_ms, progress);
+        let fitted = VerticalShortPlan::default();
+        let result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            vertical,
+            output,
+            has_audio,
+            &scratch,
+            None,
+            progress,
+            if vertical { Some(&fitted) } else { None },
+        );
         let _ = fs::remove_dir_all(&scratch);
         result
+    }
+
+    fn render_short_pair(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<(), MediaError> {
+        self.render_short_pair_with_vertical_plan(
+            segments,
+            captions,
+            horizontal,
+            vertical,
+            has_audio,
+            progress,
+            &VerticalShortPlan::default(),
+        )
+    }
+
+    fn render_short_pair_with_vertical_plan(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+        plan: &VerticalShortPlan,
+    ) -> Result<(), MediaError> {
+        FfmpegMediaEngine::render_short_pair_with_plan(
+            self,
+            segments,
+            captions,
+            horizontal,
+            vertical,
+            has_audio,
+            progress,
+            plan,
+        )
     }
 
     fn create_thumbnail(&self, input: &Path, output: &Path, at_ms: u64) -> Result<(), MediaError> {
@@ -610,6 +754,60 @@ pub fn waveform_peaks(path: &Path, buckets: usize) -> Result<Vec<f32>, MediaErro
 }
 
 impl FfmpegMediaEngine {
+    /// Shared-editorial H+V pair with an Intelligent Director vertical layout plan.
+    pub fn render_short_pair_with_plan(
+        &self,
+        segments: &[RenderSegment],
+        captions: &[ShortCaption],
+        horizontal: &Path,
+        vertical: &Path,
+        has_audio: bool,
+        progress: &mut dyn FnMut(f64),
+        plan: &VerticalShortPlan,
+    ) -> Result<(), MediaError> {
+        if segments.is_empty() {
+            return Err(MediaError::Message(
+                "a Short needs at least one segment".into(),
+            ));
+        }
+        ensure_parent(horizontal)?;
+        ensure_parent(vertical)?;
+        let scratch = horizontal.with_extension("shortpair");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).map_err(|err| MediaError::Message(err.to_string()))?;
+        let shared = prepare_short_source(self, segments, has_audio, &scratch, progress)?;
+        let horizontal_result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            false,
+            horizontal,
+            has_audio,
+            &scratch,
+            Some(&shared),
+            &mut |value| progress(0.55 + value * 0.2),
+            None,
+        );
+        if let Err(err) = horizontal_result {
+            let _ = fs::remove_dir_all(&scratch);
+            return Err(err);
+        }
+        let vertical_result = encode_short_variant(
+            self,
+            segments,
+            captions,
+            true,
+            vertical,
+            has_audio,
+            &scratch,
+            Some(&shared),
+            &mut |value| progress(0.75 + value * 0.25),
+            Some(plan),
+        );
+        let _ = fs::remove_dir_all(&scratch);
+        vertical_result
+    }
+
     fn join_segments(
         &self,
         segments: &[RenderSegment],
@@ -664,6 +862,10 @@ impl FfmpegMediaEngine {
 
 fn caption_font() -> Option<PathBuf> {
     const CANDIDATES: &[&str] = &[
+        r"C:\Windows\Fonts\arialbd.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeui.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -675,11 +877,14 @@ fn caption_font() -> Option<PathBuf> {
 }
 
 fn escape_filter_path(path: &Path) -> String {
-    path.display()
+    // Quote + escape so Windows drive colons survive FFmpeg filter option parsing.
+    let escaped = path
+        .display()
         .to_string()
-        .replace('\\', "\\\\")
-        .replace(':', "\\:")
+        .replace('\\', "/")
         .replace('\'', "\\'")
+        .replace(':', "\\:");
+    format!("'{escaped}'")
 }
 
 fn ffmpeg_thread_limit() -> usize {
@@ -724,6 +929,352 @@ fn encode_args(has_audio: bool, quality: u8) -> Vec<String> {
     } else {
         args.push("-an".into());
     }
+    args
+}
+
+enum ShortSource {
+    /// Multi-segment join already materialised to playback-ready intermediate.
+    Joined(PathBuf),
+    /// Single segment: final encode seeks the source (skips mpeg4 join pass).
+    Direct {
+        path: PathBuf,
+        start_ms: u64,
+        end_ms: u64,
+    },
+}
+
+fn prepare_short_source(
+    engine: &FfmpegMediaEngine,
+    segments: &[RenderSegment],
+    has_audio: bool,
+    scratch: &Path,
+    progress: &mut dyn FnMut(f64),
+) -> Result<ShortSource, MediaError> {
+    if segments.len() == 1 {
+        let segment = &segments[0];
+        progress(0.5);
+        return Ok(ShortSource::Direct {
+            path: segment.path.clone(),
+            start_ms: segment.start_ms,
+            end_ms: segment.end_ms,
+        });
+    }
+    let intermediate = scratch.join("joined.mp4");
+    engine.join_segments(segments, &intermediate, has_audio, progress)?;
+    Ok(ShortSource::Joined(intermediate))
+}
+
+fn short_input_args(source: &ShortSource) -> Vec<String> {
+    match source {
+        ShortSource::Joined(path) => base_args(path),
+        ShortSource::Direct {
+            path,
+            start_ms,
+            end_ms,
+        } => vec![
+            "-y".into(),
+            "-ss".into(),
+            ms_to_seconds(*start_ms),
+            "-to".into(),
+            ms_to_seconds(*end_ms),
+            "-i".into(),
+            path.display().to_string(),
+        ],
+    }
+}
+
+fn short_duration_ms(segments: &[RenderSegment]) -> u64 {
+    segments
+        .iter()
+        .map(|segment| segment.end_ms.saturating_sub(segment.start_ms))
+        .sum()
+}
+
+/// Vertical Short framing plan. Uncertain/absent facecam → fitted (letterbox), never center-crop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VerticalShortLayout {
+    Fitted,
+    GameplayFacecam,
+    Reaction,
+    Split,
+    Blurred,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerticalShortPlan {
+    pub layout: VerticalShortLayout,
+    /// Ratio crop `x,y,w,h` in 0..1 when a reliable facecam exists.
+    pub facecam: Option<(f64, f64, f64, f64)>,
+    pub gameplay: Option<(f64, f64, f64, f64)>,
+}
+
+impl Default for VerticalShortPlan {
+    fn default() -> Self {
+        Self {
+            layout: VerticalShortLayout::Fitted,
+            facecam: None,
+            gameplay: None,
+        }
+    }
+}
+
+/// Conservative 9:16 letterbox — preserves facecam and gameplay; never center-crops.
+pub fn fitted_vertical_vf() -> String {
+    "scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        .into()
+}
+
+fn ratio_crop(rect: (f64, f64, f64, f64)) -> String {
+    format!(
+        "crop=iw*{:.6}:ih*{:.6}:iw*{:.6}:ih*{:.6}",
+        rect.2, rect.3, rect.0, rect.1
+    )
+}
+
+fn even_dim(value: f64) -> i64 {
+    let rounded = value.round().max(2.0) as i64;
+    if rounded % 2 == 0 {
+        rounded
+    } else {
+        rounded - 1
+    }
+}
+
+/// Gameplay-focus overlay width fraction (0.35–0.50), adapted to source crop size.
+pub fn facecam_overlay_width(cam: (f64, f64, f64, f64)) -> f64 {
+    let source_share = cam.2.max(cam.3);
+    let target: f64 = if source_share < 0.22 {
+        0.46
+    } else if source_share > 0.38 {
+        0.38
+    } else {
+        0.42
+    };
+    target.clamp(0.35_f64, 0.5_f64)
+}
+
+/// Build vertical video filters from Intelligent Director layout intelligence.
+pub fn vertical_video_filters(plan: &VerticalShortPlan) -> (bool, String) {
+    let cover = "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1";
+    let fit = fitted_vertical_vf();
+    match plan.layout {
+        VerticalShortLayout::Fitted | VerticalShortLayout::Blurred if plan.facecam.is_none() => {
+            if matches!(plan.layout, VerticalShortLayout::Blurred) {
+                return (
+                    true,
+                    format!(
+                        "[0:v]split=2[bg][fg];[bg]{cover},boxblur=20:2[blur];[fg]scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[game];[blur][game]overlay=(W-w)/2:(H-h)/2[vout]"
+                    ),
+                );
+            }
+            (false, fit)
+        }
+        // Reaction / balanced split: ~35% camera / 65% gameplay; no complement over-zoom.
+        VerticalShortLayout::Reaction | VerticalShortLayout::Split => {
+            let Some(cam) = plan.facecam else {
+                return (false, fit);
+            };
+            let face_h = even_dim(1280.0 * 0.35);
+            let game_h = even_dim(1280.0 - face_h as f64);
+            (
+                true,
+                format!(
+                    "[0:v]split=2[base][cam];[base]scale=720:{game_h}:force_original_aspect_ratio=increase,crop=720:{game_h},setsar=1[game];[cam]{},scale=720:{face_h}:force_original_aspect_ratio=increase,crop=720:{face_h},setsar=1[face];[face][game]vstack=inputs=2[vout]",
+                    ratio_crop(cam)
+                ),
+            )
+        }
+        VerticalShortLayout::GameplayFacecam | VerticalShortLayout::Fitted | VerticalShortLayout::Blurred => {
+            let Some(cam) = plan.facecam else {
+                return (false, fit);
+            };
+            let face_w = even_dim(720.0 * facecam_overlay_width(cam));
+            let margin = ((720.0_f64 * 0.03).round() as i64).max(0);
+            let overlay_x = if cam.0 >= 0.5 {
+                format!("main_w-overlay_w-{margin}")
+            } else {
+                format!("{margin}")
+            };
+            let overlay_y = if cam.1 >= 0.5 {
+                format!("main_h-overlay_h-{margin}")
+            } else {
+                format!("{margin}")
+            };
+            // Letterboxed full-frame gameplay — preserve natural proportions (no cover over-zoom).
+            (
+                true,
+                format!(
+                    "[0:v]split=2[base][cam];[base]{fit}[game];[cam]{},scale={face_w}:-2,setsar=1[face];[game][face]overlay=x={overlay_x}:y={overlay_y}:format=auto[vout]",
+                    ratio_crop(cam)
+                ),
+            )
+        }
+    }
+}
+
+fn caption_drawtext(
+    font: &Path,
+    text_path: &Path,
+    start_ms: u64,
+    end_ms: u64,
+) -> String {
+    let start = start_ms as f64 / 1000.0;
+    let end = end_ms as f64 / 1000.0;
+    format!(
+        "drawtext=fontfile={}:textfile={}:expansion=none:fontsize=42:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-text_h-200:enable='between(t\\,{start:.3}\\,{end:.3})'",
+        escape_filter_path(font),
+        escape_filter_path(text_path),
+    )
+}
+
+fn write_caption_files(
+    captions: &[ShortCaption],
+    vertical: bool,
+    scratch: &Path,
+) -> Result<Vec<(usize, std::path::PathBuf)>, MediaError> {
+    let mut written = Vec::new();
+    for (index, caption) in captions.iter().enumerate() {
+        if caption.end_ms <= caption.start_ms || caption.text.trim().is_empty() {
+            continue;
+        }
+        let text_path = scratch.join(format!(
+            "cap-{index}-{}.txt",
+            if vertical { "v" } else { "h" }
+        ));
+        fs::write(&text_path, caption.text.trim())
+            .map_err(|err| MediaError::Message(err.to_string()))?;
+        written.push((index, text_path));
+    }
+    Ok(written)
+}
+
+fn build_short_filters(
+    captions: &[ShortCaption],
+    vertical: bool,
+    scratch: &Path,
+    plan: Option<&VerticalShortPlan>,
+) -> Result<(bool, String, Option<String>), MediaError> {
+    let font = caption_font();
+    let caption_files = if font.is_some() {
+        write_caption_files(captions, vertical, scratch)?
+    } else {
+        Vec::new()
+    };
+    if !vertical {
+        let mut parts = Vec::new();
+        if let Some(font) = font.as_ref() {
+            for (index, path) in &caption_files {
+                let caption = &captions[*index];
+                parts.push(caption_drawtext(font, path, caption.start_ms, caption.end_ms));
+            }
+        }
+        return Ok((false, parts.join(","), None));
+    }
+    let active = plan.cloned().unwrap_or_default();
+    let (complex, video) = vertical_video_filters(&active);
+    if !complex {
+        let mut parts = vec![video];
+        if let Some(font) = font.as_ref() {
+            for (index, path) in &caption_files {
+                let caption = &captions[*index];
+                parts.push(caption_drawtext(font, path, caption.start_ms, caption.end_ms));
+            }
+        }
+        return Ok((false, parts.join(","), None));
+    }
+    let mut chain = video;
+    let mut label = "vout".to_string();
+    if let Some(font) = font.as_ref() {
+        for (cap_i, (index, path)) in caption_files.iter().enumerate() {
+            let caption = &captions[*index];
+            let next = format!("vcap{cap_i}");
+            chain.push(';');
+            chain.push_str(&format!(
+                "[{label}]{}[{next}]",
+                caption_drawtext(font, path, caption.start_ms, caption.end_ms)
+            ));
+            label = next;
+        }
+    }
+    let map_label = if label == "vout" {
+        "vout".to_string()
+    } else {
+        chain.push_str(&format!(";[{label}]format=yuv420p[vout]"));
+        "vout".to_string()
+    };
+    Ok((true, chain, Some(map_label)))
+}
+
+fn encode_short_variant(
+    engine: &FfmpegMediaEngine,
+    segments: &[RenderSegment],
+    captions: &[ShortCaption],
+    vertical: bool,
+    output: &Path,
+    has_audio: bool,
+    scratch: &Path,
+    shared: Option<&ShortSource>,
+    progress: &mut dyn FnMut(f64),
+    plan: Option<&VerticalShortPlan>,
+) -> Result<(), MediaError> {
+    let owned = match shared {
+        Some(_) => None,
+        None => Some(prepare_short_source(engine, segments, has_audio, scratch, progress)?),
+    };
+    let source = shared.or(owned.as_ref()).expect("short source");
+    let (filter_complex, filters, map_label) =
+        build_short_filters(captions, vertical, scratch, plan)?;
+    // Always re-encode through the Director playback path so finished shorts
+    // open without a separate Prepare Playback click.
+    let mut args = short_input_args(source);
+    if !filters.is_empty() {
+        if filter_complex {
+            args.push("-filter_complex".into());
+            args.push(filters);
+            args.push("-map".into());
+            args.push(format!("[{}]", map_label.unwrap_or_else(|| "vout".into())));
+            if has_audio {
+                args.push("-map".into());
+                args.push("0:a?".into());
+            }
+        } else {
+            args.push("-vf".into());
+            args.push(filters);
+        }
+    }
+    args.extend(playback_encode_args(has_audio));
+    args.push(output.display().to_string());
+    run_ffmpeg(&args, short_duration_ms(segments), progress)
+}
+
+/// Playback-compatible encode shared with Director proxies.
+/// Windows uses Media Foundation H.264; elsewhere keeps LGPL mpeg4+AAC.
+fn playback_encode_args(has_audio: bool) -> Vec<String> {
+    if cfg!(windows) {
+        let mut args = vec![
+            "-c:v".into(),
+            "h264_mf".into(),
+            "-b:v".into(),
+            "4M".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+        ];
+        if has_audio {
+            args.extend([
+                "-c:a".into(),
+                AUDIO_CODEC.into(),
+                "-b:a".into(),
+                "128k".into(),
+            ]);
+        } else {
+            args.push("-an".into());
+        }
+        return args;
+    }
+    let mut args = encode_args(has_audio, 5);
+    args.extend(["-movflags".into(), "+faststart".into()]);
     args
 }
 
@@ -775,15 +1326,26 @@ fn run_ffmpeg(
         "-nostats".into(),
     ];
     command_args.extend(args.iter().cloned());
-    let mut child = Command::new("ffmpeg")
+    let mut ffmpeg_cmd = Command::new("ffmpeg");
+    ffmpeg_cmd
         .args(&command_args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::win_cmd::apply_create_no_window(&mut ffmpeg_cmd);
+    let mut child = ffmpeg_cmd
         .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     let pid = child.id();
-    crate::sidecar::register_external_worker(pid);
+    if let Err(err) = crate::sidecar::register_external_worker(pid) {
+        terminate_ffmpeg(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::guard::record_containment_failure(&err);
+        return Err(MediaError::Message(format!(
+            "Tippy Guard refused ffmpeg — containment unverified ({err})"
+        )));
+    }
     let stdout = child
         .stdout
         .take()
@@ -840,12 +1402,14 @@ fn terminate_ffmpeg(pid: u32) {
     #[cfg(windows)]
     if let Ok(root) = std::env::var("SystemRoot") {
         let taskkill = std::path::Path::new(&root).join("System32").join("taskkill.exe");
-        let _ = Command::new(taskkill)
+        let mut kill_cmd = Command::new(taskkill);
+        kill_cmd
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        crate::win_cmd::apply_create_no_window(&mut kill_cmd);
+        let _ = kill_cmd.status();
     }
     #[cfg(unix)]
     {
@@ -958,15 +1522,26 @@ fn ffmpeg_stderr(args: &[String]) -> Result<String, MediaError> {
         ffmpeg_thread_limit().to_string(),
     ];
     command_args.extend(args.iter().cloned());
-    let mut child = Command::new("ffmpeg")
+    let mut ffmpeg_cmd = Command::new("ffmpeg");
+    ffmpeg_cmd
         .args(&command_args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::win_cmd::apply_create_no_window(&mut ffmpeg_cmd);
+    let mut child = ffmpeg_cmd
         .spawn()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     let pid = child.id();
-    crate::sidecar::register_external_worker(pid);
+    if let Err(err) = crate::sidecar::register_external_worker(pid) {
+        terminate_ffmpeg(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::guard::record_containment_failure(&err);
+        return Err(MediaError::Message(format!(
+            "Tippy Guard refused ffmpeg — containment unverified ({err})"
+        )));
+    }
     let stderr = child.stderr.take();
     let status = child.wait().map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     crate::sidecar::unregister_external_worker(pid);
@@ -1078,11 +1653,12 @@ fn seconds_token(value: &str) -> u64 {
 }
 
 fn binary_ok(name: &str) -> bool {
-    Command::new(name)
-        .arg("-version")
+    let mut cmd = Command::new(name);
+    cmd.arg("-version")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stderr(Stdio::null());
+    crate::win_cmd::apply_create_no_window(&mut cmd);
+    cmd.status()
         .map(|status| status.success())
         .unwrap_or(false)
 }
@@ -1119,7 +1695,8 @@ pub fn render_color_bars(output: &Path) -> Result<(), MediaError> {
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|err| MediaError::Message(err.to_string()))?;
     }
-    let status = Command::new("ffmpeg")
+    let mut bars_cmd = Command::new("ffmpeg");
+    bars_cmd
         .args([
             "-y",
             "-f",
@@ -1140,7 +1717,9 @@ pub fn render_color_bars(output: &Path) -> Result<(), MediaError> {
         ])
         .arg(output)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    crate::win_cmd::apply_create_no_window(&mut bars_cmd);
+    let status = bars_cmd
         .status()
         .map_err(|err| MediaError::Ffmpeg(err.to_string()))?;
     if status.success() {
@@ -1189,6 +1768,60 @@ pub fn write_pcm16_wav(path: &Path, samples: &[i16]) -> Result<(), MediaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_default_is_fitted_not_center_crop() {
+        let plan = VerticalShortPlan::default();
+        let (complex, filter) = vertical_video_filters(&plan);
+        assert!(!complex);
+        assert!(filter.contains("force_original_aspect_ratio=decrease"));
+        assert!(filter.contains("pad=720:1280"));
+        assert!(!filter.contains("force_original_aspect_ratio=increase"));
+    }
+
+    #[test]
+    fn vertical_facecam_layouts_keep_overlay_and_forbid_bare_center_crop() {
+        let top_right = VerticalShortPlan {
+            layout: VerticalShortLayout::Reaction,
+            facecam: Some((0.5, 0.0, 0.5, 0.5)),
+            gameplay: Some((0.0, 0.0, 0.5, 1.0)),
+        };
+        let (complex, filter) = vertical_video_filters(&top_right);
+        assert!(complex);
+        // Reaction uses ~35/65 split, not face-fill blur.
+        assert!(filter.contains("vstack=inputs=2"));
+        assert!(filter.contains("scale=720:448"));
+        assert!(filter.contains("scale=720:832"));
+        let top_left = VerticalShortPlan {
+            layout: VerticalShortLayout::GameplayFacecam,
+            facecam: Some((0.0, 0.0, 0.28, 0.28)),
+            gameplay: Some((0.5, 0.0, 0.5, 1.0)),
+        };
+        let (_, gameplay) = vertical_video_filters(&top_left);
+        assert!(gameplay.contains("split=2"));
+        assert!(gameplay.contains("overlay"));
+        // Overlay width in 35–50% band; letterboxed full-frame gameplay (no cover over-zoom).
+        assert!(gameplay.contains("scale=302:-2") || gameplay.contains("scale=300:-2"));
+        assert!(gameplay.contains("force_original_aspect_ratio=decrease"));
+        assert!(gameplay.contains("pad=720:1280"));
+        assert!(!gameplay.contains("crop=iw*0.500000"));
+        let none = VerticalShortPlan {
+            layout: VerticalShortLayout::Fitted,
+            facecam: None,
+            gameplay: None,
+        };
+        let (_, fitted) = vertical_video_filters(&none);
+        assert_eq!(fitted, fitted_vertical_vf());
+    }
+
+    #[test]
+    fn facecam_overlay_width_stays_within_gameplay_band() {
+        assert!((facecam_overlay_width((0.7, 0.0, 0.18, 0.2)) - 0.46).abs() < 0.001);
+        assert!((facecam_overlay_width((0.6, 0.0, 0.3, 0.3)) - 0.42).abs() < 0.001);
+        assert!((facecam_overlay_width((0.5, 0.0, 0.45, 0.4)) - 0.38).abs() < 0.001);
+        let width = facecam_overlay_width((0.7, 0.0, 0.25, 0.25));
+        assert!(width >= 0.35 && width <= 0.5);
+    }
 
     #[test]
     fn encoder_args_stay_on_the_lgpl_path() {
@@ -1281,7 +1914,7 @@ mod tests {
     }
 
     #[test]
-    fn vertical_short_is_mpeg4_aac_and_portrait() {
+    fn vertical_short_is_playback_compatible_and_portrait() {
         let status = FfmpegMediaEngine::status();
         assert!(status.ready, "{}", status.message);
         let dir =
@@ -1310,12 +1943,56 @@ mod tests {
             )
             .unwrap();
         let probe = engine.probe(&output).unwrap();
-        assert_eq!(probe.video_codec, "mpeg4");
+        let expected_codec = if cfg!(windows) { "h264" } else { "mpeg4" };
+        assert_eq!(probe.video_codec, expected_codec);
         assert_eq!(probe.audio_codec, "aac");
         assert_eq!(probe.width, 720);
         assert_eq!(probe.height, 1280);
         assert!(probe.duration_ms > 400);
         assert!(output.metadata().unwrap().len() > 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn horizontal_and_vertical_shorts_share_duration() {
+        let status = FfmpegMediaEngine::status();
+        assert!(status.ready, "{}", status.message);
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-short-sync-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("bars.mp4");
+        render_color_bars(&source).unwrap();
+        let engine = FfmpegMediaEngine;
+        let captions = [ShortCaption {
+            start_ms: 100,
+            end_ms: 900,
+            text: "Shared edit".into(),
+        }];
+        let segments = [RenderSegment {
+            path: source.clone(),
+            start_ms: 0,
+            end_ms: 1_200,
+        }];
+        let horizontal = dir.join("horizontal.mp4");
+        let vertical = dir.join("vertical.mp4");
+        engine
+            .render_short(&segments, &captions, false, &horizontal, true, &mut |_| {})
+            .unwrap();
+        engine
+            .render_short(&segments, &captions, true, &vertical, true, &mut |_| {})
+            .unwrap();
+        let h = engine.probe(&horizontal).unwrap();
+        let v = engine.probe(&vertical).unwrap();
+        let expected_codec = if cfg!(windows) { "h264" } else { "mpeg4" };
+        assert_eq!(h.video_codec, expected_codec);
+        assert_eq!(v.video_codec, expected_codec);
+        assert_eq!(h.audio_codec, "aac");
+        assert_eq!(v.audio_codec, "aac");
+        assert!((h.duration_ms as i64 - v.duration_ms as i64).abs() < 250);
+        assert_eq!(v.width, 720);
+        assert_eq!(v.height, 1280);
         let _ = fs::remove_dir_all(dir);
     }
 

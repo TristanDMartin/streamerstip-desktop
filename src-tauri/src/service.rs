@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -20,9 +20,10 @@ use crate::project::{
     SequenceClip,
 };
 use crate::runtime::{
-    derived_dir, record_action, record_version, refresh_dependency_states, BusEvent, CostEntry,
-    CostMeter, Orchestrator, TaskNode,
+    cancel_all_inflight_jobs, derived_dir, record_action, record_version, refresh_dependency_states,
+    BusEvent, CostEntry, CostMeter, Orchestrator, TaskNode,
 };
+use crate::sidecar::{self, ProcessKillResult};
 use crate::speech::SpeechEngine;
 
 pub struct AppState {
@@ -37,6 +38,8 @@ pub struct AppState {
     pub pauses: Mutex<HashSet<String>>,
     pub preview_origin: String,
     pub speech: Box<dyn SpeechEngine>,
+    /// Cached ffmpeg/ffprobe probe so startup/app_meta does not re-spawn binaries.
+    engine_status_cache: OnceLock<EngineStatus>,
 }
 
 impl AppState {
@@ -46,6 +49,11 @@ impl AppState {
         speech: Box<dyn SpeechEngine>,
     ) -> DesktopResult<Self> {
         std::fs::create_dir_all(&root)?;
+        #[cfg(test)]
+        {
+            let _lock = crate::guard::canonical_session_test_lock();
+            crate::guard::reset_canonical_session_for_test();
+        }
         crate::guard::set_runtime_data_dir(root.clone());
         let store = ProjectStore::new(root.clone())?;
         let library = LibraryStore::open(&root)?;
@@ -86,11 +94,14 @@ impl AppState {
             pauses: Mutex::new(HashSet::new()),
             preview_origin: String::new(),
             speech,
+            engine_status_cache: OnceLock::new(),
         })
     }
 
     pub fn engine_status(&self) -> EngineStatus {
-        self.engine.availability()
+        self.engine_status_cache
+            .get_or_init(|| self.engine.availability())
+            .clone()
     }
 }
 
@@ -114,6 +125,53 @@ pub struct Workspace {
     pub jobs: Vec<JobListItem>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShutdownCancelReport {
+    pub projects_settled: usize,
+    pub kills: Vec<ProcessKillResult>,
+    pub workers_alive_after: bool,
+}
+
+/// Production quit/close: flip cancel flags, SIGTERM/Job-Object-kill children, Cancel every
+/// in-flight job so Tippy Activity cannot show "working on your content" after relaunch.
+pub fn shutdown_cancel_all_work(state: &AppState) -> DesktopResult<ShutdownCancelReport> {
+    if let Ok(cancels) = state.cancels.lock() {
+        for flag in cancels.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    let kills = sidecar::emergency_stop_all();
+    let ids = lock(&state.store).list_ids()?;
+    let mut projects = Vec::new();
+    for id in &ids {
+        if let Ok(project) = lock(&state.store).load_project(id) {
+            projects.push(project);
+        }
+    }
+    let projects_settled = cancel_all_inflight_jobs(&mut projects);
+    {
+        let store = lock(&state.store);
+        for project in &projects {
+            store.save_project(project, true)?;
+        }
+    }
+    let workers_alive_after = sidecar::any_worker_alive();
+    log_line(
+        &state.log_path,
+        "info",
+        &format!(
+            "shutdown_cancel_all_work projects={projects_settled} kills={} workers_alive={workers_alive_after}",
+            kills.len()
+        ),
+    );
+    Ok(ShutdownCancelReport {
+        projects_settled,
+        kills,
+        workers_alive_after,
+    })
+}
+
 pub fn recover_all(state: &AppState) -> Vec<String> {
     let ids = match lock(&state.store).list_ids() {
         Ok(ids) => ids,
@@ -125,7 +183,7 @@ pub fn recover_all(state: &AppState) -> Vec<String> {
     let mut recovered = Vec::new();
     for id in ids {
         match lock(&state.store).recover_on_launch(&id) {
-            Ok(project) => {
+            Ok((project, settled)) if settled => {
                 log_line(
                     &state.log_path,
                     "info",
@@ -133,6 +191,7 @@ pub fn recover_all(state: &AppState) -> Vec<String> {
                 );
                 recovered.push(id);
             }
+            Ok(_) => {}
             Err(err) => log_line(&state.log_path, "error", &format!("{id}: {err}")),
         }
     }
@@ -217,17 +276,47 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
             source.display()
         )));
     }
+    let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
+    // Off-UI (spawn_blocking): prefer watchdog cache; live-probe only when empty/stale
+    // so unit tests and early import still get commit telemetry (fail-closed otherwise).
+    let host = {
+        let cached = crate::resources::cached_host_metrics();
+        if cached.memory_measured {
+            cached
+        } else {
+            crate::resources::read_host_metrics()
+        }
+    };
+    let commit_gate = crate::resources::commit_headroom_allows(source_bytes, &host);
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
     let media_id = append_video(&mut project, source);
-    record_version(&mut project, "Imported video");
-    let mut plan = crate::runtime::plan_import();
-    if state.flags.desktop_vod_intelligence {
-        plan.retain(|job| !matches!(job.action_id.as_str(), "transcribe_media" | "scout_moments"));
+    if let Some(media) = project
+        .media
+        .iter_mut()
+        .find(|media| media.media_id == media_id)
+    {
+        media.source_bytes = source_bytes;
     }
+    record_version(&mut project, "Imported video");
+    // Milestone 1: import is media foundation only (probe + thumbnail). AI analysis is explicit.
+    let plan = crate::runtime::plan_import_media_only();
     Orchestrator.enqueue(&mut project, &media_id, &plan);
-    // Hold full-file discovery until probe + Tippy Guard resource admission.
-    let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
+    if let Err(reason) = &commit_gate {
+        // >=8GB + insufficient commit headroom: sticky cancel (no Retry/Resume affordance).
+        // Smaller files still pause so the creator can resume when headroom returns.
+        if source_bytes >= crate::resources::HEAVY_MEDIA_BYTES {
+            let _ = cancel_jobs_forbidden_oversized(&mut project);
+            log_line(
+                &state.log_path,
+                "warn",
+                &format!("{reason}; sticky-cancelled as forbidden oversized"),
+            );
+        } else {
+            let _ = crate::runtime::pause_all_jobs_for_commit_headroom(&mut project, reason);
+            log_line(&state.log_path, "warn", reason);
+        }
+    }
     store.save_project(&project, true)?;
     let project_id = project.project_id.clone();
     drop(store);
@@ -235,8 +324,256 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     log_line(
         &state.log_path,
         "info",
-        &format!("imported {} into {}", source.display(), project.project_id),
+        &format!(
+            "imported {} into {} source_bytes={source_bytes} commit_gate={} plan=media_only",
+            source.display(),
+            project.project_id,
+            if commit_gate.is_ok() { "ok" } else { "deferred" }
+        ),
     );
+    Ok(project)
+}
+
+/// Explicit AI analysis after media-only import. One pipeline only (canonical XOR Scout).
+pub fn start_media_analysis(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Project> {
+    if let Some(reason) = crate::canonical::refuse_scout_fallback(&state.flags) {
+        return Err(DesktopError::Message(format!(
+            "Canonical intelligence blocked (no Scout fallback): {reason}"
+        )));
+    }
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    if !project.media.iter().any(|media| media.media_id == media_id) {
+        return Err(DesktopError::Message(
+            "that video is not in the project".into(),
+        ));
+    }
+    refuse_if_job_restart_forbidden(&project, media_id)?;
+    let already_analyzing = project.jobs.iter().any(|job| {
+        job.media_id == media_id
+            && crate::runtime::is_intensive_discovery(&job.job_type)
+            && matches!(
+                job.job_type.as_str(),
+                "extract_audio"
+                    | "transcribe_media"
+                    | "scout_moments"
+                    | "canonical_vod_job"
+                    | "detect_scenes"
+                    | "detect_silence"
+            )
+            && !job.state.is_terminal()
+    });
+    if already_analyzing {
+        return Ok(project);
+    }
+    let mut plan = if crate::canonical::uses_canonical_import(&state.flags) {
+        let ready = crate::canonical::readiness(&state.flags);
+        if !ready.can_run {
+            return Err(DesktopError::Message(format!(
+                "Canonical intelligence is not runnable: {}",
+                ready.reasons.join("; ")
+            )));
+        }
+        crate::guard::admit_media_spawn("canonical_vod_job").map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused analysis (no Scout fallback): {err}"
+            ))
+        })?;
+        crate::runtime::plan_import_canonical()
+    } else {
+        crate::guard::admit_media_spawn("scout_moments").map_err(|err| {
+            DesktopError::Message(format!("Tippy Guard refused analysis: {err}"))
+        })?;
+        crate::runtime::plan_import()
+    };
+    // Media-only import may already have completed probe/thumb — do not re-enqueue.
+    plan.retain(|node| {
+        if !matches!(node.action_id.as_str(), "probe_media" | "create_thumbnail") {
+            return true;
+        }
+        !project.jobs.iter().any(|job| {
+            job.media_id == media_id
+                && job.job_type == node.action_id
+                && job.state == JobState::Completed
+        })
+    });
+    debug_assert!(
+        !(crate::runtime::plan_has_scout(&plan) && crate::runtime::plan_has_canonical(&plan))
+    );
+    Orchestrator.enqueue(&mut project, media_id, &plan);
+    let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
+    // Media-only import may already have completed probe — admit discovery now
+    // so analysis does not wait forever for a second probe event.
+    if let Some(duration_ms) = project
+        .media
+        .iter()
+        .find(|media| media.media_id == media_id)
+        .and_then(|media| media.probe.as_ref())
+        .map(|probe| probe.duration_ms)
+    {
+        let root = store.root().to_path_buf();
+        let guard = crate::guard::snapshot_dto(&crate::guard::load_state(&root));
+        let memory = {
+            let cached = crate::resources::cached_host_metrics();
+            if cached.memory_measured {
+                cached.memory_percent
+            } else {
+                crate::resources::read_host_metrics().memory_percent
+            }
+        };
+        let _ = crate::runtime::admit_discovery_after_probe(
+            &mut project,
+            duration_ms,
+            memory,
+            guard.intensive_blocked || !guard.processing_allowed,
+            &guard.profile,
+        );
+    }
+    record_version(&mut project, "Started media analysis");
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+/// Guard-admitted bounded preview window for heavy sources (not full-length proxy).
+/// `start_ms` is the desired source timeline position to cover (window starts nearby).
+pub fn request_preview_window(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+    start_ms: Option<u64>,
+) -> DesktopResult<Project> {
+    crate::guard::admit_media_spawn("create_preview_window").map_err(|err| {
+        DesktopError::Message(format!("Tippy Guard refused preview window: {err}"))
+    })?;
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    // Sticky forbidden-oversized only — Guard-admitted bounded windows remain allowed for >=8GB.
+    refuse_if_sticky_forbid_restart(&project, media_id)?;
+    let duration_ms = project
+        .media
+        .iter()
+        .find(|media| media.media_id == media_id)
+        .and_then(|media| media.probe.as_ref().map(|probe| probe.duration_ms))
+        .unwrap_or(0);
+    let target_ms = start_ms.unwrap_or(0);
+    let aligned = align_preview_window_start(target_ms, duration_ms);
+    let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(duration_ms.max(1_000));
+    {
+        let media = project
+            .media
+            .iter_mut()
+            .find(|media| media.media_id == media_id)
+            .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+        let covers = media
+            .preview_path
+            .as_ref()
+            .is_some_and(|path| Path::new(path).is_file())
+            && target_ms >= media.preview_window_start_ms
+            && target_ms < media.preview_window_start_ms.saturating_add(window_ms);
+        if covers {
+            return Ok(project);
+        }
+        if let Some(path) = media.preview_path.as_ref() {
+            let _ = std::fs::remove_file(path);
+        }
+        media.preview_path = None;
+        media.preview_window_start_ms = aligned;
+    }
+    let already = project.jobs.iter().any(|job| {
+        job.media_id == media_id
+            && job.job_type == "create_preview_window"
+            && !job.state.is_terminal()
+    });
+    if !already {
+        Orchestrator.enqueue(
+            &mut project,
+            media_id,
+            &crate::runtime::plan_preview_window_on_demand(),
+        );
+    }
+    record_version(&mut project, "Requested preview window");
+    store.save_project(&project, true)?;
+    Ok(project)
+}
+
+fn align_preview_window_start(target_ms: u64, duration_ms: u64) -> u64 {
+    let window = crate::runtime::PREVIEW_WINDOW_MS.min(duration_ms.max(1_000));
+    if duration_ms <= window {
+        return 0;
+    }
+    target_ms.min(duration_ms.saturating_sub(window))
+}
+
+#[cfg(test)]
+mod preview_window_align_tests {
+    use super::align_preview_window_start;
+    use crate::runtime::PREVIEW_WINDOW_MS;
+
+    #[test]
+    fn short_media_aligns_to_zero() {
+        assert_eq!(align_preview_window_start(5_000, 60_000), 0);
+    }
+
+    #[test]
+    fn long_media_clamps_near_end() {
+        let duration = 7_609_115;
+        let start = align_preview_window_start(7_500_000, duration);
+        assert_eq!(start, duration - PREVIEW_WINDOW_MS);
+    }
+}
+
+#[cfg(test)]
+mod restart_forbid_tests {
+    use super::{job_message_forbids_restart, FORBIDDEN_OVERSIZED_MESSAGE};
+
+    #[test]
+    fn sticky_forbidden_copy_is_detected() {
+        assert!(job_message_forbids_restart(FORBIDDEN_OVERSIZED_MESSAGE, &None));
+        assert!(job_message_forbids_restart(
+            "This recording is too large to retry. Tippy will not reopen or process it.",
+            &None
+        ));
+        assert!(!job_message_forbids_restart("preview window encode failed", &None));
+    }
+}
+
+/// Guard-admitted full/compatible proxy — never auto-started for heavy sources.
+pub fn request_playback_proxy(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Project> {
+    crate::guard::admit_media_spawn("create_proxy").map_err(|err| {
+        DesktopError::Message(format!("Tippy Guard refused playback proxy: {err}"))
+    })?;
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    // Full proxy never for sticky-forbidden or >=8GB originals.
+    refuse_if_job_restart_forbidden(&project, media_id)?;
+    let media = project
+        .media
+        .iter()
+        .find(|media| media.media_id == media_id)
+        .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+    if media.proxy_path.as_ref().is_some_and(|path| Path::new(path).is_file()) {
+        return Ok(project);
+    }
+    let already = project.jobs.iter().any(|job| {
+        job.media_id == media_id && job.job_type == "create_proxy" && !job.state.is_terminal()
+    });
+    if !already {
+        Orchestrator.enqueue(
+            &mut project,
+            media_id,
+            &crate::runtime::plan_proxy_on_demand(),
+        );
+    }
+    record_version(&mut project, "Requested playback proxy");
+    store.save_project(&project, true)?;
     Ok(project)
 }
 
@@ -246,6 +583,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "video.mp4".into());
+    let source_bytes = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
     project.media.push(MediaAsset {
         media_id: media_id.clone(),
         original_path: source.display().to_string(),
@@ -253,9 +591,12 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         proxy_path: None,
         audio_path: None,
         thumbnail_path: None,
+        preview_path: None,
+        preview_window_start_ms: 0,
         waveform: Vec::new(),
         probe: None,
         imported_at: now_iso(),
+        source_bytes,
         scenes: Vec::new(),
         silences: Vec::new(),
     });
@@ -493,6 +834,36 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
             "that task is not in the project".into(),
         ));
     };
+    let job_type = project.jobs[index].job_type.clone();
+    let media_id = project.jobs[index].media_id.clone();
+    refuse_if_job_restart_forbidden(&project, &media_id).map_err(|err| {
+        DesktopError::Message(
+            err.to_string()
+                .replace("too large to retry", "too large to resume"),
+        )
+    })?;
+    // User authorization is the resume click; Guard admission is still required.
+    // Never treat resume as an auto-restart after emergency/crash.
+    if crate::runtime::is_intensive_discovery(&job_type) {
+        let data_dir = store.root().to_path_buf();
+        let snap = crate::guard::snapshot_dto(&crate::guard::load_state(&data_dir));
+        if snap.emergency_active {
+            return Err(DesktopError::Message(
+                "Tippy Guard emergency is still active. Clear the emergency lock before resuming intensive work."
+                    .into(),
+            ));
+        }
+        if snap.restart_loop_blocked {
+            return Err(DesktopError::Message(
+                "Tippy Guard restart-loop lock is active. Intensive resume is blocked.".into(),
+            ));
+        }
+        crate::guard::admit_media_spawn(&job_type).map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused resume until resources clear: {err}"
+            ))
+        })?;
+    }
     let dependencies_met = crate::jobs::dependencies_satisfied(&project.jobs, &project.jobs[index]);
     if !crate::team::mark_resumed(&mut project.jobs[index], dependencies_met) {
         return Ok(project);
@@ -503,6 +874,79 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
     Ok(project)
 }
 
+const FORBIDDEN_OVERSIZED_MESSAGE: &str =
+    "Cancelled — forbidden oversized recording; do not retry.";
+
+fn media_source_bytes(media: &MediaAsset) -> u64 {
+    if media.source_bytes > 0 {
+        media.source_bytes
+    } else {
+        std::fs::metadata(&media.original_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    }
+}
+
+fn job_message_forbids_restart(message: &str, error: &Option<String>) -> bool {
+    let mut text = message.to_ascii_lowercase();
+    if let Some(err) = error {
+        text.push(' ');
+        text.push_str(&err.to_ascii_lowercase());
+    }
+    text.contains("do not retry")
+        || text.contains("forbidden oversized")
+        || text.contains("too large to retry")
+        || text.contains("too large to resume")
+        || text.contains("will not reopen or process")
+}
+
+fn media_has_sticky_forbid_restart(project: &Project, media_id: &str) -> bool {
+    project.jobs.iter().any(|job| {
+        job.media_id == media_id && job_message_forbids_restart(&job.message, &job.error)
+    })
+}
+
+fn media_bytes_forbid_job_restart(project: &Project, media_id: &str) -> bool {
+    project
+        .media
+        .iter()
+        .find(|item| item.media_id == media_id)
+        .is_some_and(|media| media_source_bytes(media) >= crate::resources::HEAVY_MEDIA_BYTES)
+}
+
+fn refuse_if_job_restart_forbidden(project: &Project, media_id: &str) -> DesktopResult<()> {
+    if media_has_sticky_forbid_restart(project, media_id) || media_bytes_forbid_job_restart(project, media_id)
+    {
+        return Err(DesktopError::Message(
+            "This recording is too large to retry. Tippy will not reopen or process it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_if_sticky_forbid_restart(project: &Project, media_id: &str) -> DesktopResult<()> {
+    if media_has_sticky_forbid_restart(project, media_id) {
+        return Err(DesktopError::Message(
+            "This recording is too large to retry. Tippy will not reopen or process it.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn cancel_jobs_forbidden_oversized(project: &mut Project) -> bool {
+    let mut changed = false;
+    for job in &mut project.jobs {
+        if job.state.is_terminal() {
+            continue;
+        }
+        job.state = JobState::Cancelled;
+        job.error = None;
+        job.message = FORBIDDEN_OVERSIZED_MESSAGE.into();
+        changed = true;
+    }
+    changed
+}
+
 pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
@@ -511,6 +955,15 @@ pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRes
             "that task is not in the project".into(),
         ));
     };
+    // Fail closed: never retry work against a forbidden oversized source (ED-031).
+    // Metadata/stat only — do not open or decode the media.
+    let media_id = project.jobs[index].media_id.clone();
+    refuse_if_job_restart_forbidden(&project, &media_id)?;
+    if job_message_forbids_restart(&project.jobs[index].message, &project.jobs[index].error) {
+        return Err(DesktopError::Message(
+            "This recording is too large to retry. Tippy will not reopen or process it.".into(),
+        ));
+    }
     if !crate::team::mark_retried(&mut project.jobs[index]) {
         return Ok(project);
     }
@@ -715,16 +1168,21 @@ fn execute(
     match claimed.job_type.as_str() {
         "probe_media" => {
             // Reuse a valid prior probe for the same media to avoid repeated ffprobe I/O.
-            if let Ok(project) = lock(&state.store).load_project(project_id) {
-                if let Some(existing) = project
-                    .media
-                    .iter()
-                    .find(|media| media.media_id == claimed.media_id)
-                    .and_then(|media| media.probe.clone())
-                {
-                    report(1.0);
-                    return Ok(Execution::Probe(existing));
-                }
+            // Drop the store lock before report() — holding it across report deadlocks
+            // (report re-locks the same Mutex; if-let temporaries live for the whole block).
+            let existing = lock(&state.store)
+                .load_project(project_id)
+                .ok()
+                .and_then(|project| {
+                    project
+                        .media
+                        .iter()
+                        .find(|media| media.media_id == claimed.media_id)
+                        .and_then(|media| media.probe.clone())
+                });
+            if let Some(existing) = existing {
+                report(1.0);
+                return Ok(Execution::Probe(existing));
             }
             let probe = state
                 .engine
@@ -750,6 +1208,38 @@ fn execute(
                 )
                 .map_err(|err| err.to_string())?;
             Ok(Execution::Proxy(output))
+        }
+        "create_preview_window" => {
+            let output = folder.join("preview_window.mp4");
+            let start_ms = lock(&state.store)
+                .load_project(project_id)
+                .ok()
+                .and_then(|project| {
+                    project
+                        .media
+                        .iter()
+                        .find(|media| media.media_id == claimed.media_id)
+                        .map(|media| media.preview_window_start_ms)
+                })
+                .unwrap_or(0);
+            let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(claimed.duration_ms.max(1_000));
+            let start_ms = align_preview_window_start(start_ms, claimed.duration_ms);
+            if output.is_file() {
+                // Stale file from a different offset — rebuild.
+                let _ = std::fs::remove_file(&output);
+            }
+            state
+                .engine
+                .create_preview_window(
+                    &claimed.input,
+                    &output,
+                    start_ms,
+                    window_ms,
+                    claimed.has_audio,
+                    &mut report,
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(Execution::PreviewWindow(output))
         }
         "extract_audio" => {
             if !claimed.has_audio {
@@ -848,6 +1338,14 @@ fn execute(
             )))
         }
         "scout_moments" => {
+            if crate::canonical::uses_canonical_import(&state.flags)
+                || crate::guard::canonical_scout_fallback_forbidden()
+            {
+                return Err(
+                    "Rust Moment Scout is disabled while canonical intelligence is required for this session; use the canonical scanner job."
+                        .into(),
+                );
+            }
             let material = load_scout_material(state, project_id, &claimed.media_id)?;
             let mut moments = crate::scout::rank_moments(&crate::scout::ScoutInput {
                 media_id: &claimed.media_id,
@@ -872,14 +1370,21 @@ fn execute(
             }
             Ok(Execution::Moments(moments))
         }
+        "canonical_vod_job" => {
+            run_canonical_vod_job(state, project_id, &claimed, folder, &mut report)
+        }
         "create_short" => {
             let built = build_short_sequences(state, project_id, &claimed.subject_id)?;
+            let mut original = built.original;
             let mut tippy = built.tippy;
-            let output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
-            render_current(state, claimed, &tippy, &output, &mut report)?;
-            tippy.preview_path = Some(output.display().to_string());
+            let original_output = folder.join(format!("short-{}.mp4", original.sequence_id));
+            let tippy_output = folder.join(format!("short-{}.mp4", tippy.sequence_id));
+            // Shared editorial clips: join once, then H.264 + captions per aspect.
+            render_short_pair(state, project_id, claimed, &original, &tippy, &original_output, &tippy_output, &mut report)?;
+            original.preview_path = Some(original_output.display().to_string());
+            tippy.preview_path = Some(tippy_output.display().to_string());
             report(1.0);
-            Ok(Execution::Shorts(vec![built.original, tippy]))
+            Ok(Execution::Shorts(vec![original, tippy]))
         }
         "refresh_short" => {
             let sequence = load_sequence(state, project_id, &claimed.subject_id)?;
@@ -969,6 +1474,7 @@ fn execute(
 enum Execution {
     Probe(ProbeInfo),
     Proxy(PathBuf),
+    PreviewWindow(PathBuf),
     Audio { path: Option<PathBuf>, peaks: Vec<f32> },
     Thumbnail(PathBuf),
     Scenes(Vec<crate::media::SceneSpan>),
@@ -1111,7 +1617,14 @@ fn finalize(
                 project.jobs[index].completed_at = Some(now_iso());
                 if let Some(duration_ms) = probed_duration {
                     let guard = crate::guard::snapshot_dto(&crate::guard::load_state(store.root()));
-                    let memory = crate::resources::read_host_metrics().memory_percent;
+                    let memory = {
+                        let cached = crate::resources::cached_host_metrics();
+                        if cached.memory_measured {
+                            cached.memory_percent
+                        } else {
+                            crate::resources::read_host_metrics().memory_percent
+                        }
+                    };
                     let profile = guard.profile.clone();
                     let admitted = crate::runtime::admit_discovery_after_probe(
                         &mut project,
@@ -1141,6 +1654,9 @@ fn finalize(
                 }
                 if claimed.job_type == "scout_moments" {
                     record_version(&mut project, "Scouted moments");
+                }
+                if claimed.job_type == "canonical_vod_job" {
+                    record_version(&mut project, "Canonical VOD intelligence");
                 }
                 if claimed.job_type == "create_short" {
                     record_version(&mut project, "Created a Short");
@@ -1244,6 +1760,16 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 media.proxy_path = Some(path.display().to_string());
             }
         }
+        Execution::PreviewWindow(path) => {
+            if let Some(media) = project
+                .media
+                .iter_mut()
+                .find(|item| item.media_id == media_id)
+            {
+                media.preview_path = Some(path.display().to_string());
+                // preview_window_start_ms was set when the window was requested.
+            }
+        }
         Execution::Audio { path, peaks } => {
             if let Some(media) = project
                 .media
@@ -1301,6 +1827,25 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                         .iter()
                         .any(|moment_id| moment_id == &sequence.moment_id)
             });
+            for sequence in &sequences {
+                let Some(path) = sequence.preview_path.as_ref() else {
+                    continue;
+                };
+                let already = project
+                    .exports
+                    .iter()
+                    .any(|export| export.path == *path);
+                if already {
+                    continue;
+                }
+                project.exports.push(ExportRecord {
+                    export_id: new_id("exp"),
+                    media_id: media_id.into(),
+                    path: path.clone(),
+                    created_at: now_iso(),
+                    sequence_id: sequence.sequence_id.clone(),
+                });
+            }
             project.sequences.extend(sequences);
         }
         Execution::Preview { sequence_id, path } => {
@@ -1385,12 +1930,14 @@ fn running_message(job_type: &str) -> &'static str {
     match job_type {
         "probe_media" => "Reading media",
         "create_proxy" => "Creating proxy",
+        "create_preview_window" => "Preparing preview window",
         "extract_audio" => "Building waveform",
         "create_thumbnail" => "Creating thumbnail",
         "detect_scenes" => "Detecting scenes",
         "detect_silence" => "Detecting silence",
         "transcribe_media" => "Transcribing",
         "scout_moments" => "Finding moments",
+        "canonical_vod_job" => "Canonical intelligence",
         "create_short" => "Making a Short",
         "refresh_short" => "Updating the Short",
         "export_short" => "Exporting a Short",
@@ -1420,6 +1967,108 @@ pub fn ingest_scanner_job(state: &AppState, job: &crate::scanner_library::Scanne
         .filter_map(|(id, path)| state.engine.probe(&path).ok()
             .map(|probe| (id, path.to_string_lossy().into_owned(), probe))).collect();
     lock(&state.library).ingest_scanner(&job.source.to_string_lossy(), rows, assets)
+}
+
+fn run_canonical_vod_job(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+    _folder: PathBuf,
+    report: &mut dyn FnMut(f64),
+) -> Result<Execution, String> {
+    let ready = crate::canonical::readiness(&state.flags);
+    if !ready.can_run {
+        return Err(format!(
+            "Canonical VOD intelligence is not ready: {}",
+            ready.reasons.join("; ")
+        ));
+    }
+    let cli = ready
+        .scanner_cli
+        .clone()
+        .ok_or_else(|| "scanner_cli_missing".to_string())?;
+    let store = lock(&state.store);
+    let project = store
+        .load_project(project_id)
+        .map_err(|err| err.to_string())?;
+    let owner = project.owner_id.clone();
+    let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, &claimed.media_id);
+    drop(store);
+    std::fs::create_dir_all(&out_dir).map_err(|err| err.to_string())?;
+    // Refuse concurrent Scout: import plan already excludes it; double-check live jobs.
+    {
+        let store = lock(&state.store);
+        let project = store
+            .load_project(project_id)
+            .map_err(|err| err.to_string())?;
+        let scout_live = project.jobs.iter().any(|job| {
+            !job.state.is_terminal()
+                && matches!(
+                    job.job_type.as_str(),
+                    "scout_moments" | "transcribe_media"
+                )
+        });
+        if scout_live {
+            return Err(
+                "Refusing canonical scanner while Rust Scout/transcription jobs are still active."
+                    .into(),
+            );
+        }
+    }
+    let args = crate::canonical::job_argv(
+        &cli,
+        Path::new(&claimed.input),
+        &out_dir,
+        &owner,
+        0,
+    );
+    // Guard admission happens inside sidecar::start for job.
+    let sidecar_id = crate::sidecar::start("node", &args)?;
+    report(0.05);
+    let cancel_key = claimed.job_id.clone();
+    let wait_id = sidecar_id.clone();
+    let wait_result = std::thread::spawn(move || crate::sidecar::wait(&wait_id));
+    while !wait_result.is_finished() {
+        if lock(&state.cancels)
+            .get(&cancel_key)
+            .map(|flag| flag.load(Ordering::Acquire))
+            .unwrap_or(false)
+        {
+            let _ = crate::sidecar::cancel(&sidecar_id);
+            let _ = wait_result.join();
+            return Err("Cancelled".into());
+        }
+        if crate::sidecar::progress(&sidecar_id).is_some() {
+            report(0.45);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    wait_result
+        .join()
+        .map_err(|_| "sidecar_failed".to_string())??;
+    report(0.85);
+    let scanner = crate::scanner_library::ScannerJob {
+        source: PathBuf::from(&claimed.input),
+        root: out_dir.clone(),
+        owner,
+        audio_track: 0,
+    };
+    ingest_scanner_job(state, &scanner).map_err(|err| err.to_string())?;
+    let rows = crate::scanner_library::load_encounters(&scanner).map_err(|err| err.to_string())?;
+    let moments = crate::canonical::moments_from_encounters(&claimed.media_id, &rows);
+    if let Some(segments) = crate::canonical::transcript_segments_from_scanner_work(&out_dir) {
+        let mut store = lock(&state.store);
+        let mut project = store
+            .load_project(project_id)
+            .map_err(|err| err.to_string())?;
+        project.transcript.media_id = claimed.media_id.clone();
+        project.transcript.segments = segments;
+        store
+            .save_project(&project, true)
+            .map_err(|err| err.to_string())?;
+    }
+    report(1.0);
+    Ok(Execution::Moments(moments))
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -1501,6 +2150,7 @@ fn run_director_worker(
         let mut command = std::process::Command::new("node");
         command.arg("--experimental-strip-types").arg(worker).arg(request)
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(stderr);
+        crate::win_cmd::apply_create_no_window(&mut command);
         #[cfg(unix)] {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
@@ -1780,7 +2430,8 @@ pub fn export_scanner_encounter(
     let transcript = job_dir.join("transcript.json");
     let transcript_arg = if transcript.is_file() { transcript.as_os_str() } else { std::ffi::OsStr::new("-") };
     // The scanner worker validates the local edit grant and transcript against the selected recording.
-    let result = std::process::Command::new("node")
+    let mut node_cmd = std::process::Command::new("node");
+    node_cmd
         .arg("--experimental-strip-types").arg(runner).arg(&item.source_path).arg(&out).arg(consent)
         .arg("-").arg("ffmpeg").arg("ffprobe").arg(&row.id).arg(&row.outcome)
         .arg(start.to_string()).arg(end.to_string()).arg(orientation)
@@ -1788,7 +2439,9 @@ pub fn export_scanner_encounter(
         .arg(if region.trim().is_empty() { "-" } else { region.trim() })
         .arg(row.audio_track.unwrap_or(0).to_string()).arg(transcript_arg)
         .env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1")
-        .stdin(std::process::Stdio::null()).output()?;
+        .stdin(std::process::Stdio::null());
+    crate::win_cmd::apply_create_no_window(&mut node_cmd);
+    let result = node_cmd.output()?;
     if !result.status.success() {
         let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
         return Err(DesktopError::Message(format!("Director export failed: {detail}")));
@@ -1864,10 +2517,10 @@ pub fn prepare_playback(state: &AppState, source_path: &str) -> DesktopResult<Pa
     // Never auto full-length proxy long/large sources from the UI repair path —
     // that path previously froze the host by transcoding entire multi-hour VODs.
     let long_form = probe.duration_ms > crate::runtime::AUTO_DISCOVERY_MAX_DURATION_MS;
-    let heavy_bytes = metadata.len() >= 8_000_000_000;
+    let heavy_bytes = metadata.len() >= crate::resources::HEAVY_MEDIA_BYTES;
     if long_form || heavy_bytes {
         return Err(DesktopError::Message(
-            "Tippy Guard blocked automatic full-length playback transcode. Resume a Guard-admitted proxy job when the PC has headroom."
+            "Tippy Guard blocked automatic full-length playback transcode. Request a Guard-admitted preview window or proxy when the PC has headroom."
                 .into(),
         ));
     }
@@ -2001,8 +2654,34 @@ pub fn search_library(state: &AppState, query: &str) -> DesktopResult<LibrarySna
 
 pub fn index_project_media(state: &AppState, project_id: &str) -> DesktopResult<LibrarySnapshot> {
     let store = lock(&state.store);
+    let project = store.load_project(project_id)?;
     let mut library = lock(&state.library);
-    crate::library::index_project(&store, &mut library, project_id)
+    let snapshot = crate::library::index_project(&store, &mut library, project_id)?;
+    let mut changed = false;
+    let mut paths: Vec<String> = project
+        .exports
+        .iter()
+        .map(|export| export.path.clone())
+        .collect();
+    for sequence in &project.sequences {
+        if let Some(path) = &sequence.preview_path {
+            if !paths.iter().any(|existing| existing == path) {
+                paths.push(path.clone());
+            }
+        }
+    }
+    for path in paths {
+        let Ok(probe) = state.engine.probe(Path::new(&path)) else {
+            continue;
+        };
+        if library.apply_probe_metadata(&path, probe.width, probe.height, probe.duration_ms)? {
+            changed = true;
+        }
+    }
+    if changed {
+        return Ok(library.snapshot());
+    }
+    Ok(snapshot)
 }
 
 pub fn enqueue_plan(project: &mut Project, media_id: &str, nodes: &[TaskNode]) -> Vec<String> {
@@ -2228,13 +2907,7 @@ fn load_sequence(
         .ok_or_else(|| "that Short is not in the project".to_string())
 }
 
-fn render_current(
-    state: &AppState,
-    claimed: &Claimed,
-    sequence: &Sequence,
-    output: &Path,
-    report: &mut dyn FnMut(f64),
-) -> Result<(), String> {
+fn short_segments(claimed: &Claimed, sequence: &Sequence) -> Result<Vec<crate::media::RenderSegment>, String> {
     let segments: Vec<crate::media::RenderSegment> = sequence
         .clips
         .iter()
@@ -2248,7 +2921,11 @@ fn render_current(
     if segments.is_empty() {
         return Err("this Short has no picture yet".into());
     }
-    let captions: Vec<crate::media::ShortCaption> = sequence
+    Ok(segments)
+}
+
+fn short_captions(sequence: &Sequence) -> Vec<crate::media::ShortCaption> {
+    sequence
         .captions
         .iter()
         .map(|caption| crate::media::ShortCaption {
@@ -2256,7 +2933,18 @@ fn render_current(
             end_ms: caption.end_ms,
             text: caption.text.clone(),
         })
-        .collect();
+        .collect()
+}
+
+fn render_current(
+    state: &AppState,
+    claimed: &Claimed,
+    sequence: &Sequence,
+    output: &Path,
+    report: &mut dyn FnMut(f64),
+) -> Result<(), String> {
+    let segments = short_segments(claimed, sequence)?;
+    let captions = short_captions(sequence);
     let vertical = sequence.aspect_ratio == crate::shorts::ASPECT_VERTICAL;
     state
         .engine
@@ -2269,6 +2957,146 @@ fn render_current(
             report,
         )
         .map_err(|err| err.to_string())
+}
+
+fn render_short_pair(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+    original: &Sequence,
+    tippy: &Sequence,
+    horizontal: &Path,
+    vertical: &Path,
+    report: &mut dyn FnMut(f64),
+) -> Result<(), String> {
+    let segments = short_segments(claimed, original)?;
+    let tippy_segments = short_segments(claimed, tippy)?;
+    let same_editorial = segments.len() == tippy_segments.len()
+        && segments
+            .iter()
+            .zip(tippy_segments.iter())
+            .all(|(left, right)| left.start_ms == right.start_ms && left.end_ms == right.end_ms);
+    if !same_editorial {
+        render_current(state, claimed, original, horizontal, report)?;
+        report(0.5);
+        return render_current(state, claimed, tippy, vertical, report);
+    }
+    let captions = short_captions(original);
+    let plan = vertical_plan_from_director_composition(state, project_id, claimed);
+    state
+        .engine
+        .render_short_pair_with_vertical_plan(
+            &segments,
+            &captions,
+            horizontal,
+            vertical,
+            claimed.has_audio,
+            report,
+            &plan,
+        )
+        .map_err(|err| err.to_string())
+}
+
+/// Resolve vertical Short framing from cached Intelligent Director composition.
+/// Missing/uncertain facecam → fitted (never aggressive center crop).
+fn vertical_plan_from_director_composition(
+    state: &AppState,
+    project_id: &str,
+    claimed: &Claimed,
+) -> crate::media::VerticalShortPlan {
+    use crate::media::{VerticalShortLayout, VerticalShortPlan};
+    let fitted = VerticalShortPlan::default();
+    let root = lock(&state.store).root().to_path_buf();
+    let jobs = crate::canonical::scanner_work_dir(&root, project_id, &claimed.media_id).join("jobs");
+    let Ok(entries) = std::fs::read_dir(&jobs) else {
+        return fitted;
+    };
+    for entry in entries.flatten() {
+        let composition_path = entry.path().join("director-composition.json");
+        if !composition_path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&composition_path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let layout = value
+            .get("desktopLayout")
+            .or_else(|| value.get("layout"))
+            .and_then(|item| item.as_str())
+            .unwrap_or("full");
+        let webcam = value.get("webcam").cloned().unwrap_or(serde_json::Value::Null);
+        let has_facecam = webcam
+            .get("hasFacecam")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(false);
+        let confidence = webcam
+            .get("confidence")
+            .and_then(|item| item.as_str())
+            .unwrap_or("none");
+        let reliable = has_facecam && matches!(confidence, "high" | "medium");
+        if !reliable {
+            return VerticalShortPlan {
+                layout: if layout == "blurred" {
+                    VerticalShortLayout::Blurred
+                } else {
+                    VerticalShortLayout::Fitted
+                },
+                facecam: None,
+                gameplay: None,
+            };
+        }
+        let crop = parse_ratio_rect(webcam.get("crop"));
+        let Some(facecam) = crop else {
+            return fitted;
+        };
+        let gameplay = parse_ratio_rect(value.get("gameplay")).or_else(|| {
+            let (x, y, w, h) = facecam;
+            let right = 1.0 - (x + w);
+            let left = x;
+            let bottom = 1.0 - (y + h);
+            let top = y;
+            if right.max(left) >= bottom.max(top) {
+                if right >= left {
+                    Some((x + w, 0.0, right.max(0.2), 1.0))
+                } else {
+                    Some((0.0, 0.0, left.max(0.2), 1.0))
+                }
+            } else if bottom >= top {
+                Some((0.0, y + h, 1.0, bottom.max(0.2)))
+            } else {
+                Some((0.0, 0.0, 1.0, top.max(0.2)))
+            }
+        });
+        let vertical_layout = match layout {
+            "reaction" => VerticalShortLayout::Reaction,
+            "gameplay" | "gaming" | "gameplay-heavy" => VerticalShortLayout::GameplayFacecam,
+            "balanced" => VerticalShortLayout::Split,
+            "floating" => VerticalShortLayout::GameplayFacecam,
+            "blurred" => VerticalShortLayout::Blurred,
+            _ => VerticalShortLayout::Fitted,
+        };
+        return VerticalShortPlan {
+            layout: vertical_layout,
+            facecam: Some(facecam),
+            gameplay,
+        };
+    }
+    fitted
+}
+
+fn parse_ratio_rect(value: Option<&serde_json::Value>) -> Option<(f64, f64, f64, f64)> {
+    let obj = value?;
+    let x = obj.get("x")?.as_f64()?;
+    let y = obj.get("y")?.as_f64()?;
+    let width = obj.get("width")?.as_f64()?;
+    let height = obj.get("height")?.as_f64()?;
+    if ![x, y, width, height].iter().all(|v| v.is_finite()) || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some((x, y, width, height))
 }
 
 #[cfg(test)]
@@ -2317,6 +3145,23 @@ mod tests {
                 std::fs::create_dir_all(parent).unwrap();
             }
             std::fs::write(output, b"proxy").unwrap();
+            progress(1.0);
+            Ok(())
+        }
+
+        fn create_preview_window(
+            &self,
+            _input: &Path,
+            output: &Path,
+            _start_ms: u64,
+            _window_ms: u64,
+            _has_audio: bool,
+            progress: &mut dyn FnMut(f64),
+        ) -> Result<(), MediaError> {
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(output, b"preview-window").unwrap();
             progress(1.0);
             Ok(())
         }
@@ -2429,6 +3274,8 @@ mod tests {
     }
 
     fn state() -> (PathBuf, AppState) {
+        // Keep Guard admission from deferring intensive discovery on busy CI hosts.
+        std::env::set_var("TIPPY_TEST_MEMORY_PERCENT", "40");
         let root =
             std::env::temp_dir().join(format!("tippy-svc-{}", uuid::Uuid::new_v4().simple()));
         let state = AppState::open(
@@ -2447,22 +3294,30 @@ mod tests {
         std::fs::write(&source, b"original-bytes").unwrap();
         let created = create_project(&state, "Evening stream").unwrap();
         let imported = import_video(&state, &created.project_id, &source).unwrap();
-        // Lightweight import: 7 discovery jobs; full proxy is on-demand only.
-        // Intensive stages stay paused until post-probe Guard admission.
-        assert_eq!(imported.jobs.len(), 7);
+        // Milestone 1 media-only: probe + thumbnail. No AI / proxy on import.
+        assert_eq!(imported.jobs.len(), 2);
         assert!(!imported
             .jobs
             .iter()
             .any(|job| job.job_type == "create_proxy"));
+        assert!(!imported
+            .jobs
+            .iter()
+            .any(|job| job.job_type == "scout_moments" || job.job_type == "extract_audio"));
         assert!(imported
             .jobs
             .iter()
             .any(|job| job.job_type == "probe_media" && job.state == JobState::Queued));
-        assert!(imported
-            .jobs
-            .iter()
-            .filter(|job| crate::runtime::is_intensive_discovery(&job.job_type))
-            .all(|job| job.state == JobState::Paused));
+        run_pending(&state, &created.project_id, &mut |_project, event| {
+            assert!(crate::runtime::event_is_small(event));
+        })
+        .unwrap();
+        let media_id = open_project(&state, &created.project_id)
+            .unwrap()
+            .media[0]
+            .media_id
+            .clone();
+        start_media_analysis(&state, &created.project_id, &media_id).unwrap();
         run_pending(&state, &created.project_id, &mut |_project, event| {
             assert!(crate::runtime::event_is_small(event));
         })
@@ -2546,6 +3401,13 @@ mod tests {
         let created = create_project(&state, "Shorts").unwrap();
         import_video(&state, &created.project_id, &source).unwrap();
         run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
+        let media_id = open_project(&state, &created.project_id)
+            .unwrap()
+            .media[0]
+            .media_id
+            .clone();
+        start_media_analysis(&state, &created.project_id, &media_id).unwrap();
+        run_pending(&state, &created.project_id, &mut |_, _| {}).unwrap();
         let reply = ask_tippy(&state, Some(&created.project_id), "Create 4 Shorts");
         assert!(reply.handled);
         assert!(!reply.connected);
@@ -2609,7 +3471,9 @@ mod tests {
             .find(|sequence| sequence.variation == "tippy")
             .unwrap();
         assert_ne!(original.sequence_id, tippy.sequence_id);
-        assert_eq!(original.clips.len(), 1);
+        assert_eq!(original.clips.len(), tippy.clips.len());
+        assert!(!original.captions.is_empty());
+        assert_eq!(original.captions.len(), tippy.captions.len());
         assert_eq!(tippy.aspect_ratio, "9:16");
         assert_eq!(tippy.caption_theme, "Bold");
         assert_eq!(tippy.export_preset, "Short 9:16");
@@ -2659,6 +3523,14 @@ mod tests {
             .iter()
             .find(|sequence| sequence.variation == "tippy")
             .unwrap();
+        // Latest change is crop; first undo restores source aspect.
+        assert_eq!(tippy.aspect_ratio, "source");
+        let undone = undo_short_change(&state, &created.project_id, &tippy.sequence_id).unwrap();
+        let tippy = undone
+            .sequences
+            .iter()
+            .find(|sequence| sequence.variation == "tippy")
+            .unwrap();
         assert!(tippy.export_preset.is_empty());
         assert!(undone
             .jobs
@@ -2687,7 +3559,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_running_job_pauses_until_manual_resume() {
+    fn interrupted_running_job_is_cancelled_on_relaunch() {
         let (root, state) = state();
         let source = root.join("clip.mp4");
         std::fs::write(&source, b"bytes").unwrap();
@@ -2712,19 +3584,56 @@ mod tests {
         assert!(recovered
             .jobs
             .iter()
-            .any(|job| job.state == JobState::Paused));
+            .any(|job| job.state == JobState::Cancelled && job.message.contains("Tippy closed")));
         assert!(!recovered
             .jobs
             .iter()
-            .any(|job| job.state.is_runnable()));
-        for job in &recovered.jobs {
-            if job.state == JobState::Paused {
-                resume_job(&relaunched, &project.project_id, &job.job_id).unwrap();
+            .any(|job| job.state.is_runnable() || job.state == JobState::Paused || job.state == JobState::Running));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn intensive_resume_refuses_while_emergency_active() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Emergency").unwrap();
+        import_video(&state, &project.project_id, &source).unwrap();
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        let media_id = open_project(&state, &project.project_id)
+            .unwrap()
+            .media[0]
+            .media_id
+            .clone();
+        // Analysis is explicit after media-only import — that is what enqueues intensive jobs.
+        start_media_analysis(&state, &project.project_id, &media_id).unwrap();
+        {
+            let store = lock(&state.store);
+            let mut saved = store.load_project(&project.project_id).unwrap();
+            for job in &mut saved.jobs {
+                if crate::runtime::is_intensive_discovery(&job.job_type) {
+                    job.state = JobState::Paused;
+                    job.message = "paused for test".into();
+                }
             }
+            store.save_project(&saved, true).unwrap();
         }
-        run_pending(&relaunched, &project.project_id, &mut |_, _| {}).unwrap();
-        let done = open_project(&relaunched, &project.project_id).unwrap();
-        assert!(done.jobs.iter().all(|job| job.state == JobState::Completed));
+        let mut guard = crate::guard::load_state(&root);
+        guard.emergency_active = true;
+        guard.crash_recovery = true;
+        guard.last_issue = Some("critical_memory".into());
+        crate::guard::save_state(&root, &guard).unwrap();
+        let intensive = open_project(&state, &project.project_id)
+            .unwrap()
+            .jobs
+            .into_iter()
+            .find(|job| crate::runtime::is_intensive_discovery(&job.job_type))
+            .expect("intensive job");
+        let err = resume_job(&state, &project.project_id, &intensive.job_id).unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("emergency"),
+            "expected emergency refusal, got {err}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2734,10 +3643,11 @@ mod tests {
         let project = create_project(&state, "Autosave").unwrap();
         let dir = root.join("projects").join(&project.project_id);
         std::fs::write(dir.join("project.json"), b"{not-json").unwrap();
-        let recovered = lock(&state.store)
+        let (recovered, settled) = lock(&state.store)
             .recover_on_launch(&project.project_id)
             .unwrap();
         assert_eq!(recovered.name, "Autosave");
+        assert!(!settled);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2745,6 +3655,7 @@ mod tests {
     fn real_ffmpeg_import_round_trip() {
         let engine = FfmpegMediaEngine::status();
         assert!(engine.ready, "{}", engine.message);
+        std::env::set_var("TIPPY_TEST_MEMORY_PERCENT", "40");
         let root =
             std::env::temp_dir().join(format!("tippy-real-{}", uuid::Uuid::new_v4().simple()));
         let state = AppState::open(
@@ -2762,11 +3673,20 @@ mod tests {
         let media = &loaded.media[0];
         assert!(media.probe.as_ref().unwrap().duration_ms >= 1500);
         assert!(media.proxy_path.is_none());
+        assert!(media.thumbnail_path.is_some());
+        assert!(media.waveform.is_empty());
         assert!(!loaded
             .jobs
             .iter()
-            .any(|job| job.job_type == "create_proxy"));
-        assert!(media.waveform.iter().any(|peak| *peak > 0.0));
+            .any(|job| job.job_type == "create_proxy" || job.job_type == "scout_moments"));
+        assert_eq!(
+            loaded
+                .jobs
+                .iter()
+                .filter(|job| job.job_type == "probe_media" || job.job_type == "create_thumbnail")
+                .count(),
+            2
+        );
         export_video(&state, &loaded.project_id, &media.media_id).unwrap();
         run_pending(&state, &loaded.project_id, &mut |_, _| {}).unwrap();
         let exported = open_project(&state, &loaded.project_id).unwrap();

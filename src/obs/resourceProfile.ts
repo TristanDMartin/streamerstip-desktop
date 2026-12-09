@@ -25,9 +25,10 @@ export const RESOURCE_PROFILE_LABELS: Record<ResourceProfile, string> = {
   high_performance: 'High Performance',
 }
 
+/** Host critical floor. memoryPercent aligned to Rust `classify_pressure` (92) — stricter than prior 95. */
 export const CRITICAL_PRESSURE = {
   cpuPercent: 98,
-  memoryPercent: 95,
+  memoryPercent: 92,
   vramFreeMb: 512,
 } as const
 

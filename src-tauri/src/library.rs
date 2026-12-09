@@ -44,6 +44,9 @@ pub struct LibraryItem {
     pub height: Option<u32>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// Source file size when known (metadata only; not a decoded buffer).
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
     #[serde(default)]
     pub thumbnail_path: Option<String>,
     #[serde(default)]
@@ -59,6 +62,9 @@ pub struct LibraryItem {
     pub encounter: Option<crate::scanner_library::ScannerEncounter>,
     #[serde(default)]
     pub encounter_id: Option<String>,
+    /// Create Short / sequence export identity (e.g. `enc_job-…-41500`).
+    #[serde(default)]
+    pub moment_id: Option<String>,
     #[serde(default)]
     pub encounter_bounds: Option<EncounterBounds>,
     #[serde(default)]
@@ -420,9 +426,10 @@ impl LibraryStore {
                 id, kind: "encounter".into(), title,
                 source_path: source.into(), project_id: None, media_id: None, width: None, height: None,
                 duration_ms: Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64),
+                size_bytes: fs::metadata(source).ok().map(|meta| meta.len()),
                 thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
                 missing: !Path::new(source).is_file(), aspect: ASPECT_UNKNOWN.into(),
-                encounter: Some(row), encounter_id: None, encounter_bounds: None, encounter_feedback: None, encounter_decision: None,
+                encounter: Some(row), encounter_id: None, moment_id: None, encounter_bounds: None, encounter_feedback: None, encounter_decision: None,
             });
         }
         for (encounter_id, path, probe) in assets {
@@ -518,6 +525,17 @@ impl LibraryStore {
                 media.probe.as_ref().map(|probe| probe.height),
                 media.probe.as_ref().map(|probe| probe.duration_ms),
             );
+            if let Some(item) = self.catalog.items.iter_mut().find(|item| {
+                item.kind == KIND_ORIGINAL && same_path(&item.source_path, &media.original_path)
+            }) {
+                let from_probe = media.probe.as_ref().map(|probe| probe.size_bytes);
+                let size = media
+                    .source_bytes
+                    .max(from_probe.unwrap_or(0));
+                if size > 0 {
+                    item.size_bytes = Some(size);
+                }
+            }
         }
         for media in &project.media {
             if let Some(path) = &media.thumbnail_path {
@@ -544,7 +562,68 @@ impl LibraryStore {
                 None,
             );
         }
+        for sequence in &project.sequences {
+            let Some(path) = sequence.preview_path.as_deref() else {
+                continue;
+            };
+            if path.trim().is_empty() {
+                continue;
+            }
+            let title = Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| sequence.name.clone());
+            self.upsert_path(
+                KIND_EXPORT,
+                &title,
+                path,
+                Some(&project.project_id),
+                sequence.clips.first().map(|clip| clip.media_id.as_str()),
+                None,
+                None,
+                None,
+            );
+            // Preserve Create Short identity on short-seq library rows (path-unique; no duplicates).
+            if !sequence.moment_id.trim().is_empty() {
+                if let Some(item) = self
+                    .catalog
+                    .items
+                    .iter_mut()
+                    .find(|item| item.kind != "encounter" && same_path(&item.source_path, path))
+                {
+                    item.moment_id = Some(sequence.moment_id.clone());
+                    let encounter_id = sequence
+                        .moment_id
+                        .strip_prefix("enc_")
+                        .unwrap_or(sequence.moment_id.as_str());
+                    item.encounter_id = Some(encounter_id.to_string());
+                }
+            }
+        }
         self.persist()
+    }
+
+    pub fn apply_probe_metadata(
+        &mut self,
+        source_path: &str,
+        width: u32,
+        height: u32,
+        duration_ms: u64,
+    ) -> DesktopResult<bool> {
+        let Some(existing) = self
+            .catalog
+            .items
+            .iter_mut()
+            .find(|item| item.kind != "encounter" && same_path(&item.source_path, source_path))
+        else {
+            return Ok(false);
+        };
+        existing.width = Some(width);
+        existing.height = Some(height);
+        existing.duration_ms = Some(duration_ms);
+        existing.aspect = aspect_from_dimensions(Some(width), Some(height));
+        self.persist()?;
+        Ok(true)
     }
 
     fn upsert_path(
@@ -585,6 +664,9 @@ impl LibraryStore {
             if existing.duration_ms.is_none() {
                 existing.duration_ms = duration_ms;
             }
+            if existing.size_bytes.is_none() {
+                existing.size_bytes = fs::metadata(source_path).ok().map(|meta| meta.len());
+            }
             if width.is_some() || height.is_some() {
                 existing.aspect =
                     aspect_from_dimensions(existing.width.or(width), existing.height.or(height));
@@ -607,6 +689,7 @@ impl LibraryStore {
             width,
             height,
             duration_ms,
+            size_bytes: fs::metadata(source_path).ok().map(|meta| meta.len()),
             thumbnail_path: None,
             favorite: false,
             trashed_at: None,
@@ -615,6 +698,7 @@ impl LibraryStore {
             aspect: aspect_from_dimensions(width, height),
             encounter: None,
             encounter_id: None,
+            moment_id: None,
             encounter_bounds: None,
             encounter_feedback: None, encounter_decision: None,
         });
@@ -860,9 +944,12 @@ mod tests {
             proxy_path: None,
             audio_path: None,
             thumbnail_path: None,
+            preview_path: None,
+            preview_window_start_ms: 0,
             waveform: Vec::new(),
             probe: None,
             imported_at: now_iso(),
+            source_bytes: fs::metadata(original).map(|meta| meta.len()).unwrap_or(0),
             scenes: Vec::new(),
             silences: Vec::new(),
         });
@@ -998,6 +1085,36 @@ mod tests {
     }
 
     #[test]
+    fn trash_restore_and_permanent_delete_never_remove_original_source_file() {
+        let (dir, mut store) = store();
+        let source = write_video(&dir, "keep-original.mp4");
+        let path = source.display().to_string();
+        store.upsert_path(
+            KIND_ORIGINAL,
+            "keep-original.mp4",
+            &path,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        store.persist().unwrap();
+        let item_id = store.catalog.items[0].id.clone();
+        store.trash_item(&item_id).unwrap();
+        assert!(source.is_file(), "trash is soft state only");
+        store.restore_item(&item_id).unwrap();
+        assert!(source.is_file());
+        store.trash_item(&item_id).unwrap();
+        let err = store.permanently_delete_item(&item_id).unwrap_err();
+        assert!(err.to_string().contains("original"));
+        assert!(source.is_file(), "permanent delete must refuse originals");
+        assert_eq!(store.catalog.items.len(), 1);
+        assert!(store.catalog.items[0].trashed_at.is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn duplicate_paths_upsert_the_same_item() {
         let (dir, mut store) = store();
         let source = write_video(&dir, "same.mp4");
@@ -1019,6 +1136,52 @@ mod tests {
         assert_eq!(store.catalog.items.len(), 1);
         assert_eq!(store.catalog.items[0].kind, KIND_ORIGINAL);
         assert_eq!(store.catalog.items[0].width, Some(1920));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn short_sequence_exports_preserve_moment_and_encounter_ids() {
+        use crate::project::{Sequence, SequenceClip};
+        let (dir, mut store) = store();
+        let original = write_video(&dir, "source.mp4");
+        let short = write_video(&dir, "short-seq_abc.mp4");
+        let mut project = project_with_media(&dir, &original, None);
+        let moment_id =
+            "enc_job-35260dce8e5f991db48543737ba9c72b6ba3ac566b93a753063edf7b490b21e9-local-gaming-41500";
+        project.sequences.push(Sequence {
+            sequence_id: "seq_1".into(),
+            name: "Tippy Short".into(),
+            clips: vec![SequenceClip {
+                media_id: "media_1".into(),
+                start_ms: 41_500,
+                end_ms: 51_500,
+            }],
+            moment_id: moment_id.into(),
+            variation: "tippy".into(),
+            aspect_ratio: "9:16".into(),
+            caption_theme: String::new(),
+            export_preset: String::new(),
+            captions: Vec::new(),
+            changes: Vec::new(),
+            preview_path: Some(short.display().to_string()),
+            source_start_ms: 41_500,
+            source_end_ms: 51_500,
+            editor: Default::default(),
+        });
+        store.upsert_project(&project).unwrap();
+        store.upsert_project(&project).unwrap();
+        let exports: Vec<_> = store
+            .catalog
+            .items
+            .iter()
+            .filter(|item| item.kind == KIND_EXPORT)
+            .collect();
+        assert_eq!(exports.len(), 1, "path-unique short-seq must not duplicate");
+        assert_eq!(exports[0].moment_id.as_deref(), Some(moment_id));
+        assert_eq!(
+            exports[0].encounter_id.as_deref(),
+            Some("job-35260dce8e5f991db48543737ba9c72b6ba3ac566b93a753063edf7b490b21e9-local-gaming-41500")
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1069,6 +1232,7 @@ mod tests {
             width: None,
             height: None,
             duration_ms: None,
+            size_bytes: None,
             thumbnail_path: None,
             favorite: false,
             trashed_at: None,
@@ -1077,6 +1241,7 @@ mod tests {
             aspect: ASPECT_UNKNOWN.into(),
             encounter: None,
             encounter_id: None,
+            moment_id: None,
             encounter_bounds: None,
             encounter_feedback: None, encounter_decision: None,
         });

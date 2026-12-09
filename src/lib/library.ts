@@ -25,6 +25,30 @@ export function normalizeSourcePath(path: string): string {
   return path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
+export function sameSourcePath(left: string, right: string): boolean {
+  return normalizeSourcePath(left).toLowerCase() === normalizeSourcePath(right).toLowerCase();
+}
+
+/** Prefer an existing original library row's project over creating a New Project. */
+export function findProjectIdForSource(
+  items: LibraryItem[],
+  sourcePath: string,
+): string | null {
+  const live = activeItems(items);
+  for (const item of live) {
+    if (item.kind !== "original") {
+      continue;
+    }
+    if (!item.projectId) {
+      continue;
+    }
+    if (sameSourcePath(item.sourcePath, sourcePath)) {
+      return item.projectId;
+    }
+  }
+  return null;
+}
+
 export function uniqueBySourcePath(items: LibraryItem[]): LibraryItem[] {
   const seen = new Set<string>();
   const unique: LibraryItem[] = [];

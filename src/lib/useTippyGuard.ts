@@ -4,6 +4,8 @@ import {
   guardAcknowledgeEmergency,
   guardEmergencyStop,
   guardGetSnapshot,
+  guardRecoveryStatus,
+  guardResumeSafeMode,
   guardSetProfile,
   hostResources,
   isBackendGuardSnapshot,
@@ -22,6 +24,7 @@ import {
   loadGuardProfile,
   saveGuardProfile,
   stepTippyGuard,
+  type EmergencyActionPhase,
   type EmergencyPauseState,
   type GuardPressureLevel,
   type ResourceProfile,
@@ -29,6 +32,8 @@ import {
 } from "./tippyGuard";
 import type { JobListItem, Project } from "../types";
 import { leadActiveJob, summarizeProjectJobs } from "./processingStages";
+
+const ACTION_TIMEOUT_MS = 12_000;
 
 function levelFromBackend(level: string): GuardPressureLevel {
   switch (level) {
@@ -48,6 +53,52 @@ export function snapshotFromBackend(
 ): TippyGuardSnapshot {
   const profile = isResourceProfile(remote.profile) ? remote.profile : "automatic";
   const pressureLevel = levelFromBackend(remote.level);
+  const safetyReadings: TippyGuardSnapshot["readings"] = [
+    {
+      label: "Telemetry",
+      value: remote.telemetryHealth ?? "unavailable",
+      measured: remote.telemetryHealth === "ok",
+    },
+    {
+      label: "Containment",
+      value: remote.containmentVerified
+        ? remote.containmentStatus ?? "verified"
+        : remote.containmentStatus ?? "unverified",
+      measured: Boolean(remote.containmentVerified),
+    },
+    {
+      label: "AI provider",
+      value: remote.activeAiProvider ?? null,
+      measured: Boolean(remote.activeAiProvider),
+    },
+    {
+      label: "Stage",
+      value: remote.processingStage ?? null,
+      measured: Boolean(remote.processingStage),
+    },
+    {
+      label: "Windows",
+      value:
+        remote.analysisWindowsCompleted != null && remote.analysisWindowsTotal != null
+          ? `${remote.analysisWindowsCompleted}/${remote.analysisWindowsTotal}`
+          : null,
+      measured:
+        remote.analysisWindowsCompleted != null && remote.analysisWindowsTotal != null,
+    },
+    {
+      label: "Checkpoint",
+      value: remote.lastVerifiedCheckpoint ?? null,
+      measured: Boolean(remote.lastVerifiedCheckpoint),
+    },
+    {
+      label: "Worker memory",
+      value:
+        remote.workerMemoryMb != null && Number.isFinite(remote.workerMemoryMb)
+          ? `${Math.round(remote.workerMemoryMb)} MB`
+          : null,
+      measured: remote.workerMemoryMb != null && Number.isFinite(remote.workerMemoryMb),
+    },
+  ];
   return {
     policy: "tippy.guard.v1",
     requestedProfile: profile,
@@ -59,25 +110,25 @@ export function snapshotFromBackend(
     pressureLevel,
     suspendProcessing: !remote.processingAllowed || remote.intensiveBlocked,
     criticalPressure: remote.emergencyActive || pressureLevel === "critical",
+    emergencyActive: remote.emergencyActive,
     intensiveBlocked: remote.intensiveBlocked,
     crashRecovery: remote.crashRecovery,
     restartLoopBlocked: remote.restartLoopBlocked,
     uncleanExitCount: remote.uncleanExitCount,
     reasons: remote.lastIssue ? [remote.lastIssue] : remote.message ? [remote.message] : [],
-    readings: readingsHost ?? [
-      { label: "CPU", value: null, measured: false },
-      { label: "Memory", value: null, measured: false },
-      { label: "GPU", value: null, measured: false },
-      { label: "VRAM free", value: null, measured: false },
-      { label: "OBS", value: null, measured: false },
-    ],
+    readings: [...(readingsHost ?? []), ...safetyReadings],
     sampleAtMs: Date.parse(remote.lastHeartbeatAt) || Date.now(),
-    canResumeSafeMode:
-      remote.processingAllowed &&
-      !remote.emergencyActive &&
-      !remote.crashRecovery &&
-      !remote.restartLoopBlocked,
+    canResumeSafeMode: !remote.restartLoopBlocked,
     statusMessage: remote.message || remote.lastIssue || "Backend Tippy Guard is active.",
+    telemetryHealth: remote.telemetryHealth,
+    containmentStatus: remote.containmentStatus,
+    containmentVerified: remote.containmentVerified,
+    activeAiProvider: remote.activeAiProvider,
+    processingStage: remote.processingStage,
+    analysisWindowsCompleted: remote.analysisWindowsCompleted,
+    analysisWindowsTotal: remote.analysisWindowsTotal,
+    lastVerifiedCheckpoint: remote.lastVerifiedCheckpoint,
+    workerMemoryMb: remote.workerMemoryMb,
   };
 }
 
@@ -86,7 +137,6 @@ function summarizeKills(kills: ProcessKillResult[]): {
   workersTerminated: boolean | null;
 } {
   if (kills.length === 0) {
-    // Backend reported an emergency stop with no live sidecar workers.
     return { processingStopped: true, workersTerminated: true };
   }
   const allDead = kills.every((kill) => kill.verifiedDead);
@@ -95,6 +145,15 @@ function summarizeKills(kills: ProcessKillResult[]): {
     processingStopped: allDead ? true : anyRequested ? false : null,
     workersTerminated: allDead ? true : false,
   };
+}
+
+function invokeErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim()) return error;
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return "Tippy Guard did not complete that action.";
 }
 
 export function useTippyGuard(input: {
@@ -109,16 +168,83 @@ export function useTippyGuard(input: {
     processingStopped: boolean | null;
     workersTerminated: boolean | null;
   }>({ processingStopped: null, workersTerminated: null });
+  const [recoveryClaims, setRecoveryClaims] = useState<{
+    projectId: string | null;
+    projectName: string | null;
+    stage: string | null;
+    lastVerifiedProgress: number | null;
+    processingStopped: boolean | null;
+    workersTerminated: boolean | null;
+    checkpointExists: boolean | null;
+    sourceRecordingStatus: string | null;
+    recoveryState: string | null;
+  } | null>(null);
   const [emergencyDismissed, setEmergencyDismissed] = useState(false);
+  const [actionPhase, setActionPhase] = useState<EmergencyActionPhase>("idle");
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const stateRef = useRef(createGuardState());
   const readingsRef = useRef<TippyGuardSnapshot["readings"] | null>(null);
+  const actionTimerRef = useRef<number | null>(null);
+
+  const clearActionTimer = useCallback(() => {
+    if (actionTimerRef.current != null) {
+      window.clearTimeout(actionTimerRef.current);
+      actionTimerRef.current = null;
+    }
+  }, []);
+
+  const beginAction = useCallback(
+    (label: string) => {
+      clearActionTimer();
+      setActionPhase("pending");
+      setActionMessage(`${label}…`);
+      actionTimerRef.current = window.setTimeout(() => {
+        setActionPhase("failure");
+        setActionMessage(
+          `${label} timed out after ${Math.round(ACTION_TIMEOUT_MS / 1000)}s. Tippy Guard state was not changed.`,
+        );
+      }, ACTION_TIMEOUT_MS);
+    },
+    [clearActionTimer],
+  );
+
+  const finishAction = useCallback(
+    (phase: Exclude<EmergencyActionPhase, "idle" | "pending">, message: string) => {
+      clearActionTimer();
+      setActionPhase(phase);
+      setActionMessage(message);
+    },
+    [clearActionTimer],
+  );
+
+  const refreshRecoveryClaims = useCallback(async () => {
+    const status = await guardRecoveryStatus();
+    if (!status) return null;
+    const claims = {
+      projectId: status.projectId,
+      projectName: status.projectName,
+      stage: status.stage,
+      lastVerifiedProgress: status.lastVerifiedProgress,
+      processingStopped: status.processingStopped,
+      workersTerminated: status.workersTerminated,
+      checkpointExists: status.checkpointExists,
+      sourceRecordingStatus: status.sourceRecordingStatus,
+      recoveryState: status.recoveryState,
+    };
+    setRecoveryClaims(claims);
+    return claims;
+  }, []);
 
   const applyBackend = useCallback((remote: BackendGuardSnapshot) => {
     const mapped = snapshotFromBackend(remote, readingsRef.current ?? undefined);
     setSnapshot(mapped);
     setProfileState(mapped.requestedProfile);
-    if (mapped.criticalPressure || mapped.crashRecovery || mapped.restartLoopBlocked) {
+    // Re-open only for a live emergency / restart-loop incident — not for lingering crashRecovery.
+    if (remote.emergencyActive || remote.restartLoopBlocked) {
       setEmergencyDismissed(false);
+      setBackendEmergency(remote);
+    } else if (!remote.emergencyActive) {
+      setBackendEmergency(null);
     }
     return mapped;
   }, []);
@@ -146,24 +272,26 @@ export function useTippyGuard(input: {
     readingsRef.current = stepped.snapshot.readings;
     void logResourceDecision(stepped.logLine).catch(() => undefined);
 
-    // Host critical pressure must trigger real backend emergency stop (not log-only).
     if (stepped.decision.criticalPressure) {
       const stopped = await guardEmergencyStop(
         `Tippy Guard emergency stop — ${stepped.decision.reasons.join(", ") || "critical host pressure"}.`,
       );
       if (stopped) {
+        void refreshRecoveryClaims();
         return applyBackend(stopped);
       }
     }
 
     const remote = await guardGetSnapshot();
     if (remote) {
+      if (remote.emergencyActive || remote.crashRecovery || remote.restartLoopBlocked) {
+        void refreshRecoveryClaims();
+      }
       return applyBackend(remote);
     }
-    // Fallback telemetry only — never claim full Guard protection.
     setSnapshot(stepped.snapshot);
     return stepped.snapshot;
-  }, [applyBackend, profile]);
+  }, [applyBackend, profile, refreshRecoveryClaims]);
 
   useEffect(() => {
     void refresh();
@@ -182,6 +310,7 @@ export function useTippyGuard(input: {
         setBackendEmergency(payload);
         applyBackend(payload);
         setEmergencyDismissed(false);
+        void refreshRecoveryClaims();
       }
     })
       .then((unlisten) => {
@@ -208,10 +337,11 @@ export function useTippyGuard(input: {
       unlistenEmergency?.();
       unlistenSnapshot?.();
       unlistenKills?.();
+      clearActionTimer();
     };
-  }, [applyBackend]);
+  }, [applyBackend, clearActionTimer, refreshRecoveryClaims]);
 
-  const lead = leadActiveJob(input.jobs);
+  const lead = leadActiveJob(input.jobs, input.project?.projectId ?? null);
   const summary = lead
     ? summarizeProjectJobs(
         lead.projectId,
@@ -225,44 +355,28 @@ export function useTippyGuard(input: {
     : null;
 
   let emergency: EmergencyPauseState | null = null;
-  if (backendEmergency && snapshot) {
-    emergency = buildEmergencyPauseState({
-      snapshot,
-      issue: backendEmergency.lastIssue ?? backendEmergency.message,
-      projectId: summary?.projectId ?? null,
-      projectName: summary?.projectName ?? null,
-      stage: summary?.stageLabel ?? null,
-      lastVerifiedProgress: summary?.percent ?? null,
-      processingStopped: killSummary.processingStopped,
-      workersTerminated: killSummary.workersTerminated,
-      checkpointExists: null,
-      sourceRecordingStatus: null,
-      recoveryState: backendEmergency.restartLoopBlocked
-        ? "Restart-loop lock active"
-        : backendEmergency.crashRecovery
-          ? "Crash recovery — manual resume only"
-          : "Emergency stop active",
-    });
-    emergency = {
-      ...emergency,
-      visible: !emergencyDismissed && !input.dismissed,
-      canResumeSafeMode: false,
-    };
-  } else if (snapshot) {
+  if (snapshot) {
     const base = buildEmergencyPauseState({
       snapshot,
-      projectId: summary?.projectId ?? null,
-      projectName: summary?.projectName ?? null,
-      stage: summary?.stageLabel ?? null,
-      lastVerifiedProgress: summary?.percent ?? null,
-      processingStopped: null,
-      workersTerminated: null,
-      checkpointExists: null,
-      sourceRecordingStatus: null,
+      issue: backendEmergency?.lastIssue ?? backendEmergency?.message ?? snapshot.statusMessage,
+      projectId: recoveryClaims?.projectId ?? summary?.projectId ?? null,
+      projectName: recoveryClaims?.projectName ?? summary?.projectName ?? null,
+      stage: recoveryClaims?.stage ?? summary?.stageLabel ?? null,
+      lastVerifiedProgress:
+        recoveryClaims?.lastVerifiedProgress ?? summary?.percent ?? null,
+      processingStopped:
+        recoveryClaims?.processingStopped ?? killSummary.processingStopped,
+      workersTerminated:
+        recoveryClaims?.workersTerminated ?? killSummary.workersTerminated,
+      checkpointExists: recoveryClaims?.checkpointExists ?? null,
+      sourceRecordingStatus: recoveryClaims?.sourceRecordingStatus ?? null,
+      recoveryState: recoveryClaims?.recoveryState ?? null,
     });
     emergency = {
       ...base,
       visible: base.visible && !emergencyDismissed && !input.dismissed,
+      actionPhase,
+      actionMessage,
     };
   }
 
@@ -273,20 +387,56 @@ export function useTippyGuard(input: {
     emergency,
     refresh,
     dismissEmergency: () => {
-      setEmergencyDismissed(true);
-      void guardAcknowledgeEmergency().then((remote) => {
-        if (remote) applyBackend(remote);
-      });
+      beginAction("Keeping paused");
+      void guardAcknowledgeEmergency()
+        .then(async (remote) => {
+          if (!remote) {
+            finishAction(
+              "failure",
+              "Keep Paused failed — Tippy Guard did not acknowledge the emergency.",
+            );
+            return;
+          }
+          applyBackend(remote);
+          setEmergencyDismissed(true);
+          await refreshRecoveryClaims();
+          finishAction(
+            "success",
+            remote.crashRecovery || remote.intensiveBlocked
+              ? "Paused. Intensive work stays blocked; you can keep using Tippy."
+              : "Emergency dismissed.",
+          );
+        })
+        .catch((error) => {
+          finishAction("failure", invokeErrorMessage(error));
+        });
     },
     resumeSafeMode: () => {
-      if (!snapshot?.backendGuardActive || snapshot.crashRecovery || snapshot.restartLoopBlocked) {
-        return;
-      }
-      setProfile("streaming_safe");
-      setEmergencyDismissed(true);
-      void guardAcknowledgeEmergency().then((remote) => {
-        if (remote) applyBackend(remote);
-      });
+      beginAction("Resuming in Safe Mode");
+      void guardResumeSafeMode()
+        .then(async (remote) => {
+          if (!isBackendGuardSnapshot(remote)) {
+            finishAction(
+              "failure",
+              "Resume in Safe Mode failed — Tippy Guard returned an unexpected response.",
+            );
+            return;
+          }
+          setProfileState("streaming_safe");
+          saveGuardProfile("streaming_safe");
+          applyBackend(remote);
+          setEmergencyDismissed(true);
+          await refreshRecoveryClaims();
+          finishAction(
+            "success",
+            "Resumed in Streaming Safe. Intensive work is allowed under Tippy Guard limits.",
+          );
+        })
+        .catch((error) => {
+          // Keep popup up with the refusal reason — never silent no-op.
+          setEmergencyDismissed(false);
+          finishAction("failure", invokeErrorMessage(error));
+        });
     },
   };
 }

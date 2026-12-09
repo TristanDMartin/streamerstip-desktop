@@ -180,3 +180,23 @@ export function IconChat(props: IconProps) {
     </Stroke>
   );
 }
+
+export function IconSidebarCollapse(props: IconProps) {
+  return (
+    <Stroke {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <path d="M9.5 4.5v15" />
+      <path d="m14.5 9 2.5 3-2.5 3" />
+    </Stroke>
+  );
+}
+
+export function IconSidebarExpand(props: IconProps) {
+  return (
+    <Stroke {...props}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <path d="M9.5 4.5v15" />
+      <path d="m16.5 9-2.5 3 2.5 3" />
+    </Stroke>
+  );
+}

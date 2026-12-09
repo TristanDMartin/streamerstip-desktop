@@ -128,18 +128,22 @@ pub fn map_span(start_ms: u64, end_ms: u64, pieces: &[SpeechPiece]) -> Option<(u
 pub fn captions_for(pieces: &[SpeechPiece], segments: &[TranscriptSegment]) -> Vec<CaptionCue> {
     let mut raw = Vec::new();
     for segment in segments {
-        if segment.words.is_empty() {
-            let text = clean_caption(&segment.text);
-            if !text.is_empty() {
-                raw.push((segment.start_ms, segment.end_ms, text));
-            }
-        } else {
+        if words_have_usable_timestamps(&segment.words) {
             for word in &segment.words {
                 let text = clean_caption(&word.text);
-                if !text.is_empty() {
-                    raw.push((word.start_ms, word.end_ms, text));
+                if text.is_empty() {
+                    continue;
                 }
+                raw.push((word.start_ms, word.end_ms, text));
             }
+            continue;
+        }
+        // Whisper sometimes collapses most token offsets (start==end). map_span
+        // drops those, leaving only a few survivors like "this is" / ".". Use the
+        // segment span + full line so H/V keep the spoken moment text.
+        let text = clean_caption(&segment.text);
+        if !text.is_empty() {
+            raw.push((segment.start_ms, segment.end_ms, text));
         }
     }
     raw.sort_by_key(|item| item.0);
@@ -150,6 +154,25 @@ pub fn captions_for(pieces: &[SpeechPiece], segments: &[TranscriptSegment]) -> V
         }
     }
     chunk_captions(&mapped)
+}
+
+fn words_have_usable_timestamps(words: &[crate::project::TranscriptWord]) -> bool {
+    let captionable: Vec<&crate::project::TranscriptWord> = words
+        .iter()
+        .filter(|word| is_captionable_text(&word.text))
+        .collect();
+    if captionable.is_empty() {
+        return false;
+    }
+    let usable = captionable
+        .iter()
+        .filter(|word| word.end_ms > word.start_ms)
+        .count();
+    usable * 2 >= captionable.len()
+}
+
+fn is_captionable_text(text: &str) -> bool {
+    text.chars().any(|c| c.is_alphanumeric())
 }
 
 fn chunk_captions(words: &[(u64, u64, String)]) -> Vec<CaptionCue> {
@@ -193,7 +216,10 @@ fn chunk_captions(words: &[(u64, u64, String)]) -> Vec<CaptionCue> {
 }
 
 fn clean_caption(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace()
+        .filter(|token| is_captionable_text(token))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub struct DraftInput<'a> {
@@ -203,95 +229,127 @@ pub struct DraftInput<'a> {
     pub segments: &'a [TranscriptSegment],
 }
 
+/// When the moment end cuts mid-transcript passage, extend to finish the thought.
+/// Caps extension at 3s; never invents dialogue.
+pub fn extend_end_to_complete_thought(
+    start_ms: u64,
+    end_ms: u64,
+    segments: &[TranscriptSegment],
+) -> u64 {
+    if end_ms <= start_ms {
+        return end_ms;
+    }
+    let max_end = end_ms.saturating_add(3_000);
+    let mut extended = end_ms;
+    for segment in segments {
+        if segment.end_ms <= segment.start_ms {
+            continue;
+        }
+        if segment.start_ms < end_ms && end_ms + 50 < segment.end_ms {
+            extended = extended.max(segment.end_ms.saturating_add(400).min(max_end));
+        }
+    }
+    extended.max(end_ms)
+}
+
 pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
     let moment = input.moment;
     let rank = input.rank.max(1);
-    let (pieces, removed_ms) = speech_ranges(moment.start_ms, moment.end_ms, input.silences);
+    let end_ms = extend_end_to_complete_thought(moment.start_ms, moment.end_ms, input.segments);
+    let (pieces, removed_ms) = speech_ranges(moment.start_ms, end_ms, input.silences);
     let pieces = if pieces.is_empty() {
         vec![SpeechPiece {
             start_ms: moment.start_ms,
-            end_ms: moment.end_ms,
+            end_ms,
         }]
     } else {
         pieces
     };
     let media_id = moment.media_id.clone();
-    let original = Sequence {
-        sequence_id: new_id("seq"),
-        name: format!("Short {rank} · Original"),
-        clips: vec![SequenceClip {
+    // Both formats share the same selected editorial clip boundaries and captions.
+    // Aspect / crop differs; timing does not unless the creator later edits one side.
+    let clips: Vec<SequenceClip> = pieces
+        .iter()
+        .map(|piece| SequenceClip {
             media_id: media_id.clone(),
-            start_ms: moment.start_ms,
-            end_ms: moment.end_ms,
-        }],
-        moment_id: moment.moment_id.clone(),
-        variation: VARIATION_ORIGINAL.into(),
-        aspect_ratio: ASPECT_SOURCE.into(),
-        caption_theme: String::new(),
-        export_preset: String::new(),
-        captions: Vec::new(),
-        changes: vec![change("original", "Kept this moment as recorded")],
-        preview_path: None,
-        source_start_ms: moment.start_ms,
-        source_end_ms: moment.end_ms,
-        editor: crate::project::EditorState::default(),
-    };
+            start_ms: piece.start_ms,
+            end_ms: piece.end_ms,
+        })
+        .collect();
     let captions = captions_for(&pieces, input.segments);
-    let mut changes = vec![change(
+    let mut shared_changes = vec![change(
         "trim",
         &format!(
             "Trimmed the moment to {}–{}",
             clock(moment.start_ms),
-            clock(moment.end_ms)
+            clock(end_ms)
         ),
     )];
     if removed_ms > 0 {
-        changes.push(change(
+        shared_changes.push(change(
             "silence",
             &format!("Removed {} sec of silence", seconds_label(removed_ms)),
         ));
     }
-    changes.push(change("crop", "Cropped the frame to 9:16"));
     if !captions.is_empty() {
         let noun = if captions.len() == 1 {
             "caption"
         } else {
             "captions"
         };
-        changes.push(change(
+        shared_changes.push(change(
             "captions",
             &format!("Added {} {noun}", captions.len()),
         ));
     }
-    changes.push(change(
+    shared_changes.push(change(
         "theme",
         &format!("Applied the {THEME_BOLD} caption theme"),
     ));
-    changes.push(change(
+    shared_changes.push(change(
         "preset",
         &format!("Set the {PRESET_SHORT} export preset"),
     ));
+    let mut original_changes = shared_changes.clone();
+    original_changes.insert(
+        0,
+        change("original", "Kept source aspect with the selected Tippy edit"),
+    );
+    let mut tippy_changes = shared_changes;
+    tippy_changes.push(change(
+        "crop",
+        "Fitted the frame to 9:16 without center-cropping away the subject",
+    ));
+    let original = Sequence {
+        sequence_id: new_id("seq"),
+        name: format!("Short {rank} · Original"),
+        clips: clips.clone(),
+        moment_id: moment.moment_id.clone(),
+        variation: VARIATION_ORIGINAL.into(),
+        aspect_ratio: ASPECT_SOURCE.into(),
+        caption_theme: THEME_BOLD.into(),
+        export_preset: PRESET_SHORT.into(),
+        captions: captions.clone(),
+        changes: original_changes,
+        preview_path: None,
+        source_start_ms: moment.start_ms,
+        source_end_ms: end_ms,
+        editor: crate::project::EditorState::default(),
+    };
     let tippy = Sequence {
         sequence_id: new_id("seq"),
         name: format!("Short {rank} · Tippy / {}", moment.category),
-        clips: pieces
-            .iter()
-            .map(|piece| SequenceClip {
-                media_id: media_id.clone(),
-                start_ms: piece.start_ms,
-                end_ms: piece.end_ms,
-            })
-            .collect(),
+        clips,
         moment_id: moment.moment_id.clone(),
         variation: VARIATION_TIPPY.into(),
         aspect_ratio: ASPECT_VERTICAL.into(),
         caption_theme: THEME_BOLD.into(),
         export_preset: PRESET_SHORT.into(),
         captions,
-        changes,
+        changes: tippy_changes,
         preview_path: None,
         source_start_ms: moment.start_ms,
-        source_end_ms: moment.end_ms,
+        source_end_ms: end_ms,
         editor: crate::project::EditorState::default(),
     };
     (original, tippy)
@@ -430,9 +488,12 @@ mod tests {
         assert_eq!(original.name, "Short 2 · Original");
         assert_eq!(tippy.name, "Short 2 · Tippy / Gameplay");
         assert_ne!(original.sequence_id, tippy.sequence_id);
-        assert_eq!(original.clips.len(), 1);
+        assert_eq!(original.clips.len(), tippy.clips.len());
         assert!(tippy.clips.len() > 1);
+        assert_eq!(original.aspect_ratio, "source");
         assert_eq!(tippy.aspect_ratio, "9:16");
+        assert_eq!(original.captions.len(), tippy.captions.len());
+        assert!(!original.captions.is_empty());
         assert_eq!(tippy.caption_theme, "Bold");
         assert_eq!(tippy.export_preset, "Short 9:16");
         assert!(tippy
@@ -442,7 +503,7 @@ mod tests {
         assert!(tippy
             .changes
             .iter()
-            .any(|change| change.label == "Cropped the frame to 9:16"));
+            .any(|change| change.kind == "crop" && change.label.contains("9:16")));
         assert!(tippy
             .changes
             .iter()
@@ -452,6 +513,12 @@ mod tests {
             .iter()
             .map(|clip| clip.end_ms.saturating_sub(clip.start_ms))
             .sum();
+        let original_span: u64 = original
+            .clips
+            .iter()
+            .map(|clip| clip.end_ms.saturating_sub(clip.start_ms))
+            .sum();
+        assert_eq!(original_span, tippy_span);
         assert!(tippy_span < 10_000);
     }
 
@@ -466,6 +533,8 @@ mod tests {
             }],
             segments: &[segment(500, 900, "hook")],
         });
+        assert_eq!(undo_last(&mut tippy).as_deref(), Some("crop"));
+        assert_eq!(tippy.aspect_ratio, "source");
         assert_eq!(undo_last(&mut tippy).as_deref(), Some("preset"));
         assert!(tippy.export_preset.is_empty());
         assert_eq!(undo_last(&mut tippy).as_deref(), Some("theme"));
@@ -476,8 +545,6 @@ mod tests {
             .changes
             .iter()
             .any(|change| change.kind == "captions" && change.undone));
-        assert_eq!(undo_last(&mut tippy).as_deref(), Some("crop"));
-        assert_eq!(tippy.aspect_ratio, "source");
         assert_eq!(undo_last(&mut tippy).as_deref(), Some("silence"));
         assert_eq!(tippy.clips.len(), 1);
         assert_eq!(tippy.clips[0].start_ms, 0);
@@ -501,6 +568,203 @@ mod tests {
         assert_eq!(clock(8_072_000), "2:14:32");
         assert_eq!(seconds_label(1_200), "1.2");
         assert_eq!(seconds_label(7_800), "7.8");
+    }
+
+    #[test]
+    fn collapsed_whisper_tokens_fall_back_to_segment_line() {
+        // T3 Reaction cache: most token offsets collapsed to 56400==56400.
+        // map_span drops them; only "this"/"is"/"." used to survive.
+        let t3_segment = TranscriptSegment {
+            segment_id: "seg_t3_reaction".into(),
+            start_ms: 56_400,
+            end_ms: 59_960,
+            text: "Bro, you know, that is crazy how dark this is.".into(),
+            speaker: None,
+            profanity: false,
+            words: vec![
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " Bro".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: ",".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " you".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " know".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: ",".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " that".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " is".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " crazy".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " how".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_400,
+                    end_ms: 56_400,
+                    text: " dark".into(),
+                },
+                TranscriptWord {
+                    start_ms: 56_450,
+                    end_ms: 57_550,
+                    text: " this".into(),
+                },
+                TranscriptWord {
+                    start_ms: 57_760,
+                    end_ms: 58_600,
+                    text: " is".into(),
+                },
+                TranscriptWord {
+                    start_ms: 58_620,
+                    end_ms: 59_960,
+                    text: ".".into(),
+                },
+            ],
+        };
+        let captions = captions_for(
+            &[SpeechPiece {
+                start_ms: 56_400,
+                end_ms: 59_564,
+            }],
+            &[t3_segment.clone()],
+        );
+        let joined = captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.to_lowercase().contains("crazy how dark"),
+            "expected full spoken line, got {joined:?}"
+        );
+        assert!(!captions.iter().any(|caption| caption.text.trim() == "."));
+        let (original, tippy) = draft_variations(DraftInput {
+            rank: 1,
+            moment: &Moment {
+                moment_id: "mom_abb7".into(),
+                media_id: "media_1".into(),
+                start_ms: 56_400,
+                end_ms: 59_960,
+                usable_ms: 3_560,
+                category: "Reaction".into(),
+                quote: "Bro, you know, that is crazy how dark this is.".into(),
+                explanation: "Reaction".into(),
+                preview_path: None,
+                scores: MomentScores {
+                    hook_strength: 1.0,
+                    emotion: 0.39,
+                    clarity: 1.0,
+                    payoff: 0.35,
+                    pacing: 0.25,
+                    standalone_context: 0.95,
+                },
+            },
+            silences: &[SilenceSpan {
+                start_ms: 59_564,
+                end_ms: 61_542,
+            }],
+            segments: &[t3_segment],
+        });
+        assert_eq!(original.clips, tippy.clips);
+        assert_eq!(original.captions.len(), tippy.captions.len());
+        assert_eq!(
+            original.clips[0]
+                .end_ms
+                .saturating_sub(original.clips[0].start_ms),
+            3_164
+        );
+        let h = original
+            .captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let v = tippy
+            .captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(h, v);
+        assert!(h.to_lowercase().contains("crazy how dark"));
+    }
+
+    #[test]
+    fn thought_extension_finishes_straddling_passage() {
+        let start = 6_500u64;
+        let end = 16_500u64;
+        let segments = vec![
+            segment(6_180, 6_820, "Ain't no way."),
+            segment(10_800, 12_820, "This man was not capable of doing this."),
+            segment(15_560, 17_500, "Why would you like uncover me like this?"),
+        ];
+        let extended = extend_end_to_complete_thought(start, end, &segments);
+        assert!(extended >= 17_500);
+        assert!(extended <= end + 3_000);
+        let (original, tippy) = draft_variations(DraftInput {
+            rank: 1,
+            moment: &Moment {
+                moment_id: "mom_uncover".into(),
+                media_id: "media_1".into(),
+                start_ms: start,
+                end_ms: end,
+                usable_ms: 10_000,
+                category: "Recommended".into(),
+                quote: "Why would you uncover me this?".into(),
+                explanation: "test".into(),
+                preview_path: None,
+                scores: MomentScores {
+                    hook_strength: 0.8,
+                    emotion: 0.6,
+                    clarity: 0.8,
+                    payoff: 0.7,
+                    pacing: 0.5,
+                    standalone_context: 0.8,
+                },
+            },
+            silences: &[],
+            segments: &segments,
+        });
+        assert_eq!(original.source_end_ms, tippy.source_end_ms);
+        assert!(original.source_end_ms >= 17_500);
+        let joined = tippy
+            .captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.to_lowercase().contains("like this"),
+            "expected complete uncover thought, got {joined:?}"
+        );
     }
 
     #[test]

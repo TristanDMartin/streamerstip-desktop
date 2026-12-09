@@ -58,6 +58,15 @@ export interface BackendGuardSnapshot {
   lastIssue: string | null;
   lastHeartbeatAt: string;
   message: string;
+  telemetryHealth?: string;
+  containmentStatus?: string;
+  containmentVerified?: boolean;
+  activeAiProvider?: string | null;
+  processingStage?: string | null;
+  analysisWindowsCompleted?: number | null;
+  analysisWindowsTotal?: number | null;
+  lastVerifiedCheckpoint?: string | null;
+  workerMemoryMb?: number | null;
 }
 
 export interface ProcessKillResult {
@@ -104,6 +113,30 @@ export async function guardAcknowledgeEmergency(): Promise<BackendGuardSnapshot 
   try {
     const snap = await invoke<BackendGuardSnapshot>("guard_acknowledge_emergency");
     return isBackendGuardSnapshot(snap) ? snap : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function guardResumeSafeMode(): Promise<BackendGuardSnapshot> {
+  return invoke<BackendGuardSnapshot>("guard_resume_safe_mode");
+}
+
+export interface GuardRecoveryStatus {
+  projectId: string | null;
+  projectName: string | null;
+  stage: string | null;
+  lastVerifiedProgress: number | null;
+  processingStopped: boolean;
+  workersTerminated: boolean;
+  checkpointExists: boolean;
+  sourceRecordingStatus: string;
+  recoveryState: string;
+}
+
+export async function guardRecoveryStatus(): Promise<GuardRecoveryStatus | null> {
+  try {
+    return await invoke<GuardRecoveryStatus>("guard_recovery_status");
   } catch {
     return null;
   }
@@ -173,6 +206,32 @@ export function preparePlayback(sourcePath: string): Promise<string> {
 
 export function importVideo(projectId: string, path: string): Promise<Project> {
   return invoke<Project>("import_video", { projectId, path });
+}
+
+export function startMediaAnalysis(
+  projectId: string,
+  mediaId: string,
+): Promise<Project> {
+  return invoke<Project>("start_media_analysis", { projectId, mediaId });
+}
+
+export function requestPreviewWindow(
+  projectId: string,
+  mediaId: string,
+  startMs?: number,
+): Promise<Project> {
+  return invoke<Project>("request_preview_window", {
+    projectId,
+    mediaId,
+    startMs: startMs ?? null,
+  });
+}
+
+export function requestPlaybackProxy(
+  projectId: string,
+  mediaId: string,
+): Promise<Project> {
+  return invoke<Project>("request_playback_proxy", { projectId, mediaId });
 }
 
 export function cancelDirectorRender(projectId: string): Promise<void> {

@@ -101,6 +101,72 @@ export function TippyGuardPanel({
                 {snapshot?.restartLoopBlocked ? "Blocked" : "Off"}
               </dd>
             </div>
+            <div>
+              <dt>Telemetry</dt>
+              <dd data-testid="tippy-guard-telemetry">
+                {snapshot?.telemetryHealth === "ok"
+                  ? "Verified"
+                  : snapshot?.telemetryHealth ?? "Unavailable"}
+              </dd>
+            </div>
+            <div>
+              <dt>Worker containment</dt>
+              <dd data-testid="tippy-guard-containment">
+                {snapshot?.containmentVerified
+                  ? snapshot?.containmentStatus ?? "Verified"
+                  : snapshot?.containmentStatus ?? "Unverified"}
+              </dd>
+            </div>
+            <div>
+              <dt>Containment verified</dt>
+              <dd data-testid="tippy-guard-containment-verified">
+                {snapshot?.containmentVerified ? "Yes" : "No"}
+              </dd>
+            </div>
+            <div>
+              <dt>Commit %</dt>
+              <dd data-testid="tippy-guard-commit">
+                {(() => {
+                  const commit = (snapshot?.readings ?? []).find((r) => r.label === "Commit");
+                  return commit?.measured ? commit.value : "Not measured";
+                })()}
+              </dd>
+            </div>
+            <div>
+              <dt>AI provider</dt>
+              <dd data-testid="tippy-guard-provider">
+                {snapshot?.activeAiProvider ?? "Not measured"}
+              </dd>
+            </div>
+            <div>
+              <dt>Processing stage</dt>
+              <dd data-testid="tippy-guard-stage">
+                {snapshot?.processingStage ?? "Not measured"}
+              </dd>
+            </div>
+            <div>
+              <dt>Analysis windows</dt>
+              <dd data-testid="tippy-guard-windows">
+                {snapshot?.analysisWindowsCompleted != null &&
+                snapshot?.analysisWindowsTotal != null
+                  ? `${snapshot.analysisWindowsCompleted}/${snapshot.analysisWindowsTotal}`
+                  : "Not measured"}
+              </dd>
+            </div>
+            <div>
+              <dt>Last checkpoint</dt>
+              <dd data-testid="tippy-guard-checkpoint">
+                {snapshot?.lastVerifiedCheckpoint ?? "Not measured"}
+              </dd>
+            </div>
+            <div>
+              <dt>Worker memory</dt>
+              <dd data-testid="tippy-guard-worker-mem">
+                {snapshot?.workerMemoryMb != null
+                  ? `${Math.round(snapshot.workerMemoryMb)} MB`
+                  : "Not measured"}
+              </dd>
+            </div>
           </>
         ) : null}
       </dl>

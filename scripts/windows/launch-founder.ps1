@@ -37,6 +37,12 @@ if (-not $MediaBin -and -not (Get-Command ffmpeg.exe -ErrorAction SilentlyContin
         Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
 if ($MediaBin) { $env:Path = "$MediaBin;$env:Path" }
+$localBin = Join-Path $env:USERPROFILE '.local\bin'
+if (Test-Path -LiteralPath $localBin) { $env:Path = "$localBin;$env:Path" }
+if (-not $env:TIPPY_WHISPER_MODEL) {
+    $model = Join-Path $env:USERPROFILE '.local\share\tippy\ggml-tiny.en.bin'
+    if (Test-Path -LiteralPath $model -PathType Leaf) { $env:TIPPY_WHISPER_MODEL = $model }
+}
 if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
     $env:Path = "$env:ProgramFiles\nodejs;$env:Path"
 }

@@ -2,11 +2,14 @@ mod account;
 mod actions;
 mod ai;
 mod atomic;
+mod canonical;
+pub mod packaged_runtime;
 mod editor;
 mod error;
 mod flags;
 mod guard;
 mod http_framing;
+mod job_containment;
 mod jobs;
 mod keychain;
 mod library;
@@ -17,6 +20,7 @@ mod preview;
 mod project;
 mod runtime;
 mod resources;
+mod win_cmd;
 mod scout;
 mod service;
 mod scanner_library;
@@ -26,11 +30,12 @@ mod speech;
 mod team;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use serde_json::json;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::account::LocalAccount;
@@ -52,6 +57,7 @@ struct AppMeta {
     preview_origin: String,
     streamerstip_react_root: Option<String>,
     vod_scanner_cli: Option<String>,
+    canonical_intelligence: crate::canonical::CanonicalReadiness,
     /// True when TIPPY_GUARD_SIMULATE enables test-only emergency injection.
     guard_simulate_enabled: bool,
     /// True when TIPPY_T1_AUTOMATION enables idle Preview automation helpers.
@@ -84,6 +90,7 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         preview_origin: state.preview_origin.clone(),
         streamerstip_react_root: react_root,
         vod_scanner_cli,
+        canonical_intelligence: canonical::readiness(&state.flags),
         guard_simulate_enabled: guard_simulate_allowed(),
         t1_automation: matches!(
             std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
@@ -155,6 +162,54 @@ fn guard_clear_crash_recovery(
     let snap = guard::snapshot_dto(&persisted);
     let _ = app.emit("tippy://guard/snapshot", &snap);
     Ok(snap)
+}
+
+#[tauri::command]
+fn guard_resume_safe_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<guard::GuardSnapshotDto, String> {
+    let data_dir = state
+        .store
+        .lock()
+        .map_err(|_| "store_busy".to_string())?
+        .root()
+        .to_path_buf();
+    let persisted = guard::resume_safe_mode(&data_dir).map_err(|err| err.to_string())?;
+    log::log_line(
+        &state.log_path,
+        "info",
+        "Tippy Guard: Resume in Safe Mode cleared crash recovery after admission checks",
+    );
+    let snap = guard::snapshot_dto(&persisted);
+    let _ = app.emit("tippy://guard/snapshot", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn guard_recovery_status(
+    state: State<'_, AppState>,
+) -> Result<guard::GuardRecoveryStatusDto, String> {
+    let store = state.store.lock().map_err(|_| "store_busy".to_string())?;
+    let data_dir = store.root().to_path_buf();
+    let ids = store.list_ids().map_err(|err| err.to_string())?;
+    let mut projects = Vec::new();
+    for id in &ids {
+        if let Ok(project) = store.load_project(id) {
+            projects.push(project);
+        }
+    }
+    drop(store);
+    let mut status = guard::recovery_status(&projects);
+    let guard_state = guard::load_state(&data_dir);
+    if guard_state.restart_loop_blocked {
+        status.recovery_state = "Restart-loop lock active".into();
+    } else if guard_state.crash_recovery {
+        status.recovery_state = "Crash recovery — intensive work stays blocked until Resume in Safe Mode".into();
+    } else if guard_state.emergency_active {
+        status.recovery_state = "Emergency stop active".into();
+    }
+    Ok(status)
 }
 
 fn guard_simulate_allowed() -> bool {
@@ -262,15 +317,43 @@ fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) 
 }
 
 #[tauri::command]
-async fn pick_video(app: AppHandle, audio: Option<bool>) -> Result<Option<String>, String> {
-    let picker = app.dialog().file();
-    let picked = if audio.unwrap_or(false) {
-        picker.add_filter("Audio", &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mkv"])
-            .set_title("Choose audio source").blocking_pick_file()
+async fn pick_video(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    audio: Option<bool>,
+) -> Result<Option<String>, String> {
+    // Never call blocking_pick_file from a command: on Windows it deadlocks the
+    // UI thread (run_on_main_thread + sync recv) so the dialog never appears and
+    // the window goes Not Responding. Use the callback API and wait off-thread.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut picker = app.dialog().file();
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        picker = picker.set_parent(&window);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = &window;
+    }
+    let picker = if audio.unwrap_or(false) {
+        picker
+            .add_filter(
+                "Audio",
+                &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mkv"],
+            )
+            .set_title("Choose audio source")
     } else {
-        picker.add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v"])
-            .set_title("Import video").blocking_pick_file()
+        picker
+            .add_filter("Video", &["mp4", "mov", "mkv", "webm", "m4v"])
+            .set_title("Import video")
     };
+    picker.pick_file(move |file| {
+        let _ = tx.send(file);
+    });
+    let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|_| "pick_video_channel_closed".to_string())?;
     match picked {
         Some(path) => Ok(Some(
             path.into_path()
@@ -283,13 +366,66 @@ async fn pick_video(app: AppHandle, audio: Option<bool>) -> Result<Option<String
 }
 
 #[tauri::command]
-fn import_video(
+async fn import_video(
     app: AppHandle,
-    state: State<'_, AppState>,
     project_id: String,
     path: String,
 ) -> Result<Project, String> {
-    let project = service::import_video(state.inner(), &project_id, std::path::Path::new(&path))
+    // Keep host metrics / store work off the UI and async executor so a wedged
+    // nvidia-smi / probe path cannot freeze the WebView invoke channel.
+    let app_for_work = app.clone();
+    let project_id_for_work = project_id.clone();
+    let project = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_for_work.state::<AppState>();
+        service::import_video(
+            state.inner(),
+            &project_id_for_work,
+            std::path::Path::new(&path),
+        )
+        .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn start_media_analysis(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Project, String> {
+    let project = service::start_media_analysis(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn request_preview_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+    start_ms: Option<u64>,
+) -> Result<Project, String> {
+    let project =
+        service::request_preview_window(state.inner(), &project_id, &media_id, start_ms)
+            .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn request_playback_proxy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Project, String> {
+    let project = service::request_playback_proxy(state.inner(), &project_id, &media_id)
         .map_err(|err| err.to_string())?;
     kick(&app, &project_id);
     Ok(project)
@@ -557,11 +693,12 @@ async fn sample_source_layout(app: AppHandle, project_id: String) -> Result<Vec<
         let mut frames = Vec::new();
         for fraction in [0.12, 0.38, 0.64, 0.88] {
             let seek = format!("{:.3}", probe.duration_ms as f64 / 1000.0 * fraction);
-            let sample = std::process::Command::new("ffmpeg")
-                .args(["-nostdin", "-v", "error", "-timelimit", "8", "-ss", &seek, "-i", &media.original_path,
+            let mut sample_cmd = std::process::Command::new("ffmpeg");
+            sample_cmd.args(["-nostdin", "-v", "error", "-timelimit", "8", "-ss", &seek, "-i", &media.original_path,
                     "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=160:90,format=gray",
-                    "-threads", "1", "-f", "rawvideo", "-"])
-                .output().map_err(|err| err.to_string())?;
+                    "-threads", "1", "-f", "rawvideo", "-"]);
+            crate::win_cmd::apply_create_no_window(&mut sample_cmd);
+            let sample = sample_cmd.output().map_err(|err| err.to_string())?;
             if !sample.status.success() || sample.stdout.len() != 160 * 90 {
                 return Err("Studio could not sample the recording layout.".into());
             }
@@ -773,7 +910,8 @@ fn index_project_media(
 
 #[tauri::command]
 fn host_resources() -> resources::HostResources {
-    resources::read_host_metrics()
+    // Cached-only IPC read. Probes run on the watchdog thread and publish here.
+    resources::cached_host_metrics()
 }
 
 #[tauri::command]
@@ -789,6 +927,60 @@ fn data_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn std::error::Error>> {
         }
     }
     Ok(app.path().app_data_dir()?)
+}
+
+fn write_canonical_preflight(dir: &Path, state: &AppState) {
+    let ready = canonical::readiness(&state.flags);
+    let guard_state = guard::load_state(dir);
+    let snap = guard::snapshot_dto(&guard_state);
+    let payload = json!({
+        "schemaVersion": 1,
+        "at": project::now_iso(),
+        "safeStartup": matches!(
+            std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        ),
+        "sessionAuthorizeEnv": matches!(
+            std::env::var("TIPPY_CANONICAL_SESSION_AUTHORIZE").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        ),
+        "effectiveFlags": {
+            "desktopVodIntelligence": state.flags.desktop_vod_intelligence
+        },
+        "canonicalIntelligence": ready,
+        "selectedEngine": ready.selected_engine,
+        "guard": {
+            "profile": snap.profile,
+            "level": snap.level,
+            "processingAllowed": snap.processing_allowed,
+            "intensiveBlocked": snap.intensive_blocked,
+            "crashRecovery": snap.crash_recovery,
+            "emergencyActive": snap.emergency_active,
+            "restartLoopBlocked": snap.restart_loop_blocked,
+            "pressureLevel": snap.pressure_level,
+            "sessionAuthorized": guard::is_canonical_session_authorized(),
+            "admitKind": guard::CANONICAL_SESSION_ADMIT_KIND
+        },
+        "dependencies": {
+            "scannerCli": ready.scanner_cli,
+            "speechPython": ready.speech_python,
+            "ocrPython": ready.ocr_python,
+            "visionPython": ready.vision_python,
+            "directorWorker": ready.director_worker,
+            "speechReady": ready.speech_ready,
+            "ocrReady": ready.ocr_ready,
+            "visionReady": ready.vision_ready,
+            "qwenReady": ready.qwen_ready
+        }
+    });
+    let path = dir.join("canonical-preflight.json");
+    if let Err(err) = crate::atomic::write_json(&path, &payload) {
+        log::log_line(
+            &state.log_path,
+            "warn",
+            &format!("failed to write {}: {err}", path.display()),
+        );
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -807,15 +999,73 @@ pub fn run() {
                 std::env::var("TIPPY_SAFE_STARTUP").as_deref(),
                 Ok("1") | Ok("true") | Ok("TRUE")
             );
+            let session_authorize = matches!(
+                std::env::var("TIPPY_CANONICAL_SESSION_AUTHORIZE").as_deref(),
+                Ok("1") | Ok("true") | Ok("TRUE")
+            );
             if safe_startup {
+                // Keep crash-safe defaults: never auto-enable from flags.json alone.
                 state.flags.desktop_vod_intelligence = false;
                 log::log_line(
                     &state.log_path,
                     "info",
                     "TIPPY_SAFE_STARTUP: intensive VOD intelligence disabled until manually enabled",
                 );
+                if session_authorize {
+                    match guard::authorize_canonical_session() {
+                        Ok(()) => {
+                            // Process-local only — does not rewrite flags.json / production defaults.
+                            state.flags.desktop_vod_intelligence = true;
+                            log::log_line(
+                                &state.log_path,
+                                "info",
+                                "Tippy Guard admitted canonical session authorization for this Preview process",
+                            );
+                        }
+                        Err(err) => {
+                            guard::mark_canonical_session_blocked(&err);
+                            log::log_line(
+                                &state.log_path,
+                                "warn",
+                                &format!(
+                                    "Canonical session authorization blocked (no Scout fallback while requested): {err}"
+                                ),
+                            );
+                        }
+                    }
+                }
             } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
                 state.flags.desktop_vod_intelligence = true;
+            } else if session_authorize {
+                match guard::authorize_canonical_session() {
+                    Ok(()) => {
+                        state.flags.desktop_vod_intelligence = true;
+                        log::log_line(
+                            &state.log_path,
+                            "info",
+                            "Tippy Guard admitted canonical session authorization for this process",
+                        );
+                    }
+                    Err(err) => {
+                        guard::mark_canonical_session_blocked(&err);
+                        log::log_line(
+                            &state.log_path,
+                            "warn",
+                            &format!("Canonical session authorization blocked: {err}"),
+                        );
+                    }
+                }
+            }
+            write_canonical_preflight(&dir, &state);
+            if matches!(
+                std::env::var("TIPPY_CANONICAL_PREFLIGHT").as_deref(),
+                Ok("1") | Ok("true") | Ok("TRUE")
+            ) {
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    "TIPPY_CANONICAL_PREFLIGHT: wrote canonical-preflight.json (no recording import)",
+                );
             }
             match preview::serve(dir) {
                 Ok(origin) => {
@@ -882,7 +1132,6 @@ pub fn run() {
                     let mut last_band = resources::PressureBand::Normal;
                     let mut critical_tripped = false;
                     loop {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
                         // Test hook: force pressure without UI (survives WebView kill).
                         let forced = std::fs::read_to_string(data_dir.join("force-pressure.txt"))
                             .ok()
@@ -891,12 +1140,22 @@ pub fn run() {
                         if forced.as_deref() == Some("clear") {
                             let _ = std::fs::remove_file(data_dir.join("force-pressure.txt"));
                         }
+                        // Probe on this non-UI thread only, then publish for IPC.
                         let host = resources::read_host_metrics();
-                        let mut band = resources::classify_pressure(
-                            host.memory_percent,
-                            host.commit_percent,
-                            host.avail_phys_mb,
-                        );
+                        resources::publish_host_metrics_cache(host.clone());
+                        let assessed = resources::assess_host_pressure(&host);
+                        let mut band = match assessed {
+                            Ok(b) => {
+                                guard::record_telemetry_ok();
+                                b
+                            }
+                            Err(fault) => {
+                                guard::record_telemetry_fault(fault);
+                                // Fail closed: treat unavailable/stale like High (pause intensive).
+                                resources::PressureBand::High
+                            }
+                        };
+                        let telemetry_fault = assessed.is_err();
                         if let Some(raw) = forced.as_deref() {
                             band = match raw {
                                 "elevated" => resources::PressureBand::Elevated,
@@ -908,7 +1167,52 @@ pub fn run() {
                         }
                         let line = resources::native_monitor_line(&host, band);
                         let _ = resources::append_decision(&monitor_path, &line);
+                        if telemetry_fault {
+                            let issue = "Tippy Guard paused intensive work — host telemetry unavailable or invalid (fail closed).";
+                            let _ = guard::set_pressure_label(
+                                &data_dir,
+                                "telemetry_unavailable",
+                                Some(issue),
+                            );
+                            let app_state = handle.state::<AppState>();
+                            let mut projects = Vec::new();
+                            if let Ok(ids) = app_state
+                                .store
+                                .lock()
+                                .map_err(|_| ())
+                                .and_then(|store| store.list_ids().map_err(|_| ()))
+                            {
+                                for id in &ids {
+                                    if let Ok(project) = app_state
+                                        .store
+                                        .lock()
+                                        .map_err(|_| ())
+                                        .and_then(|store| store.load_project(id).map_err(|_| ()))
+                                    {
+                                        projects.push(project);
+                                    }
+                                }
+                            }
+                            let paused = guard::soft_pause_intensive(&mut projects, issue);
+                            if let Ok(store) = app_state.store.lock() {
+                                for project in &projects {
+                                    let _ = store.save_project(project, true);
+                                }
+                            }
+                            let persisted = guard::load_state(&data_dir);
+                            let snap = guard::snapshot_dto(&persisted);
+                            let _ = handle.emit("tippy://guard/snapshot", &snap);
+                            log::log_line(
+                                &log_path,
+                                "warn",
+                                &format!("Tippy Guard telemetry fault pause intensive paused={paused}"),
+                            );
+                            last_band = band;
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            continue;
+                        }
                         if band == last_band && band != resources::PressureBand::Critical {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         }
                         let state = handle.state::<AppState>();
@@ -918,6 +1222,7 @@ pub fn run() {
                             .map_err(|_| ())
                             .and_then(|store| store.list_ids().map_err(|_| ()))
                         else {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         };
                         let mut projects = Vec::new();
@@ -997,6 +1302,7 @@ pub fn run() {
                             resources::PressureBand::Critical => {
                                 if critical_tripped {
                                     last_band = band;
+                                    std::thread::sleep(std::time::Duration::from_secs(2));
                                     continue;
                                 }
                                 critical_tripped = true;
@@ -1007,6 +1313,9 @@ pub fn run() {
                                     host.commit_percent.unwrap_or(0.0)
                                 );
                                 log::log_line(&log_path, "warn", &issue);
+                                // Best-effort offender attribution (was missing on the 37GB incident).
+                                let snapshot = resources::top_process_memory_snapshot(8);
+                                log::log_line(&log_path, "warn", &snapshot);
                                 if let Ok(cancels) = state.cancels.lock() {
                                     for flag in cancels.values() {
                                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1033,6 +1342,7 @@ pub fn run() {
                             }
                         }
                         last_band = band;
+                        std::thread::sleep(std::time::Duration::from_secs(2));
                     }
                 });
             }
@@ -1099,6 +1409,8 @@ pub fn run() {
             guard_set_profile,
             guard_acknowledge_emergency,
             guard_clear_crash_recovery,
+            guard_resume_safe_mode,
+            guard_recovery_status,
             guard_emergency_stop,
             guard_simulate_emergency,
             list_workspace,
@@ -1106,6 +1418,9 @@ pub fn run() {
             open_project,
             pick_video,
             import_video,
+            start_media_analysis,
+            request_preview_window,
+            request_playback_proxy,
             export_video,
             cancel_job,
             pause_job,
@@ -1152,8 +1467,42 @@ pub fn run() {
             host_resources,
             log_resource_decision
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Tippy Desktop");
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
+                if let Some(state) = window.try_state::<AppState>() {
+                    match service::shutdown_cancel_all_work(state.inner()) {
+                        Ok(report) => {
+                            log::log_line(
+                                &state.log_path,
+                                "info",
+                                &format!(
+                                    "window close shutdown cancel projects={} kills={} workers_alive={}",
+                                    report.projects_settled,
+                                    report.kills.len(),
+                                    report.workers_alive_after
+                                ),
+                            );
+                        }
+                        Err(err) => {
+                            log::log_line(
+                                &state.log_path,
+                                "error",
+                                &format!("window close shutdown cancel failed: {err}"),
+                            );
+                        }
+                    }
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Tippy Desktop")
+        .run(|app_handle, event| {
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let _ = service::shutdown_cancel_all_work(state.inner());
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1163,5 +1512,133 @@ mod hotkey_tests {
         let builder = tauri_plugin_global_shortcut::Builder::<tauri::Wry>::new();
         let _ = builder;
         assert_eq!(crate::resources::CAPTURE_ACCELERATOR, "CommandOrControl+Shift+F9");
+    }
+}
+
+#[cfg(test)]
+mod pick_video_regression_tests {
+    #[test]
+    fn pick_video_must_not_call_blocking_pick_file() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("async fn pick_video")
+            .expect("pick_video command missing");
+        let body = &src[start..];
+        let end = body
+            .find("async fn import_video")
+            .expect("import_video should follow pick_video");
+        let pick_video = &body[..end];
+        assert!(
+            !pick_video.contains(".blocking_pick_file"),
+            "pick_video must not call .blocking_pick_file (UI-thread deadlock on Windows)"
+        );
+        assert!(
+            pick_video.contains(".pick_file("),
+            "pick_video must use the non-blocking pick_file callback API"
+        );
+        assert!(
+            pick_video.contains("set_parent") && pick_video.contains("spawn_blocking"),
+            "pick_video must set a parent window and wait off the UI thread"
+        );
+    }
+
+    #[test]
+    fn import_video_command_must_run_off_executor_via_spawn_blocking() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("async fn import_video")
+            .expect("import_video command must be async");
+        let body = &src[start..];
+        let end = body
+            .find("#[tauri::command]")
+            .expect("next command after import_video");
+        let import_video = &body[..end];
+        assert!(
+            import_video.contains("spawn_blocking"),
+            "import_video must use spawn_blocking so host probes cannot hang the UI invoke path"
+        );
+    }
+
+    #[test]
+    fn host_resources_command_must_be_cached_only_no_blocking_join() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("fn host_resources")
+            .expect("host_resources command missing");
+        let body = &src[start..];
+        let end = body.find("#[tauri::command]").unwrap_or(400);
+        let host_resources = &body[..end.min(body.len())];
+        assert!(
+            !host_resources.contains("spawn_blocking"),
+            "host_resources must not spawn_blocking on the IPC path"
+        );
+        assert!(
+            !host_resources.contains("read_host_metrics"),
+            "host_resources must not call read_host_metrics on the IPC/UI thread"
+        );
+        assert!(
+            !host_resources.contains("block_on") && !host_resources.contains(".await"),
+            "host_resources must not await/block_on on the IPC thread"
+        );
+        assert!(
+            host_resources.contains("cached_host_metrics"),
+            "host_resources must return the watchdog cache only"
+        );
+        assert!(
+            src.contains("publish_host_metrics_cache"),
+            "watchdog must publish_host_metrics_cache for IPC readers"
+        );
+    }
+
+    #[test]
+    fn window_close_and_exit_must_shutdown_cancel_all_work() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("on_window_event"),
+            "window X / close must hook on_window_event"
+        );
+        assert!(
+            src.contains("shutdown_cancel_all_work"),
+            "close/quit must call shutdown_cancel_all_work"
+        );
+        assert!(
+            src.contains("RunEvent::Exit") || src.contains("RunEvent::ExitRequested"),
+            "File>Quit / process exit must run shutdown cancel"
+        );
+        assert!(
+            src.contains("WindowEvent::CloseRequested") || src.contains("WindowEvent::Destroyed"),
+            "CloseRequested/Destroyed must cancel in-flight work"
+        );
+    }
+
+    #[test]
+    fn startup_idle_commands_must_not_probe_host_metrics_inline() {
+        // Commands polled at idle / startup must not call read_host_metrics.
+        let src = include_str!("lib.rs");
+        for name in [
+            "fn host_resources",
+            "fn log_resource_decision",
+            "fn guard_get_snapshot",
+            "fn list_workspace",
+            "fn app_meta",
+        ] {
+            let start = src.find(name).unwrap_or_else(|| panic!("{name} missing"));
+            let body = &src[start..];
+            // Bound to this function only (next top-level fn / attribute).
+            let end = body[1..]
+                .find("\nfn ")
+                .map(|i| i + 1)
+                .or_else(|| body.find("\n#[tauri::command]"))
+                .unwrap_or(500);
+            let cmd = &body[..end.min(body.len()).min(600)];
+            assert!(
+                !cmd.contains("read_host_metrics"),
+                "{name} must not call read_host_metrics on the IPC thread"
+            );
+            assert!(
+                !cmd.contains("nvidia-smi") && !cmd.contains("powershell"),
+                "{name} must not spawn nvidia-smi/powershell on the IPC thread"
+            );
+        }
     }
 }

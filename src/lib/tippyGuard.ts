@@ -55,6 +55,8 @@ export interface TippyGuardSnapshot {
   pressureLevel: GuardPressureLevel;
   suspendProcessing: boolean;
   criticalPressure: boolean;
+  /** Backend emergency popup flag — false after Keep Paused. */
+  emergencyActive: boolean;
   intensiveBlocked: boolean;
   crashRecovery: boolean;
   restartLoopBlocked: boolean;
@@ -64,6 +66,16 @@ export interface TippyGuardSnapshot {
   sampleAtMs: number | null;
   canResumeSafeMode: boolean;
   statusMessage: string;
+  /** Backend safety surface — unavailable values stay measured:false in readings. */
+  telemetryHealth?: string;
+  containmentStatus?: string;
+  containmentVerified?: boolean;
+  activeAiProvider?: string | null;
+  processingStage?: string | null;
+  analysisWindowsCompleted?: number | null;
+  analysisWindowsTotal?: number | null;
+  lastVerifiedCheckpoint?: string | null;
+  workerMemoryMb?: number | null;
 }
 
 export interface EmergencyPauseClaim {
@@ -79,11 +91,15 @@ export interface EmergencyPauseClaim {
   recoveryState: string | null;
 }
 
+export type EmergencyActionPhase = "idle" | "pending" | "success" | "failure";
+
 export interface EmergencyPauseState extends EmergencyPauseClaim {
   visible: boolean;
   title: typeof TIPPY_GUARD_EMERGENCY_TITLE;
   canResumeSafeMode: boolean;
   protectionSource: GuardProtectionSource;
+  actionPhase?: EmergencyActionPhase;
+  actionMessage?: string | null;
 }
 
 export { RESOURCE_PROFILES, RESOURCE_PROFILE_LABELS, isResourceProfile };
@@ -135,6 +151,10 @@ export function buildGuardReadings(sample: ResourceSample | null): GuardReading[
       : sample.obsProcessDetected
         ? "Detected"
         : "Not active";
+  const sampleExt = sample as ResourceSample & {
+    commitPercent?: number | null;
+    availPhysMb?: number | null;
+  };
   return [
     {
       label: "CPU",
@@ -145,6 +165,22 @@ export function buildGuardReadings(sample: ResourceSample | null): GuardReading[
       label: "Memory",
       value: sample.memoryPercent === null ? null : `${Math.round(sample.memoryPercent)}%`,
       measured: sample.memoryPercent !== null,
+    },
+    {
+      label: "Commit",
+      value:
+        sampleExt.commitPercent == null || !Number.isFinite(sampleExt.commitPercent)
+          ? null
+          : `${Math.round(sampleExt.commitPercent)}%`,
+      measured: sampleExt.commitPercent != null && Number.isFinite(sampleExt.commitPercent),
+    },
+    {
+      label: "Available",
+      value:
+        sampleExt.availPhysMb == null || !Number.isFinite(sampleExt.availPhysMb)
+          ? null
+          : `${Math.round(sampleExt.availPhysMb)} MB`,
+      measured: sampleExt.availPhysMb != null && Number.isFinite(sampleExt.availPhysMb),
     },
     {
       label: "GPU",
@@ -223,6 +259,7 @@ export function stepTippyGuard(input: {
     pressureLevel,
     suspendProcessing: stepped.decision.suspendProcessing,
     criticalPressure: stepped.decision.criticalPressure,
+    emergencyActive: stepped.decision.criticalPressure,
     intensiveBlocked: stepped.decision.suspendProcessing,
     crashRecovery: pressureLevel === "crash_recovery",
     restartLoopBlocked: false,
@@ -256,11 +293,12 @@ export function buildEmergencyPauseState(input: {
   issue?: string | null;
   recoveryState?: string | null;
 }): EmergencyPauseState {
+  // Popup stays up only for an active emergency (or fallback critical). Crash
+  // recovery alone keeps intensive work blocked via banner, not a modal.
   const visible =
-    input.snapshot.criticalPressure ||
-    input.snapshot.crashRecovery ||
-    input.snapshot.restartLoopBlocked ||
-    (input.snapshot.intensiveBlocked && input.snapshot.backendGuardActive);
+    input.snapshot.emergencyActive ||
+    (input.snapshot.criticalPressure && !input.snapshot.backendGuardActive) ||
+    input.snapshot.restartLoopBlocked;
   const issue =
     input.issue ??
     (visible
@@ -271,7 +309,7 @@ export function buildEmergencyPauseState(input: {
     (input.snapshot.restartLoopBlocked
       ? "Restart-loop lock active"
       : input.snapshot.crashRecovery
-        ? "Crash recovery — manual resume only"
+        ? "Crash recovery — intensive work stays blocked until Resume in Safe Mode"
         : input.snapshot.backendGuardActive
           ? null
           : "Fallback telemetry only");
@@ -292,12 +330,10 @@ export function buildEmergencyPauseState(input: {
       input.checkpointExists === undefined ? null : input.checkpointExists,
     sourceRecordingStatus: input.sourceRecordingStatus ?? null,
     recoveryState,
+    // Allow a Resume attempt whenever backend Guard is live and not restart-loop locked.
+    // Backend admission returns the concrete refusal reason when unsafe.
     canResumeSafeMode:
-      input.snapshot.backendGuardActive &&
-      input.snapshot.canResumeSafeMode &&
-      !input.snapshot.criticalPressure &&
-      !input.snapshot.crashRecovery &&
-      !input.snapshot.restartLoopBlocked,
+      input.snapshot.backendGuardActive && !input.snapshot.restartLoopBlocked,
     protectionSource: input.snapshot.protectionSource,
   };
 }
@@ -414,6 +450,9 @@ export function emptyHostReading(): HostReading {
     vramTotalMb: null,
     vramUsedMb: null,
     encoderUtilPercent: null,
+    availPhysMb: null,
+    commitPercent: null,
+    memoryMeasured: false,
   };
 }
 

@@ -10,6 +10,11 @@ interface EmergencyPausePopupProps {
   onViewDiagnostics: () => void;
 }
 
+function claimLabel(value: boolean | null | undefined, yes: string, no: string): string {
+  if (value == null) return "Not verified";
+  return value ? yes : no;
+}
+
 export function EmergencyPausePopup({
   state,
   onResumeSafeMode,
@@ -17,8 +22,16 @@ export function EmergencyPausePopup({
   onViewDiagnostics,
 }: EmergencyPausePopupProps) {
   if (!state.visible) return null;
+  const pending = state.actionPhase === "pending";
+  const resumeDisabled = pending || !state.canResumeSafeMode;
   return (
-    <div className="tippy-emergency-overlay" role="alertdialog" aria-modal="true" aria-labelledby="tippy-emergency-title" data-testid="tippy-emergency-popup">
+    <div
+      className="tippy-emergency-overlay"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="tippy-emergency-title"
+      data-testid="tippy-emergency-popup"
+    >
       <div className="panel tippy-emergency-card">
         <p className="eyebrow">Tippy Guard</p>
         <h2 id="tippy-emergency-title">{TIPPY_GUARD_EMERGENCY_TITLE}</h2>
@@ -52,31 +65,19 @@ export function EmergencyPausePopup({
           <div>
             <dt>Processing stopped</dt>
             <dd data-testid="tippy-emergency-stopped">
-              {state.processingStopped == null
-                ? "Not verified"
-                : state.processingStopped
-                  ? "Yes"
-                  : "No"}
+              {claimLabel(state.processingStopped, "Yes", "No")}
             </dd>
           </div>
           <div>
             <dt>Workers terminated</dt>
             <dd data-testid="tippy-emergency-workers">
-              {state.workersTerminated == null
-                ? "Not verified"
-                : state.workersTerminated
-                  ? "Verified"
-                  : "Not verified dead"}
+              {claimLabel(state.workersTerminated, "Verified dead", "Still running / not verified dead")}
             </dd>
           </div>
           <div>
             <dt>Checkpoint</dt>
             <dd data-testid="tippy-emergency-checkpoint">
-              {state.checkpointExists == null
-                ? "Not verified"
-                : state.checkpointExists
-                  ? "Available"
-                  : "None verified"}
+              {claimLabel(state.checkpointExists, "Available", "None verified")}
             </dd>
           </div>
           <div>
@@ -92,33 +93,54 @@ export function EmergencyPausePopup({
             </dd>
           </div>
         </dl>
+        {state.actionMessage ? (
+          <p
+            className={
+              state.actionPhase === "failure"
+                ? "notice tippy-emergency-action-fail"
+                : state.actionPhase === "success"
+                  ? "notice tippy-emergency-action-ok"
+                  : "notice"
+            }
+            data-testid="tippy-emergency-action-status"
+            role="status"
+          >
+            {state.actionMessage}
+          </p>
+        ) : null}
         <div className="tippy-emergency-actions">
           <button
             type="button"
             className="primary"
             data-testid="tippy-emergency-resume-safe"
-            disabled={!state.canResumeSafeMode}
+            disabled={resumeDisabled}
             title={
               state.canResumeSafeMode
-                ? "Resume intensive work in Streaming Safe limits"
-                : "Unavailable while Tippy Guard reports unsafe or unverified protection"
+                ? "Resume intensive work in Streaming Safe limits after Tippy Guard admission"
+                : "Unavailable while restart-loop protection is active"
             }
             onClick={onResumeSafeMode}
           >
-            Resume in Safe Mode
+            {pending && state.actionMessage?.startsWith("Resuming")
+              ? "Resuming…"
+              : "Resume in Safe Mode"}
           </button>
           <button
             type="button"
             className="ghost"
             data-testid="tippy-emergency-keep-paused"
+            disabled={pending}
             onClick={onKeepPaused}
           >
-            Keep Paused
+            {pending && state.actionMessage?.startsWith("Keeping")
+              ? "Keeping paused…"
+              : "Keep Paused"}
           </button>
           <button
             type="button"
             className="ghost"
             data-testid="tippy-emergency-diagnostics"
+            disabled={pending}
             onClick={onViewDiagnostics}
           >
             View System Diagnostics

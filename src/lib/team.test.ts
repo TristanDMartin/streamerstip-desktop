@@ -101,4 +101,40 @@ describe("worker cards", () => {
     expect(history[0].label).toContain("ready to review");
     expect(history[1].label).toBe("Waiting");
   });
+
+  it("never offers Retry on cancelled or forbidden-oversized jobs", () => {
+    const cancelled = workerCards([
+      job({
+        jobId: "probe",
+        type: "probe_media",
+        agent: "media_analyst",
+        state: "cancelled",
+        message: "Cancelled — forbidden oversized recording; do not retry.",
+      }),
+    ]);
+    expect(cancelled[0].canRetry).toBe(false);
+    expect(cancelled[0].canResume).toBe(false);
+
+    const failedForbidden = workerCards([
+      job({
+        jobId: "preview",
+        type: "create_preview_window",
+        agent: "media_analyst",
+        state: "failed",
+        message: "This recording is too large to retry. Tippy will not reopen or process it.",
+      }),
+    ]);
+    expect(failedForbidden[0].canRetry).toBe(false);
+
+    const failedOrdinary = workerCards([
+      job({
+        jobId: "preview2",
+        type: "create_preview_window",
+        agent: "media_analyst",
+        state: "failed",
+        message: "preview window encode failed",
+      }),
+    ]);
+    expect(failedOrdinary[0].canRetry).toBe(true);
+  });
 });

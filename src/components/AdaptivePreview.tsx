@@ -4,10 +4,12 @@ import { boundPreviewDimension } from "../lib/mediaLifecycle";
 
 type ViewMode = "fit" | "fill" | "actual";
 
-export function AdaptivePreview({ label, children, mediaKey }: {
+export function AdaptivePreview({ label, children, mediaKey, embedded = false }: {
   label: string;
   children: ReactNode;
   mediaKey: string;
+  /** Hide Fit/Fill toolbar and fill the parent frame (studio dual-preview). */
+  embedded?: boolean;
 }) {
   const storageKey = "studio-preview-" + label;
   const [height, setHeight] = useState(() => clampPreviewHeight(Number(localStorage.getItem(storageKey)) || 340));
@@ -35,27 +37,35 @@ export function AdaptivePreview({ label, children, mediaKey }: {
     "--native-height": boundedHeight ? Math.min(boundedHeight, 720) + "px" : "100%",
   } as CSSProperties;
 
+  // Numeric ratio only — CSS `calc(100cqw / var(--preview-ratio))` treats "16/9" as
+  // (100cqw/16)/9 and collapses the horizontal studio pane to ~6px (ED-002 visual).
+  const viewportStyle = embedded
+    ? ({ width: "100%", height: "100%", "--preview-height": "100%", "--preview-ratio": 16 / 9 } as CSSProperties)
+    : style;
+
   return (
-    <section className="adaptive-preview" aria-label={label}>
-      <div className="editor-tools preview-toolbar">
-        <strong>{label}</strong>
-        <label>View
-          <select aria-label={label + " viewing mode"} value={mode} onChange={event => setMode(event.currentTarget.value as ViewMode)}>
-            <option value="fit">Fit</option><option value="fill">Fill</option><option value="actual">Actual size</option>
-          </select>
-        </label>
-        <label>Preview height
-          <input aria-label={label + " height"} type="range" min={180} max={680} value={height}
-            onChange={event => setHeight(clampPreviewHeight(event.currentTarget.valueAsNumber))} />
-        </label>
-        <label><input type="checkbox" checked={safe} onChange={event => setSafe(event.currentTarget.checked)} /> Safe zones</label>
-        <button type="button" className="ghost" onClick={() => {
-          const action = document.fullscreenElement ? document.exitFullscreen() : viewport.current?.requestFullscreen();
-          if (action) void action.catch(() => setFullscreenError(true));
-        }}>Fullscreen</button>
-        {fullscreenError && <span role="status">Fullscreen is unavailable.</span>}
-      </div>
-      <div ref={viewport} className={"adaptive-preview-viewport " + mode} style={style}
+    <section className={embedded ? "adaptive-preview embedded" : "adaptive-preview"} aria-label={label}>
+      {embedded ? null : (
+        <div className="editor-tools preview-toolbar">
+          <strong>{label}</strong>
+          <label>View
+            <select aria-label={label + " viewing mode"} value={mode} onChange={event => setMode(event.currentTarget.value as ViewMode)}>
+              <option value="fit">Fit</option><option value="fill">Fill</option><option value="actual">Actual size</option>
+            </select>
+          </label>
+          <label>Preview height
+            <input aria-label={label + " height"} type="range" min={180} max={680} value={height}
+              onChange={event => setHeight(clampPreviewHeight(event.currentTarget.valueAsNumber))} />
+          </label>
+          <label><input type="checkbox" checked={safe} onChange={event => setSafe(event.currentTarget.checked)} /> Safe zones</label>
+          <button type="button" className="ghost" onClick={() => {
+            const action = document.fullscreenElement ? document.exitFullscreen() : viewport.current?.requestFullscreen();
+            if (action) void action.catch(() => setFullscreenError(true));
+          }}>Fullscreen</button>
+          {fullscreenError && <span role="status">Fullscreen is unavailable.</span>}
+        </div>
+      )}
+      <div ref={viewport} className={"adaptive-preview-viewport " + (embedded ? "fit" : mode)} style={viewportStyle}
         onLoadedMetadataCapture={event => {
           if (event.target instanceof HTMLVideoElement) {
             const width = boundPreviewDimension(event.target.videoWidth || 0, 1920);
@@ -69,7 +79,7 @@ export function AdaptivePreview({ label, children, mediaKey }: {
         }}>
         <div className="adaptive-preview-frame" key={mediaKey}>
           {children}
-          {safe && <div className="preview-safe-zones" aria-hidden="true" />}
+          {!embedded && safe ? <div className="preview-safe-zones" aria-hidden="true" /> : null}
         </div>
       </div>
     </section>

@@ -1,5 +1,43 @@
 import type { EncounterBounds, LibraryItem } from "../types";
 
+/** Match Project/Editor / Rust `AUTO_DISCOVERY_MAX_DURATION_MS`. */
+export const HEAVY_PREVIEW_DURATION_MS = 30 * 60 * 1000;
+/** Match Rust `resources::HEAVY_MEDIA_BYTES`. */
+export const HEAVY_MEDIA_BYTES = 8_000_000_000;
+
+function hasUnknownMediaSize(sizeBytes?: number | null): boolean {
+  return sizeBytes == null || !Number.isFinite(sizeBytes) || sizeBytes <= 0;
+}
+
+/**
+ * Library/Approvals bind `sourcePath` into WebView. Long or huge originals must
+ * not use convertFileSrc until a Guard-admitted proxy/preview/clip asset exists.
+ * Unknown size fails closed (PERF-002) — never open an unmeasured original.
+ */
+export function isHeavyLibraryPreviewSource(
+  item: Pick<LibraryItem, "durationMs" | "kind"> & { sizeBytes?: number | null },
+): boolean {
+  if (item.kind === "export" || item.kind === "clip" || item.kind === "generated") {
+    return false;
+  }
+  const durationHeavy = (item.durationMs ?? 0) > HEAVY_PREVIEW_DURATION_MS;
+  const sizeHeavy =
+    hasUnknownMediaSize(item.sizeBytes) || (item.sizeBytes as number) >= HEAVY_MEDIA_BYTES;
+  return durationHeavy || sizeHeavy;
+}
+
+export function isHeavyProjectMedia(input: {
+  durationMs?: number | null;
+  sizeBytes?: number | null;
+  sourceBytes?: number | null;
+}): boolean {
+  const durationMs = input.durationMs ?? 0;
+  const sizeBytes = input.sizeBytes ?? input.sourceBytes ?? null;
+  const sizeHeavy =
+    hasUnknownMediaSize(sizeBytes) || (sizeBytes as number) >= HEAVY_MEDIA_BYTES;
+  return durationMs > HEAVY_PREVIEW_DURATION_MS || sizeHeavy;
+}
+
 export interface ClipRange {
   startSec: number;
   endSec: number;

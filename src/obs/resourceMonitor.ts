@@ -61,6 +61,9 @@ export interface ResourceSample {
   streaming: boolean
   recording: boolean
   obsProcessDetected: boolean
+  availPhysMb?: number | null
+  commitPercent?: number | null
+  memoryMeasured?: boolean
 }
 
 export interface ResourceState {
@@ -93,6 +96,9 @@ export interface HostReading {
   vramTotalMb: number | null
   vramUsedMb: number | null
   encoderUtilPercent: number | null
+  availPhysMb?: number | null
+  commitPercent?: number | null
+  memoryMeasured?: boolean
 }
 
 export interface ObsReading {
@@ -120,6 +126,9 @@ export function resourceSampleFrom(atMs: number, host: HostReading, obs: ObsRead
     vramTotalMb: host.vramTotalMb,
     vramUsedMb: host.vramUsedMb,
     encoderUtilPercent: host.encoderUtilPercent,
+    availPhysMb: host.availPhysMb ?? null,
+    commitPercent: host.commitPercent ?? null,
+    memoryMeasured: host.memoryMeasured ?? host.memoryPercent != null,
     encoderSessions: null,
     droppedFrames: obs?.encodingLagFrames ?? obs?.droppedFrames ?? null,
     laggedFrames: obs?.renderLagFrames ?? obs?.laggedFrames ?? null,

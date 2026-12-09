@@ -6,6 +6,8 @@ on:
     branches:
       - cursor/desktop-ci-builds-abb7
       - cursor/fix-new-project-click-ddb7
+      - cursor/t2-followup-clips-5aad
+      - cursor/m1-m2-closure-heavy-dnd-5aad
 
 permissions:
   contents: write
@@ -22,14 +24,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macos-aarch64
-            platform: macos-latest
-            rust_targets: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin --bundles dmg
-          - name: macos-x64
-            platform: macos-latest
-            rust_targets: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --bundles dmg
           - name: windows-x64
             platform: windows-latest
             rust_targets: ""
@@ -43,9 +37,40 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 12
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          APT_OPTS=(
+            -o Acquire::Retries=5
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::ftp::Timeout=15
+          )
+          PKGS=(
+            libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config
+          )
+          for attempt in 1 2 3; do
+            echo "::group::apt attempt ${attempt}"
+            sudo apt-get clean || true
+            sudo rm -rf /var/lib/apt/lists/*
+            if ! sudo apt-get update "${APT_OPTS[@]}"; then
+              echo "apt-get update failed on attempt ${attempt}"
+              echo "::endgroup::"
+              sleep 3
+              continue
+            fi
+            if sudo apt-get install -y --no-install-recommends "${APT_OPTS[@]}" "${PKGS[@]}"; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "apt-get install failed on attempt ${attempt}"
+            echo "::endgroup::"
+            sleep 5
+          done
+          echo "Linux dependency install failed after 3 attempts" >&2
+          exit 1
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -65,10 +90,6 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
-
-      - name: Ad-hoc sign macOS bundles
-        if: runner.os == 'macOS'
-        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
 
       - name: Build unsigned installers
         uses: tauri-apps/tauri-action@v1
@@ -91,3 +112,97 @@ jobs:
             Windows: if SmartScreen says Windows protected your PC, choose More info, then Run anyway.
 
             Import needs `ffmpeg` and `ffprobe` on PATH. This build does not bundle them.
+
+  # Wait for windows/linux so Desktop check macos can claim macos-latest first.
+  # Then aarch64 → x64 sequentially on the same pool (no scarce macos-13).
+  macos-aarch64:
+    name: macos-aarch64
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          key: macos-aarch64
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Ad-hoc sign macOS bundles
+        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+
+      - name: Build unsigned installers
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: desktop-test-${{ github.run_id }}
+          releaseName: Tippy Desktop test build ${{ github.run_id }}
+          releaseDraft: false
+          prerelease: true
+          uploadUpdaterJson: false
+          uploadWorkflowArtifacts: true
+          retryAttempts: 3
+          args: --target aarch64-apple-darwin --bundles dmg
+          releaseBody: |
+            Unsigned test build of Tippy Desktop (Phase 0–6). No Apple or Windows signing certificate. macOS bundles are ad-hoc signed (`-`) and are not notarized.
+
+  macos-x64:
+    name: macos-x64
+    needs: macos-aarch64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          key: macos-x64
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Ad-hoc sign macOS bundles
+        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+
+      - name: Build unsigned installers
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: desktop-test-${{ github.run_id }}
+          releaseName: Tippy Desktop test build ${{ github.run_id }}
+          releaseDraft: false
+          prerelease: true
+          uploadUpdaterJson: false
+          uploadWorkflowArtifacts: true
+          retryAttempts: 3
+          args: --target x86_64-apple-darwin --bundles dmg
+          releaseBody: |
+            Unsigned test build of Tippy Desktop (Phase 0–6). No Apple or Windows signing certificate. macOS bundles are ad-hoc signed (`-`) and are not notarized.

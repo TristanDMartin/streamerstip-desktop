@@ -53,8 +53,15 @@ pub enum PlanError {
 /// creators can still resume manually after Tippy Guard admits the work.
 pub const AUTO_DISCOVERY_MAX_DURATION_MS: u64 = 30 * 60 * 1000;
 
-/// Default import is lightweight discovery — not a full-length proxy transcode.
-/// Full proxies are planned only via [`plan_proxy_on_demand`] when playback needs them.
+/// Milestone 1 default: metadata + thumbnail only. No AI / discovery enqueue.
+pub fn plan_import_media_only() -> Vec<TaskNode> {
+    vec![
+        node("probe", "probe_media", "media_analyst", vec![]),
+        node("thumb", "create_thumbnail", "media_analyst", vec!["probe"]),
+    ]
+}
+
+/// Explicit analysis plan (Scout). Never auto-started by media-only import.
 pub fn plan_import() -> Vec<TaskNode> {
     vec![
         node("probe", "probe_media", "media_analyst", vec![]),
@@ -77,6 +84,41 @@ pub fn plan_import() -> Vec<TaskNode> {
     ]
 }
 
+/// Explicit canonical analysis. Probe+thumb may already exist from media-only import.
+pub fn plan_import_canonical() -> Vec<TaskNode> {
+    vec![
+        node("probe", "probe_media", "media_analyst", vec![]),
+        node("thumb", "create_thumbnail", "media_analyst", vec!["probe"]),
+        node(
+            "canonical",
+            "canonical_vod_job",
+            "vod_intelligence",
+            vec!["probe"],
+        ),
+    ]
+}
+
+/// Bounded preview window (not full-length proxy). Default window length is applied in the job handler.
+pub const PREVIEW_WINDOW_MS: u64 = 120_000;
+
+pub fn plan_preview_window_on_demand() -> Vec<TaskNode> {
+    vec![node(
+        "preview_window",
+        "create_preview_window",
+        "media_analyst",
+        vec![],
+    )]
+}
+
+pub fn plan_has_scout(plan: &[TaskNode]) -> bool {
+    plan.iter().any(|node| node.action_id == "scout_moments")
+}
+
+pub fn plan_has_canonical(plan: &[TaskNode]) -> bool {
+    plan.iter()
+        .any(|node| node.action_id == "canonical_vod_job")
+}
+
 /// On-demand full/compatible proxy — never part of default import for multi-hour VODs.
 pub fn plan_proxy_on_demand() -> Vec<TaskNode> {
     vec![node(
@@ -95,14 +137,24 @@ pub fn is_intensive_discovery(action_id: &str) -> bool {
     matches!(
         action_id,
         "create_proxy"
+            | "create_preview_window"
             | "extract_audio"
             | "detect_silence"
             | "detect_scenes"
             | "transcribe_media"
             | "scout_moments"
+            | "canonical_vod_job"
             | "create_short"
             | "create_export"
             | "package_content"
+    )
+}
+
+#[allow(dead_code)]
+pub fn is_media_foundation_job(action_id: &str) -> bool {
+    matches!(
+        action_id,
+        "probe_media" | "create_thumbnail" | "create_preview_window" | "create_proxy"
     )
 }
 
@@ -121,6 +173,21 @@ pub fn pause_discovery_pending_admission(project: &mut Project) -> bool {
         job.message =
             "Tippy Guard is holding full-file discovery until a resource check passes after probe. Resume manually when the PC is ready."
                 .into();
+        changed = true;
+    }
+    changed
+}
+
+/// Pause every non-terminal import job (including probe) when commit headroom is insufficient.
+pub fn pause_all_jobs_for_commit_headroom(project: &mut Project, reason: &str) -> bool {
+    let mut changed = false;
+    for job in &mut project.jobs {
+        if job.state.is_terminal() || job.state == JobState::Paused {
+            continue;
+        }
+        job.state = JobState::Paused;
+        job.error = None;
+        job.message = reason.to_string();
         changed = true;
     }
     changed
@@ -463,31 +530,33 @@ pub fn record_version(project: &mut Project, label: &str) {
     });
 }
 
+/// Close every non-terminal job so Tippy Activity never shows "working on your content"
+/// after quit, crash, or force-kill relaunch (M1 production shutdown).
 pub fn settle_interrupted(project: &mut Project) -> bool {
     let mut changed = false;
     for job in &mut project.jobs {
-        if job.state == JobState::Running {
-            job.state = JobState::Paused;
-            job.error = None;
-            job.message =
-                "Interrupted by an unexpected stop. Resume manually when Processing can run."
-                    .into();
-            changed = true;
+        if job.state.is_terminal() {
             continue;
         }
-        if matches!(
-            job.state,
-            JobState::Queued | JobState::Ready | JobState::Retrying
-        ) {
-            job.state = JobState::Paused;
-            job.error = None;
-            job.message =
-                "Paused after Tippy restarted. Resume manually when the machine is ready."
-                    .into();
-            changed = true;
-        }
+        job.state = JobState::Cancelled;
+        job.error = None;
+        job.completed_at = Some(now_iso());
+        job.message = "Cancelled — Tippy closed.".into();
+        changed = true;
     }
     changed
+}
+
+/// Cancel every non-terminal job across projects (clean quit / window close).
+pub fn cancel_all_inflight_jobs(projects: &mut [Project]) -> usize {
+    let mut count = 0;
+    for project in projects.iter_mut() {
+        if settle_interrupted(project) {
+            count += 1;
+            project.touch();
+        }
+    }
+    count
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -703,6 +772,21 @@ mod tests {
     }
 
     #[test]
+    fn canonical_import_excludes_scout_and_duplicate_asr() {
+        let plan = plan_import_canonical();
+        assert!(plan_has_canonical(&plan));
+        assert!(!plan_has_scout(&plan));
+        assert!(!plan
+            .iter()
+            .any(|node| node.action_id == "transcribe_media"));
+        assert!(!plan.iter().any(|node| node.action_id == "extract_audio"));
+        assert!(!import_includes_full_proxy(&plan));
+        let scout = plan_import();
+        assert!(plan_has_scout(&scout));
+        assert!(!plan_has_canonical(&scout));
+    }
+
+    #[test]
     fn local_only_refuses_a_cloud_action() {
         let project = Project::create("Local", "owner_1");
         let (decision, _) = authorize("reframe_subject", project.tippy_context.privacy_mode);
@@ -778,6 +862,83 @@ mod tests {
     }
 
     #[test]
+    fn media_only_import_excludes_ai_and_proxy() {
+        let plan = plan_import_media_only();
+        assert_eq!(plan.len(), 2);
+        assert!(plan.iter().any(|n| n.action_id == "probe_media"));
+        assert!(plan.iter().any(|n| n.action_id == "create_thumbnail"));
+        assert!(!plan_has_scout(&plan));
+        assert!(!plan_has_canonical(&plan));
+        assert!(!import_includes_full_proxy(&plan));
+        assert!(!plan.iter().any(|n| n.action_id == "extract_audio"));
+        assert!(!plan.iter().any(|n| n.action_id == "create_preview_window"));
+        assert!(plan_preview_window_on_demand()
+            .iter()
+            .any(|n| n.action_id == "create_preview_window"));
+    }
+
+    #[test]
+    fn desktop_engine_action_contract_registers_preview_window() {
+        // ED-027: plan_preview_window_on_demand must authorize; missing registry →
+        // "unknown action create_preview_window" and dead bounded preview (ED-001).
+        for plan in [
+            plan_import_media_only(),
+            plan_preview_window_on_demand(),
+            plan_proxy_on_demand(),
+        ] {
+            for node in plan {
+                let (decision, reason) = authorize(&node.action_id, PrivacyMode::LocalFirst);
+                assert!(
+                    matches!(decision, PermissionDecision::Allowed | PermissionDecision::NeedsApproval),
+                    "action {} denied: {reason}",
+                    node.action_id
+                );
+                assert!(
+                    !reason.contains("unknown action"),
+                    "action {} missing from actions registry",
+                    node.action_id
+                );
+            }
+        }
+        let (decision, reason) = authorize("create_preview_window", PrivacyMode::LocalFirst);
+        assert_eq!(decision, PermissionDecision::Allowed);
+        assert!(reason.is_empty());
+    }
+
+    #[test]
+    fn enqueue_preview_window_does_not_fail_unknown_action() {
+        let mut project = Project::create("Preview", "owner_1");
+        Orchestrator.enqueue(
+            &mut project,
+            "media_1",
+            &plan_preview_window_on_demand(),
+        );
+        let job = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "create_preview_window")
+            .expect("preview window job");
+        assert_ne!(job.state, JobState::Failed);
+        assert!(job.error.as_deref().unwrap_or("").is_empty());
+        assert_eq!(job.state, JobState::Queued);
+    }
+
+    #[test]
+    fn commit_headroom_pauses_probe_too() {
+        let mut project = Project::create("Huge", "owner_1");
+        Orchestrator.enqueue(&mut project, "media_1", &plan_import());
+        assert!(pause_all_jobs_for_commit_headroom(
+            &mut project,
+            "Tippy Guard deferred media work — need commit headroom",
+        ));
+        assert!(project.jobs.iter().all(|job| job.state == JobState::Paused));
+        assert!(project
+            .jobs
+            .iter()
+            .any(|job| job.job_type == "probe_media" && job.message.contains("commit headroom")));
+    }
+
+    #[test]
     fn long_form_stays_paused_until_manual_resume() {
         let mut project = Project::create("Long", "owner_1");
         Orchestrator.enqueue(&mut project, "media_1", &plan_import());
@@ -836,9 +997,55 @@ mod tests {
         running.state = JobState::Running;
         project.jobs = vec![queued, running];
         assert!(settle_interrupted(&mut project));
-        assert_eq!(project.jobs[0].state, JobState::Paused);
-        assert_eq!(project.jobs[1].state, JobState::Paused);
-        assert!(project.jobs[1].message.contains("Resume manually"));
+        assert_eq!(project.jobs[0].state, JobState::Cancelled);
+        assert_eq!(project.jobs[1].state, JobState::Cancelled);
+        assert!(project.jobs[1].message.contains("Tippy closed"));
+    }
+
+    #[test]
+    fn cancel_all_inflight_clears_preview_and_activity_jobs() {
+        let mut a = Project::create("A", "owner_1");
+        let mut b = Project::create("B", "owner_1");
+        a.jobs.push(Job {
+            job_id: "j1".into(),
+            project_id: a.project_id.clone(),
+            job_type: "create_preview_window".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Running,
+            progress: 0.2,
+            dependencies: Vec::new(),
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+            media_id: "m1".into(),
+            message: String::new(),
+            subject_id: String::new(),
+            explanation: String::new(),
+        });
+        b.jobs.push(Job {
+            job_id: "j2".into(),
+            project_id: b.project_id.clone(),
+            job_type: "probe_media".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Queued,
+            progress: 0.0,
+            dependencies: Vec::new(),
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+            media_id: "m2".into(),
+            message: String::new(),
+            subject_id: String::new(),
+            explanation: String::new(),
+        });
+        let mut projects = vec![a, b];
+        assert_eq!(cancel_all_inflight_jobs(&mut projects), 2);
+        assert!(projects
+            .iter()
+            .flat_map(|p| p.jobs.iter())
+            .all(|j| j.state == JobState::Cancelled));
     }
 
     #[test]
