@@ -29,7 +29,8 @@ jobs:
           - name: windows
             os: windows-latest
           - name: macos
-            os: macos-latest
+            # Prefer macos-14 — macos-latest often queues past the ~15m cancel window.
+            os: macos-14
     steps:
       - uses: actions/checkout@v4
 
