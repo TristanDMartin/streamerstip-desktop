@@ -283,7 +283,20 @@ pub fn read_host_metrics() -> HostResources {
             sample.memory_measured = true;
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(mac) = macos_memory_sample() {
+            sample.memory_percent = Some(mac.memory_percent);
+            sample.avail_phys_mb = Some(mac.avail_phys_mb);
+            sample.memory_measured = true;
+        } else {
+            sample.memory_percent = None;
+            sample.avail_phys_mb = None;
+            sample.memory_measured = false;
+        }
+        sample.commit_percent = None;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         sample.memory_percent = read_memory_percent();
         sample.memory_measured = sample.memory_percent.is_some();
@@ -659,7 +672,7 @@ fn read_memory_percent() -> Option<f64> {
     }
     #[cfg(target_os = "macos")]
     {
-        return macos_memory_percent();
+        return macos_memory_sample().map(|sample| sample.memory_percent);
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
@@ -794,7 +807,27 @@ fn read_cpu_percent() -> Option<f64> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_memory_percent() -> Option<f64> {
+struct MacosMemorySample {
+    memory_percent: f64,
+    avail_phys_mb: f64,
+}
+
+/// Available = free + speculative + inactive + purgeable.
+/// Counting only "Pages free" treats file cache as used and falsely reads ~95%+ on a working Mac.
+#[cfg(any(test, target_os = "macos"))]
+pub fn macos_available_bytes(page_size: u64, vm_stat_text: &str) -> u64 {
+    let free = vm_stat_pages(vm_stat_text, "Pages free").unwrap_or(0);
+    let speculative = vm_stat_pages(vm_stat_text, "Pages speculative").unwrap_or(0);
+    let inactive = vm_stat_pages(vm_stat_text, "Pages inactive").unwrap_or(0);
+    let purgeable = vm_stat_pages(vm_stat_text, "Pages purgeable").unwrap_or(0);
+    free.saturating_add(speculative)
+        .saturating_add(inactive)
+        .saturating_add(purgeable)
+        .saturating_mul(page_size)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_memory_sample() -> Option<MacosMemorySample> {
     let total = sysctl_u64("hw.memsize")?;
     if total == 0 {
         return None;
@@ -805,11 +838,13 @@ fn macos_memory_percent() -> Option<f64> {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let free_pages = vm_stat_pages(&text, "Pages free").unwrap_or(0);
-    let speculative = vm_stat_pages(&text, "Pages speculative").unwrap_or(0);
-    let free = (free_pages.saturating_add(speculative)).saturating_mul(page_size);
-    let used = total.saturating_sub(free);
-    Some(((used as f64) / (total as f64)) * 100.0)
+    let available = macos_available_bytes(page_size, &text);
+    let memory_percent = memory_percent_from_available_bytes(total, available)?;
+    let avail_phys_mb = available as f64 / (1024.0 * 1024.0);
+    Some(MacosMemorySample {
+        memory_percent,
+        avail_phys_mb,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -848,7 +883,7 @@ fn sysctl_string(name: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 fn vm_stat_pages(text: &str, label: &str) -> Option<u64> {
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
@@ -969,8 +1004,8 @@ mod tests {
         append_decision, assess_host_pressure, cached_host_metrics, classify_pressure,
         classify_pressure_values, clear_host_metrics_cache_for_test, command_output_deadline,
         commit_headroom_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
-        memory_percent_from_available_bytes, memory_percent_from_meminfo, parse_nvidia_smi,
-        publish_host_metrics_cache, HostResources, PressureBand, TelemetryHealth,
+        macos_available_bytes, memory_percent_from_available_bytes, memory_percent_from_meminfo,
+        parse_nvidia_smi, publish_host_metrics_cache, HostResources, PressureBand, TelemetryHealth,
         COMMIT_RESERVE_BYTES, HEAVY_MEDIA_BYTES, HOST_PROBE_TIMEOUT, TELEMETRY_STALE_MS,
     };
     use std::process::Command;
@@ -1128,6 +1163,35 @@ mod tests {
             classify_pressure(Some(false_percent), Some(false_percent), Some(64.0)),
             Some(PressureBand::Critical)
         );
+    }
+
+    #[test]
+    fn macos_vm_stat_counts_inactive_and_purgeable_as_available() {
+        let vm_stat = "\
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                1000.
+Pages active:                            500000.
+Pages inactive:                          400000.
+Pages speculative:                         2000.
+Pages wired down:                        200000.
+Pages purgeable:                          50000.
+";
+        let page_size = 4096u64;
+        let available = macos_available_bytes(page_size, vm_stat);
+        let expected_pages = 1000u64 + 2000 + 400000 + 50000;
+        assert_eq!(available, expected_pages * page_size);
+        let total = 16u64 * 1024 * 1024 * 1024;
+        let percent = memory_percent_from_available_bytes(total, available).unwrap();
+        assert!(
+            percent < 92.0,
+            "file cache must not look like critical used RAM: {percent}"
+        );
+        let free_only = macos_available_bytes(
+            page_size,
+            "Pages free: 1000.\nPages speculative: 0.\nPages inactive: 0.\nPages purgeable: 0.\n",
+        );
+        let false_percent = memory_percent_from_available_bytes(total, free_only).unwrap();
+        assert!(false_percent > 99.0);
     }
 
     #[test]

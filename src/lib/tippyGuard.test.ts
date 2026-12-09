@@ -10,7 +10,7 @@ import {
   stepTippyGuard,
   TIPPY_GUARD_EMERGENCY_TITLE,
 } from "./tippyGuard";
-import { snapshotFromBackend } from "./useTippyGuard";
+import { shouldRearmEmergencyStop, snapshotFromBackend } from "./useTippyGuard";
 import { CRITICAL_PRESSURE } from "../obs/resourceProfile";
 import type { BackendGuardSnapshot } from "../api";
 
@@ -118,6 +118,41 @@ describe("tippyGuard", () => {
     expect(emergency.workersTerminated).toBe(true);
     expect(emergency.recoveryState).toContain("Crash recovery");
     expect(protectionBanner(mapped)).toContain("unexpected stop");
+  });
+
+  it("does not re-arm emergency stop after Keep Paused", () => {
+    const paused: BackendGuardSnapshot = {
+      schemaVersion: 1,
+      policy: "tippy.guard.v1",
+      profile: "automatic",
+      level: "crash_recovery",
+      crashRecovery: true,
+      emergencyActive: false,
+      processingAllowed: false,
+      intensiveBlocked: true,
+      restartLoopBlocked: false,
+      uncleanExitCount: 1,
+      lastIssue: "Tippy Guard emergency stop — critical_memory.",
+      lastHeartbeatAt: "2026-12-08T22:00:00.000Z",
+      message: "Paused. Intensive work stays blocked; you can keep using Tippy.",
+    };
+    expect(shouldRearmEmergencyStop(paused, true)).toBe(false);
+    expect(shouldRearmEmergencyStop({ ...paused, emergencyActive: true }, true)).toBe(
+      false,
+    );
+    expect(shouldRearmEmergencyStop(null, true)).toBe(true);
+    expect(
+      shouldRearmEmergencyStop(
+        {
+          ...paused,
+          crashRecovery: false,
+          intensiveBlocked: false,
+          emergencyActive: false,
+        },
+        true,
+      ),
+    ).toBe(true);
+    expect(shouldRearmEmergencyStop(paused, false)).toBe(false);
   });
 
   it("hides emergency popup after Keep Paused while crash recovery stays blocked", () => {
