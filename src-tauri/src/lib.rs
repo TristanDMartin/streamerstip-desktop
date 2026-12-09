@@ -595,9 +595,8 @@ fn kick(app: &AppHandle, project_id: &str) {
             log::log_line(
                 &state.log_path,
                 "info",
-                "Tippy Guard blocked auto job kick until manual resume",
+                "Tippy Guard holding intensive jobs; media-only import (probe/thumbnail) still runs",
             );
-            return;
         }
         let gate = drain_gate(&project_id);
         let _guard = gate.lock().unwrap_or_else(|err| err.into_inner());
@@ -1587,6 +1586,26 @@ mod pick_video_regression_tests {
         assert!(
             src.contains("publish_host_metrics_cache"),
             "watchdog must publish_host_metrics_cache for IPC readers"
+        );
+    }
+
+    #[test]
+    fn kick_must_run_pending_when_intensive_blocked() {
+        let src = include_str!("lib.rs");
+        let start = src.find("fn kick(").expect("kick present");
+        let body = &src[start..];
+        let end = body.find("\nfn drain_gate").unwrap_or(body.len());
+        let kick = &body[..end];
+        assert!(
+            kick.contains("run_pending"),
+            "kick must drain pending jobs including media-only import"
+        );
+        let blocked = kick
+            .find("intensive_blocked")
+            .expect("kick should still consult intensive_blocked");
+        assert!(
+            !kick[blocked..].contains("return;"),
+            "kick must not abort before run_pending when intensive work is blocked"
         );
     }
 

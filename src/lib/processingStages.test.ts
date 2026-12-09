@@ -52,8 +52,8 @@ describe("processingStages", () => {
     ];
     const summary = summarizeProjectJobs("p1", "Clip", "Clip.mp4", jobs);
     expect(summary.percent).toBe(25);
-    expect(summary.statusLabel).toBe("Checking recording");
-    expect(activityStatusLabel(jobs)).toBe("Checking recording");
+    expect(summary.statusLabel).toBe("Reading media metadata");
+    expect(activityStatusLabel(jobs)).toBe("Reading media metadata");
     expect(summary.etaMs).toBeNull();
   });
 
@@ -187,12 +187,39 @@ describe("processingStages", () => {
     ).toBe(false);
   });
 
-  it("includes create_preview_window in preparing stage", () => {
+  it("keeps preview separate from media-only import", () => {
     const stages = buildStagesFromJobs([
       { type: "probe_media", state: "completed" },
       { type: "create_thumbnail", state: "completed" },
       { type: "create_preview_window", state: "running" },
     ]);
-    expect(stages.find((stage) => stage.id === "preparing")?.status).toBe("active");
+    expect(stages.find((stage) => stage.id === "preparing")?.status).toBe("complete");
+    expect(stages.find((stage) => stage.id === "preview")?.status).toBe("active");
+  });
+
+  it("labels completed media-only import as editor ready", () => {
+    const jobs: JobListItem[] = [
+      {
+        jobId: "1",
+        projectId: "p1",
+        projectName: "Clip",
+        jobType: "probe_media",
+        state: "completed",
+        progress: 1,
+        error: null,
+        message: "",
+      },
+      {
+        jobId: "2",
+        projectId: "p1",
+        projectName: "Clip",
+        jobType: "create_thumbnail",
+        state: "completed",
+        progress: 1,
+        error: null,
+        message: "",
+      },
+    ];
+    expect(activityStatusLabel(jobs)).toBe("Editor ready");
   });
 });

@@ -1,8 +1,10 @@
 import { jobPhase } from "./format";
+import { isMediaOnlyImportJobSet } from "./mediaOnlyImport";
 import type { Job, JobListItem, JobState } from "../types";
 
 export type ProcessingStageId =
   | "preparing"
+  | "preview"
   | "listening"
   | "story"
   | "moments"
@@ -42,8 +44,13 @@ const STAGE_DEFS: ReadonlyArray<{
 }> = [
   {
     id: "preparing",
-    label: "Preparing your recording",
-    jobTypes: ["probe_media", "create_proxy", "create_thumbnail", "create_preview_window"],
+    label: "Importing your recording",
+    jobTypes: ["probe_media", "create_thumbnail"],
+  },
+  {
+    id: "preview",
+    label: "Preparing preview",
+    jobTypes: ["create_proxy", "create_preview_window"],
   },
   {
     id: "listening",
@@ -202,6 +209,9 @@ export function activityStatusLabel(jobs: JobListItem[]): string {
     return "Recovery — waiting for you";
   }
   if (jobs.length > 0 && jobs.every((job) => job.state === "completed")) {
+    if (isMediaOnlyImportJobSet(jobs.map((job) => ({ type: job.jobType })))) {
+      return "Editor ready";
+    }
     return "Highlights ready for review";
   }
   if (jobs.some((job) => ["create_export", "export_short", "package_content"].includes(job.jobType) && isJobActive(job.state))) {
@@ -213,8 +223,17 @@ export function activityStatusLabel(jobs: JobListItem[]): string {
   if (jobs.some((job) => ["transcribe_media", "scout_moments", "detect_scenes", "canonical_vod_job"].includes(job.jobType) && isJobActive(job.state))) {
     return "Tippy is finding highlights";
   }
-  if (jobs.some((job) => ["probe_media", "create_proxy", "extract_audio", "create_thumbnail", "create_preview_window"].includes(job.jobType) && (job.state === "running" || job.state === "retrying"))) {
-    return "Checking recording";
+  if (jobs.some((job) => job.jobType === "create_thumbnail" && (job.state === "running" || job.state === "retrying"))) {
+    return "Creating thumbnail";
+  }
+  if (jobs.some((job) => job.jobType === "probe_media" && (job.state === "running" || job.state === "retrying"))) {
+    return "Reading media metadata";
+  }
+  if (jobs.some((job) => ["create_proxy", "create_preview_window"].includes(job.jobType) && (job.state === "running" || job.state === "retrying"))) {
+    return "Preparing preview";
+  }
+  if (jobs.some((job) => ["probe_media", "create_thumbnail"].includes(job.jobType) && (job.state === "queued" || job.state === "ready" || job.state === "planning"))) {
+    return "Starting import";
   }
   if (jobs.some((job) => job.state === "queued" || job.state === "ready" || job.state === "planning")) {
     return "Waiting to process";
@@ -277,7 +296,7 @@ export function summarizeProjectJobs(
     percent,
     elapsedMs,
     etaMs,
-    stageLabel: activeStage?.label ?? (complete ? "Preparing for approval" : activityStatusLabel(projectJobs)),
+    stageLabel: activeStage?.label ?? activityStatusLabel(projectJobs),
     statusLabel: activityStatusLabel(projectJobs),
     tone,
     jobs: projectJobs,

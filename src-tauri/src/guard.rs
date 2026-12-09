@@ -843,20 +843,20 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
         }
     };
     #[cfg(not(test))]
-    if !telemetry_allows_intensive() {
+    if !is_lightweight_media(kind) && !telemetry_allows_intensive() {
         return Err(format!(
             "Tippy Guard refused {kind} spawn — telemetry stale or unavailable (fail closed)."
         ));
     }
     if is_lightweight_media(kind) {
+        // Missing telemetry is not an emergency. Probe/thumbnail stay admitted
+        // unless a real emergency lock or critical RAM pressure is present.
         if snap.emergency_active
-            || snap.restart_loop_blocked
             || live == PressureBand::Critical
             || state.pressure_level == "critical"
-            || state.pressure_level == "telemetry_unavailable"
         {
             return Err(
-                "Tippy Guard blocked media spawn under critical pressure, telemetry fault, or emergency lock.".into(),
+                "Tippy Guard blocked media spawn under critical pressure or emergency lock.".into(),
             );
         }
         return Ok(());
@@ -881,7 +881,12 @@ pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
 fn is_lightweight_media(kind: &str) -> bool {
     matches!(
         kind,
-        "ffprobe" | "probe" | "thumbnail" | "create_thumbnail" | "sidecar_meta"
+        "ffprobe"
+            | "probe"
+            | "probe_media"
+            | "thumbnail"
+            | "create_thumbnail"
+            | "sidecar_meta"
     )
 }
 
@@ -1070,6 +1075,55 @@ mod tests {
         assert!(snap.intensive_blocked);
         assert!(!snap.processing_allowed);
         assert_eq!(snap.level, "high");
+    }
+
+    #[test]
+    fn admit_lightweight_probe_during_crash_recovery() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-light-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        set_runtime_data_dir(dir.clone());
+        let mut state = GuardPersistedState::default();
+        state.crash_recovery = true;
+        state.emergency_active = false;
+        state.pressure_level = "normal".into();
+        save_state(&dir, &state).unwrap();
+        admit_media_spawn("ffprobe").expect("probe stays lightweight during crash recovery");
+        admit_media_spawn("create_thumbnail").expect("thumbnail stays lightweight during crash recovery");
+        let err = admit_media_spawn("canonical_vod_job").unwrap_err();
+        assert!(
+            err.to_lowercase().contains("intensive")
+                || err.to_lowercase().contains("refused")
+                || err.to_lowercase().contains("blocked"),
+            "got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn admit_lightweight_probe_when_telemetry_unavailable_persisted() {
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-light-telem-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        set_runtime_data_dir(dir.clone());
+        let mut state = GuardPersistedState::default();
+        state.pressure_level = "telemetry_unavailable".into();
+        save_state(&dir, &state).unwrap();
+        admit_media_spawn("ffprobe").expect("missing telemetry is not an emergency for probe");
+        let err = admit_media_spawn("canonical_vod_job").unwrap_err();
+        assert!(
+            err.to_lowercase().contains("telemetry")
+                || err.to_lowercase().contains("refused")
+                || err.to_lowercase().contains("pressure"),
+            "got {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
