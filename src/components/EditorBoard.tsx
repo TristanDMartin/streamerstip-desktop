@@ -3,6 +3,7 @@ import {
   needsLoopbackPlaybackPrep,
   videoPlaybackSrc,
 } from "../lib/mediaPlaybackUrl";
+import { resolveHasSourcePlaybackMount } from "../lib/recordingReviewRegression";
 import { isHeavyProjectMedia } from "../lib/clipPlayback";
 import {
   mediaForbidsProcessingRestart,
@@ -376,7 +377,14 @@ export function EditorBoard({
     !playbackDeferred &&
     !preview &&
     needsLoopbackPlaybackPrep(previewOrigin, dataDir, previewSourcePath);
-  const hasSourcePlaybackMount = Boolean(preview) || awaitingLoopbackPrep;
+  const hasSourcePlaybackMount = resolveHasSourcePlaybackMount({
+    hasMedia: Boolean(media),
+    playbackDeferred,
+    preview,
+    previewOrigin,
+    dataDir,
+    previewSourcePath,
+  });
   const previewJob = project.jobs.find(
     (job) =>
       job.mediaId === media?.mediaId &&
@@ -1282,6 +1290,8 @@ export function EditorBoard({
       clipReviewActive && selected
         ? `${formatDuration(Math.max(0, playhead - selected.timelineInMs))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
         : `${formatDuration(playhead)} / ${formatDuration(sourceReviewDuration)}`;
+    const v1RecordingReview = recordingSourcePlayback;
+    const trimDurationMs = Math.max(0, trimEnd - trimStart);
     return (
       <section className="panel editor edit-clip-studio fidelity-board" data-testid="editor">
         <div className="fidelity-body">
@@ -1387,39 +1397,43 @@ export function EditorBoard({
                   {playbackReadinessLabel}
                 </p>
                 <div className="preview-controls-bar">
-                  <button
-                    type="button"
-                    className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
-                    data-testid="crop-toggle"
-                    title="Non-destructive composition crop guides (separate from preview fit)"
-                    onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
-                  >
-                    + Add Crop
-                  </button>
-                  <label className={`snap-toggle${snapEnabled ? " on" : ""}`} title="Snap playhead and edits to clip edges">
-                    <input
-                      type="checkbox"
-                      checked={snapEnabled}
-                      data-testid="snap-toggle"
-                      onChange={(event) => setSnapEnabled(event.currentTarget.checked)}
-                    />
-                    Snap
-                  </label>
-                  <div className="aspect-presets" role="group" aria-label="Aspect ratio">
-                    {STUDIO_ASPECTS.map((ratio) => (
+                  {!v1RecordingReview ? (
+                    <>
                       <button
-                        key={ratio}
                         type="button"
-                        className={canvasAspect === ratio ? "ghost on" : "ghost"}
-                        data-testid={`aspect-${ratio.replace(":", "-")}`}
-                        aria-pressed={canvasAspect === ratio}
-                        title={`Set composition canvas to ${ratio}`}
-                        onClick={() => void run({ op: "set_aspect", kind: ratio })}
+                        className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
+                        data-testid="crop-toggle"
+                        title="Non-destructive composition crop guides (separate from preview fit)"
+                        onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
                       >
-                        {ratio}
+                        + Add Crop
                       </button>
-                    ))}
-                  </div>
+                      <label className={`snap-toggle${snapEnabled ? " on" : ""}`} title="Snap playhead and edits to clip edges">
+                        <input
+                          type="checkbox"
+                          checked={snapEnabled}
+                          data-testid="snap-toggle"
+                          onChange={(event) => setSnapEnabled(event.currentTarget.checked)}
+                        />
+                        Snap
+                      </label>
+                      <div className="aspect-presets" role="group" aria-label="Aspect ratio">
+                        {STUDIO_ASPECTS.map((ratio) => (
+                          <button
+                            key={ratio}
+                            type="button"
+                            className={canvasAspect === ratio ? "ghost on" : "ghost"}
+                            data-testid={`aspect-${ratio.replace(":", "-")}`}
+                            aria-pressed={canvasAspect === ratio}
+                            title={`Set composition canvas to ${ratio}`}
+                            onClick={() => void run({ op: "set_aspect", kind: ratio })}
+                          >
+                            {ratio}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : null}
                   <div className="playback-cluster">
                     <button
                       type="button"
@@ -1461,6 +1475,7 @@ export function EditorBoard({
                   </div>
                 </div>
               </div>
+              {!v1RecordingReview ? (
               <aside className="ai-inspector" aria-label="Inspector">
                 {visibleStudioTool === "ai" ? (
                   <>
@@ -1852,6 +1867,7 @@ export function EditorBoard({
                   </>
                 ) : null}
               </aside>
+              ) : null}
             </div>
             {SHOW_ADVANCED_EDITOR ? (
             <>
@@ -2108,9 +2124,11 @@ export function EditorBoard({
                   {media && media.waveform.length > 0 ? <Waveform peaks={media.waveform} progress={playhead / duration} /> : null}
                 </div>
               </div>
-              <div className="edit-clip-mascot" aria-hidden="true">
-                <TippyMascot mood={exporting ? "thinking" : "idle"} size="md" />
-              </div>
+              {!v1RecordingReview ? (
+                <div className="edit-clip-mascot" aria-hidden="true">
+                  <TippyMascot mood={exporting ? "thinking" : "idle"} size="md" />
+                </div>
+              ) : null}
               {importPreparing ? (
                 <p className="editor-note" data-testid="editor-import-status">
                   {importStatusLabel}
@@ -2192,46 +2210,67 @@ export function EditorBoard({
                 </div>
               ) : null}
               {media && sourceDuration >= 40 ? (
-                <div className="editor-tools" data-testid="recording-review-in-out">
+                <div className="editor-tools recording-review-trim" data-testid="recording-review-in-out">
+                  <p className="recording-trim-duration" data-testid="recording-trim-duration">
+                    Selected {formatDuration(trimDurationMs)}
+                  </p>
                   <label>
-                    Source in {timecode(trimStart)}
+                    In {timecode(trimStart)}
                     <input
                       type="range"
                       min={earliestStart}
                       max={Math.max(earliestStart, trimEnd - 40)}
                       step={1}
                       value={trimStart}
+                      data-testid="recording-trim-in-range"
                       onChange={(event) => setTrimStart(event.currentTarget.valueAsNumber)}
                       onPointerUp={() => commitTrim(trimStart, trimEnd)}
+                    />
+                    <input
+                      type="number"
+                      min={earliestStart}
+                      max={Math.max(earliestStart, trimEnd - 40)}
+                      step={1}
+                      value={trimStart}
+                      data-testid="recording-trim-in-ms"
+                      aria-label="Trim in milliseconds"
+                      onChange={(event) => setTrimStart(event.currentTarget.valueAsNumber)}
                       onBlur={() => commitTrim(trimStart, trimEnd)}
                     />
                   </label>
                   <label>
-                    Source out {timecode(trimEnd)}
+                    Out {timecode(trimEnd)}
                     <input
                       type="range"
                       min={Math.min(sourceDuration, trimStart + 40)}
                       max={sourceDuration}
                       step={1}
                       value={trimEnd}
+                      data-testid="recording-trim-out-range"
                       onChange={(event) => setTrimEnd(event.currentTarget.valueAsNumber)}
                       onPointerUp={() => commitTrim(trimStart, trimEnd)}
+                    />
+                    <input
+                      type="number"
+                      min={Math.min(sourceDuration, trimStart + 40)}
+                      max={sourceDuration}
+                      step={1}
+                      value={trimEnd}
+                      data-testid="recording-trim-out-ms"
+                      aria-label="Trim out milliseconds"
+                      onChange={(event) => setTrimEnd(event.currentTarget.valueAsNumber)}
                       onBlur={() => commitTrim(trimStart, trimEnd)}
                     />
                   </label>
-                  <button type="button" className="ghost" onClick={() => commitTrim(sourceAtPlayhead, trimEnd)}>
-                    Set In
-                  </button>
-                  <button type="button" className="ghost" onClick={() => commitTrim(trimStart, sourceAtPlayhead)}>
-                    Set Out
-                  </button>
+                  <div className="recording-review-trim-actions">
+                    <button type="button" className="ghost" onClick={() => commitTrim(sourceAtPlayhead, trimEnd)}>
+                      Set In
+                    </button>
+                    <button type="button" className="ghost" onClick={() => commitTrim(trimStart, sourceAtPlayhead)}>
+                      Set Out
+                    </button>
+                  </div>
                 </div>
-              ) : null}
-              {media && media.waveform.length > 0 ? (
-                <Waveform
-                  peaks={media.waveform}
-                  progress={sourceReviewDuration ? playhead / sourceReviewDuration : 0}
-                />
               ) : null}
               {importPreparing ? (
                 <p className="editor-note" data-testid="editor-import-status">
@@ -2245,9 +2284,68 @@ export function EditorBoard({
               ) : note ? (
                 <p className="editor-note">{note}</p>
               ) : null}
+              <div className="recording-review-actions" data-testid="recording-review-actions">
+                <button
+                  type="button"
+                  className="primary"
+                  data-testid="create-manual-clip"
+                  disabled={!media?.probe || sourceDuration < 40 || trimEnd - trimStart < 40}
+                  onClick={() => {
+                    const gameplay =
+                      primaryClips.find((clip) => clip.track === "v1") ?? selected;
+                    if (!gameplay) {
+                      setNote("Import finished playback before creating a manual clip.");
+                      return;
+                    }
+                    setSelectedId(gameplay.clipId);
+                    void run({
+                      op: "trim",
+                      clipId: gameplay.clipId,
+                      startMs: trimStart,
+                      endMs: trimEnd,
+                    })
+                      .then(() => run({ op: "save_version" }))
+                      .then(() => {
+                        setNote(
+                          "Manual clip saved. Select the clip on the timeline to open composition previews.",
+                        );
+                      })
+                      .catch((err: unknown) => setNote(String(err)));
+                  }}
+                >
+                  Create Manual Clip
+                </button>
+                {onFindAiHighlights && project.moments.length === 0 ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="find-ai-highlights"
+                    disabled={
+                      findAiBusy ||
+                      importPreparing ||
+                      previewBusy ||
+                      !readinessAllowsAiRequest(playbackReadiness)
+                    }
+                    onClick={() => {
+                      if (findAiBusy) return;
+                      setFindAiBusy(true);
+                      setNote("Starting Tippy VOD Intelligence when Guard allows…");
+                      void onFindAiHighlights()
+                        .catch((err: unknown) => {
+                          const message = err instanceof Error ? err.message : String(err);
+                          setNote(message);
+                        })
+                        .finally(() => setFindAiBusy(false));
+                    }}
+                  >
+                    {findAiBusy ? "Starting…" : "Find AI Highlights"}
+                  </button>
+                ) : null}
+              </div>
             </div>
             )}
           </div>
+          {!v1RecordingReview ? (
           <aside className="edit-utility-rail" aria-label="Contextual tools">
             {([
               { id: "ai", label: "AI" },
@@ -2290,6 +2388,7 @@ export function EditorBoard({
               <span>Export</span>
             </button>
           </aside>
+          ) : null}
         </div>
       </section>
     );

@@ -1093,6 +1093,17 @@ fn log_main_webview_document_url(app: &AppHandle, log_path: &Path) {
     }
 }
 
+#[cfg(test)]
+mod launch_regression {
+    #[test]
+    fn default_features_enable_custom_protocol_embed() {
+        assert!(
+            cfg!(feature = "custom-protocol"),
+            "debug/packaged launches must embed dist (no Vite on :1420)"
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

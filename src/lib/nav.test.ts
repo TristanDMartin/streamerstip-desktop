@@ -23,6 +23,7 @@ describe("founder nav map", () => {
     expect(SHELL_SETTINGS_NAV.label).toBe("Settings");
     expect(SHELL_NAV.map((item) => item.label)).not.toContain("Projects");
     expect(SHELL_NAV.map((item) => item.label)).not.toContain("Planner");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Ask Tippy");
   });
 
   it("keeps Edit Clip off the primary shell rail", () => {
