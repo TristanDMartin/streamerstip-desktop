@@ -12,14 +12,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-check-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+  # Per-OS concurrency: workflow-level cancel aborted macos before a runner was assigned
+  # when stacked PRs pushed in quick succession (ubuntu/windows started faster).
+    concurrency:
+      group: desktop-check-${{ github.ref }}-${{ matrix.name }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
