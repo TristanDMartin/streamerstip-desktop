@@ -459,6 +459,7 @@ export function App() {
     setNavCollapsed(false);
     localStorage.setItem("tippy-nav-collapsed", "0");
     localStorage.setItem(ONBOARDING_KEY, "1");
+    localStorage.setItem("tippy-playback-diag", "1");
     setShowOnboarding(false);
   }, [meta?.t1Automation]);
 
@@ -586,13 +587,17 @@ export function App() {
     setSeek({ ms, token: Date.now() });
   }
 
+  const localDeviceNoun =
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      ? "Mac"
+      : "PC";
   const rawAccountLabel = meta?.account.label?.trim() ?? "";
   const accountLabel =
     !rawAccountLabel ||
     /identity contract|waiting for the shared/i.test(rawAccountLabel)
-      ? "Signed in on this PC"
+      ? `Signed in on this ${localDeviceNoun}`
       : rawAccountLabel;
-
   const projectTitle = project?.name ?? null;
   const showProjectHeader =
     Boolean(projectTitle) &&
@@ -629,7 +634,7 @@ export function App() {
           {showProjectHeader ? (
             <div className="topbar-project">
               <strong>{projectTitle}</strong>
-              <span>Saved on this PC</span>
+              <span>{`Saved on this ${localDeviceNoun}`}</span>
             </div>
           ) : showStudioWorkspace ? (
             <div className="topbar-project topbar-project-idle">

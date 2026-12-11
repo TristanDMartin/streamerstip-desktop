@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { forwardRef, useEffect, useRef, useState, type VideoHTMLAttributes } from "react";
 import { preparePlayback } from "../api";
 import { releaseMediaElement } from "../lib/mediaLifecycle";
+import { bindPlaybackDiagnostics, recordPlaybackDiag } from "../lib/playbackDiagnostics";
 
 interface Props extends VideoHTMLAttributes<HTMLVideoElement> {
   sourcePath: string;
@@ -28,6 +29,12 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     };
   }, [sourcePath, src]);
 
+  useEffect(() => {
+    const node = videoNode.current;
+    if (!node) return undefined;
+    return bindPlaybackDiagnostics(node, sourcePath);
+  }, [sourcePath, src, copy]);
+
   async function repair() {
     if (active.current) return;
     active.current = true;
@@ -36,7 +43,10 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     try {
       const ready = await preparePlayback(sourcePath);
       if (token === generation.current) setCopy(convertFileSrc(ready));
-    } catch {
+    } catch (error) {
+      recordPlaybackDiag("prepare_playback_failed", sourcePath, videoNode.current, {
+        error: error instanceof Error ? error.message : String(error),
+      });
       if (token === generation.current) setState("failed");
     } finally {
       active.current = false;

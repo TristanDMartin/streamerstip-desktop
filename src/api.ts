@@ -42,6 +42,10 @@ export function logResourceDecision(line: string): Promise<void> {
   return invoke<void>("log_resource_decision", { line });
 }
 
+export function logPlaybackDiagnostic(line: string): Promise<void> {
+  return invoke<void>("log_playback_diagnostic", { line });
+}
+
 /** Matches `guard::GuardSnapshotDto` from the desktop Tippy Guard backend (PR #16). */
 export interface BackendGuardSnapshot {
   schemaVersion: number;

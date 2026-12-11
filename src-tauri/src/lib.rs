@@ -950,6 +950,22 @@ fn log_resource_decision(state: State<AppState>, line: String) -> Result<(), Str
     resources::append_decision(&path, &line)
 }
 
+#[tauri::command]
+fn log_playback_diagnostic(state: State<AppState>, line: String) -> Result<(), String> {
+    let path = state
+        .log_path
+        .parent()
+        .ok_or_else(|| "log directory missing".to_string())?
+        .join("playback-diagnostics.jsonl");
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|err| err.to_string())?;
+    writeln!(file, "{line}").map_err(|err| err.to_string())
+}
+
 fn data_dir(app: &tauri::App) -> Result<PathBuf, Box<dyn std::error::Error>> {
     if let Ok(path) = std::env::var("TIPPY_DATA_DIR") {
         if !path.trim().is_empty() {
@@ -1513,7 +1529,8 @@ pub fn run() {
             search_library,
             index_project_media,
             host_resources,
-            log_resource_decision
+            log_resource_decision,
+            log_playback_diagnostic
         ])
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {

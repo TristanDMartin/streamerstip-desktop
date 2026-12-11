@@ -20,6 +20,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import { formatDuration } from "../lib/format";
+import { recordPlaybackDiag } from "../lib/playbackDiagnostics";
 import {
   IMPORT_PROBE_INCOMPLETE,
   isMediaProbeIncomplete,
@@ -112,6 +113,7 @@ export function EditorBoard({
   const previewRequestTimer = useRef<number | null>(null);
   const pendingPreviewMs = useRef<number | null>(null);
   const pendingSeekMs = useRef<number | null>(null);
+  const primedPreviewKey = useRef("");
   const scrubbing = useRef(false);
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
@@ -456,6 +458,38 @@ export function EditorBoard({
   }, [managedPath, media?.previewPath, media?.proxyPath]);
 
   useEffect(() => {
+    if (!preview || probeIncomplete || importPreparing || !hasPlayableContent(clips)) return;
+    if (primedPreviewKey.current === preview) return;
+    primedPreviewKey.current = preview;
+    const video = videoRef.current;
+    if (!video) return;
+    const segment = resolveCompositionAt(clips, 0);
+    if (segment.kind !== "video" && segment.kind !== "audio") return;
+    const sourceSec = usesBoundedWindow
+      ? sourceMsToPreviewTimeSec(segment.sourceMs, previewWindowStartMs)
+      : segment.sourceMs / 1000;
+    const prime = () => {
+      if (Math.abs(video.currentTime - sourceSec) > 0.02) {
+        video.currentTime = sourceSec;
+      }
+      syncFollowerVideo(sourceSec, false, true);
+    };
+    if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      prime();
+      return;
+    }
+    video.addEventListener("loadedmetadata", prime, { once: true });
+  }, [
+    preview,
+    probeIncomplete,
+    importPreparing,
+    clips,
+    usesBoundedWindow,
+    previewWindowStartMs,
+    media?.mediaId,
+  ]);
+
+  useEffect(() => {
     if (audio) {
       setVolume(audio.volume);
       if (videoRef.current) {
@@ -674,8 +708,10 @@ export function EditorBoard({
             setIsPlaying(true);
             monitorPlayback(video);
           })
-          .catch(() => {
-            monitorCompositionClock(startAt);
+          .catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            recordPlaybackDiag("play_rejected", previewSourcePath, video, { error: message });
+            setNote(`Playback was blocked (${message}). Try play again or check macOS media permissions.`);
           });
         return;
       }
@@ -997,7 +1033,9 @@ export function EditorBoard({
               className="editor-video"
               data-testid="editor-preview"
               src={preview}
-              preload="none"
+              poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
+              preload="metadata"
+              playsInline
               style={canvasShowsBlack ? { opacity: 0 } : undefined}
               deferRepair={heavySource && !managedPath}
               onLoadedMetadata={() => seek(playhead)}
@@ -1166,7 +1204,9 @@ export function EditorBoard({
                             sourcePath={previewSourcePath}
                             className={`editor-video vertical-composition layout-${composition.layout}`}
                             data-testid="editor-vertical-preview"
-                            preload="none"
+                            poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
+                            preload="metadata"
+                            playsInline
                             muted
                             src={verticalPreview}
                             style={{
