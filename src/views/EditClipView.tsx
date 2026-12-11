@@ -1,4 +1,5 @@
 import { EditorBoard } from "../components/EditorBoard";
+import { StudioStartupErrorBoundary } from "../components/StudioStartupRecovery";
 import { TippyMascot } from "../components/TippyMascot";
 import {
   IconCapture,
@@ -88,18 +89,20 @@ export function EditClipView({
   return (
     <section className="workspace edit-clip-view edit-clip-fidelity" data-testid="edit-clip-view">
       {project ? (
-        <EditorBoard
-          key={project.projectId}
-          project={project}
-          previewOrigin={previewOrigin}
-          dataDir={dataDir}
-          onEdit={onEdit}
-          onRequestPreviewWindow={onRequestPreviewWindow}
-          onRequestPlaybackProxy={onRequestPlaybackProxy}
-          onFindAiHighlights={onFindAiHighlights}
-          onExportAssembly={onExportAssembly}
-          studio
-        />
+        <StudioStartupErrorBoundary scope="editor">
+          <EditorBoard
+            key={project.projectId}
+            project={project}
+            previewOrigin={previewOrigin}
+            dataDir={dataDir}
+            onEdit={onEdit}
+            onRequestPreviewWindow={onRequestPreviewWindow}
+            onRequestPlaybackProxy={onRequestPlaybackProxy}
+            onFindAiHighlights={onFindAiHighlights}
+            onExportAssembly={onExportAssembly}
+            studio
+          />
+        </StudioStartupErrorBoundary>
       ) : (
         <EmptyStudioBoard onBrowseFiles={onBrowseFiles} onConnectObs={onConnectObs} />
       )}
