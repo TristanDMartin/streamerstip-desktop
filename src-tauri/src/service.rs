@@ -627,6 +627,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         source_start_ms: 0,
         source_end_ms: 0,
         editor: crate::editor::seed_assembly(&media_id, 0),
+        assembly_layout: None,
     });
     media_id
 }

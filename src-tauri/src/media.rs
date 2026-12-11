@@ -1828,6 +1828,7 @@ mod tests {
             layout: VerticalShortLayout::Reaction,
             facecam: Some((0.5, 0.0, 0.5, 0.5)),
             gameplay: Some((0.0, 0.0, 0.5, 1.0)),
+            ..Default::default()
         };
         let (complex, filter) = vertical_video_filters(&top_right);
         assert!(complex);
@@ -1839,6 +1840,7 @@ mod tests {
             layout: VerticalShortLayout::GameplayFacecam,
             facecam: Some((0.0, 0.0, 0.28, 0.28)),
             gameplay: Some((0.5, 0.0, 0.5, 1.0)),
+            ..Default::default()
         };
         let (_, gameplay) = vertical_video_filters(&top_left);
         assert!(gameplay.contains("split=2"));
@@ -1852,6 +1854,7 @@ mod tests {
             layout: VerticalShortLayout::Fitted,
             facecam: None,
             gameplay: None,
+            ..Default::default()
         };
         let (_, fitted) = vertical_video_filters(&none);
         assert_eq!(fitted, fitted_vertical_vf());

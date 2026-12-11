@@ -457,6 +457,7 @@ mod tests {
             source_start_ms: 0,
             source_end_ms: 0,
             editor: seed_assembly("media_1", duration),
+            assembly_layout: None,
         };
         materialize(&mut sequence, "media_1", duration);
         sequence

@@ -182,6 +182,7 @@ mod tests {
             source_start_ms: 0,
             source_end_ms: 4000,
             editor: crate::project::EditorState::default(),
+            assembly_layout: None,
         }
     }
 

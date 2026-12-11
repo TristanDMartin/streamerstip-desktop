@@ -335,6 +335,7 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         source_start_ms: moment.start_ms,
         source_end_ms: end_ms,
         editor: crate::project::EditorState::default(),
+        assembly_layout: None,
     };
     let tippy = Sequence {
         sequence_id: new_id("seq"),
@@ -351,6 +352,7 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         source_start_ms: moment.start_ms,
         source_end_ms: end_ms,
         editor: crate::project::EditorState::default(),
+        assembly_layout: None,
     };
     (original, tippy)
 }
