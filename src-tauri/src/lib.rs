@@ -1650,10 +1650,10 @@ mod pick_video_regression_tests {
             "T1 automation must emit tippy://t1/open-project"
         );
         assert_eq!(
-            t1_open_project_id_valid("proj_1800936f37dd4910ab890f53c1d3c303"),
+            super::t1_open_project_id_valid("proj_1800936f37dd4910ab890f53c1d3c303"),
             Some("proj_1800936f37dd4910ab890f53c1d3c303".into())
         );
-        assert!(t1_open_project_id_valid("home").is_none());
+        assert!(super::t1_open_project_id_valid("home").is_none());
     }
 
     #[test]

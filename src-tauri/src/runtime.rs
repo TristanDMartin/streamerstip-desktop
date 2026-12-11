@@ -1126,7 +1126,7 @@ mod tests {
             agent: "media_analyst".into(),
             state: JobState::Cancelled,
             progress: 0.0,
-            dependencies: vec![probe_job_id],
+            dependencies: vec![probe_job_id.clone()],
             created_at: now_iso(),
             started_at: None,
             completed_at: Some(now_iso()),
