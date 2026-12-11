@@ -1015,6 +1015,31 @@ fn write_canonical_preflight(dir: &Path, state: &AppState) {
     }
 }
 
+fn bundled_index_navigate_url(app: &AppHandle) -> Result<tauri::Url, String> {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Ok(current) = window.url() {
+            if current.scheme() == "tauri" {
+                return tauri::Url::parse("tauri://localhost/index.html").map_err(|err| err.to_string());
+            }
+            if current.host_str() == Some("tauri.localhost") {
+                let mut index = current;
+                index.set_path("/index.html");
+                index.set_query(None);
+                index.set_fragment(None);
+                return Ok(index);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return tauri::Url::parse("tauri://localhost/index.html").map_err(|err| err.to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::Url::parse("http://tauri.localhost/index.html").map_err(|err| err.to_string())
+    }
+}
+
 fn log_main_webview_document_url(app: &AppHandle, log_path: &Path) {
     let Some(window) = app.get_webview_window("main") else {
         log::log_line(log_path, "warn", "main webview missing at startup");
@@ -1041,18 +1066,28 @@ fn log_main_webview_document_url(app: &AppHandle, log_path: &Path) {
         );
         #[cfg(feature = "custom-protocol")]
         {
-            let Ok(bundled) = Url::parse("tauri://localhost/index.html") else {
-                log::log_line(log_path, "error", "failed to parse bundled index.html URL");
-                return;
-            };
-            if let Err(err) = window.navigate(bundled) {
-                log::log_line(
+            match bundled_index_navigate_url(app) {
+                Ok(index_url) => {
+                    log::log_line(
+                        log_path,
+                        "info",
+                        &format!("navigating main webview to bundled index ({index_url})"),
+                    );
+                    if let Err(err) = window.navigate(index_url) {
+                        log::log_line(
+                            log_path,
+                            "error",
+                            &format!("failed to navigate main webview to bundled index.html: {err}"),
+                        );
+                    } else {
+                        log::log_line(log_path, "info", "main webview navigated to bundled index.html");
+                    }
+                }
+                Err(err) => log::log_line(
                     log_path,
                     "error",
-                    &format!("failed to navigate main webview to bundled index.html: {err}"),
-                );
-            } else {
-                log::log_line(log_path, "info", "main webview navigated to bundled index.html");
+                    &format!("could not resolve bundled index URL for navigate: {err}"),
+                ),
             }
         }
     }
