@@ -66,6 +66,7 @@ import {
   readLastProjectId,
   writeLastProjectId,
 } from "./lib/lastProject";
+import { parseT1OpenProjectId } from "./lib/t1Automation";
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
@@ -430,6 +431,28 @@ export function App() {
       unlistenSidebar?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (!meta?.t1Automation) return;
+    let unlistenOpen: (() => void) | undefined;
+    void listen<string>("tippy://t1/open-project", (event) => {
+      const projectId = parseT1OpenProjectId(String(event.payload ?? ""));
+      if (!projectId) return;
+      setError(null);
+      void openProject(projectId)
+        .then((opened) => {
+          setProject(opened);
+          writeLastProjectId(opened.projectId);
+          setRoute({ name: "home" });
+        })
+        .catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : String(err));
+        });
+    }).then((fn) => {
+      unlistenOpen = fn;
+    });
+    return () => unlistenOpen?.();
+  }, [meta?.t1Automation]);
 
   useEffect(() => {
     if (!meta?.t1Automation) return;

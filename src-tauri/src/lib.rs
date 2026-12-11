@@ -220,6 +220,22 @@ fn guard_simulate_allowed() -> bool {
     )
 }
 
+/// `TIPPY_T1_AUTOMATION` only: validate `t1-open-project.txt` payload.
+fn t1_open_project_id_valid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 || !trimmed.starts_with("proj_") {
+        return None;
+    }
+    if trimmed[5..]
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 /// Test-only: spawn a harmless dummy worker, then run real emergency_stop.
 /// Gated by TIPPY_GUARD_SIMULATE=1. Never stresses GPU/RAM/disk.
 #[tauri::command]
@@ -1374,6 +1390,29 @@ pub fn run() {
                             }
                             let _ = std::fs::remove_file(&nav);
                         }
+                        if t1_automation {
+                            let open_project = watch_dir.join("t1-open-project.txt");
+                            if open_project.is_file() {
+                                if let Ok(raw) = std::fs::read_to_string(&open_project) {
+                                    if let Some(project_id) = t1_open_project_id_valid(&raw) {
+                                        log::log_line(
+                                            &log_path,
+                                            "info",
+                                            &format!("T1 automation: open project {project_id}"),
+                                        );
+                                        let _ =
+                                            handle.emit("tippy://t1/open-project", project_id);
+                                    } else {
+                                        log::log_line(
+                                            &log_path,
+                                            "warn",
+                                            "T1 automation: ignored invalid t1-open-project.txt",
+                                        );
+                                    }
+                                }
+                                let _ = std::fs::remove_file(&open_project);
+                            }
+                        }
                         let theme = watch_dir.join("t1-theme.txt");
                         if theme.is_file() {
                             if let Ok(value) = std::fs::read_to_string(&theme) {
@@ -1597,6 +1636,24 @@ mod pick_video_regression_tests {
             src.contains("publish_host_metrics_cache"),
             "watchdog must publish_host_metrics_cache for IPC readers"
         );
+    }
+
+    #[test]
+    fn t1_automation_opens_project_via_data_dir_file() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("t1-open-project.txt"),
+            "T1 automation must watch t1-open-project.txt"
+        );
+        assert!(
+            src.contains("tippy://t1/open-project"),
+            "T1 automation must emit tippy://t1/open-project"
+        );
+        assert_eq!(
+            t1_open_project_id_valid("proj_1800936f37dd4910ab890f53c1d3c303"),
+            Some("proj_1800936f37dd4910ab890f53c1d3c303".into())
+        );
+        assert!(t1_open_project_id_valid("home").is_none());
     }
 
     #[test]

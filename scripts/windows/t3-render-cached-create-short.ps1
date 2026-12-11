@@ -339,7 +339,7 @@ Start-Sleep 2
 $root = Get-Root $hwnd
 $null = Cap $hwnd "t3-render-01-projects-$commit-$stamp.png"
 # Open the existing project card if present.
-# Note: t1-navigate does not support project/<id> — click the project list row.
+# Open a project in the editor: write project id to $data\t1-open-project.txt (requires TIPPY_T1_AUTOMATION=1).
 if (-not (Invoke-NamedButton $root 'Open Project' 6)) {
   if (-not (Invoke-NamedButton $root 'Review My Highlights' 3)) {
     if (-not (Invoke-NamedButton $root 't3-2min-gameplay-commentary' 8)) {
