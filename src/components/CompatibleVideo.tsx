@@ -39,6 +39,13 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     };
   }, [sourcePath, src, onPlaybackVerified]);
 
+  useEffect(() => {
+    const video = videoNode.current;
+    const uri = copy ?? src;
+    if (!video || !uri) return;
+    video.load();
+  }, [copy, src]);
+
   function reportVerification(video: HTMLVideoElement, event: string) {
     const verified = video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
     playbackTrace(event, snapshotVideoElement(video));
@@ -75,16 +82,19 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
         else if (ref) ref.current = node;
       }} src={copy ?? src}
         onLoadedMetadata={event => {
+          if (event.currentTarget.videoWidth) {
+            setState("ready");
+            reportVerification(event.currentTarget, "loadedmetadata");
+          }
+          onLoadedMetadata?.(event);
+        }}
+        onLoadedData={event => {
           if (!event.currentTarget.videoWidth) {
             unavailable(event.currentTarget);
             onPlaybackVerified?.(false);
             return;
           }
           setState("ready");
-          reportVerification(event.currentTarget, "loadedmetadata");
-          onLoadedMetadata?.(event);
-        }}
-        onLoadedData={event => {
           reportVerification(event.currentTarget, "loadeddata");
           onLoadedData?.(event);
         }}

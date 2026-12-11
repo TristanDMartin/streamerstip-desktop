@@ -70,6 +70,7 @@ import {
   SHOW_ADVANCED_EDITOR,
   V1_RECORDING_REVIEW,
   isV1StudioTool,
+  usesRecordingSourcePlayback,
 } from "../lib/v1ClippingSurface";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
@@ -386,7 +387,9 @@ export function EditorBoard({
   const clipReviewActive =
     !V1_RECORDING_REVIEW ||
     Boolean(selectedId && clips.some((clip) => clip.clipId === selectedId));
+  const recordingSourcePlayback = usesRecordingSourcePlayback(clipReviewActive);
   const sourceReviewDuration = Math.max(media?.probe?.durationMs ?? 0, duration);
+  const hideSourceForComposition = canvasShowsBlack && clipReviewActive;
   // Sticky forbidden-oversized cancel: no preview/proxy restart at all.
   const stickyRestartForbidden = Boolean(
     media && mediaForbidsProcessingRestart(project.jobs, media.mediaId),
@@ -588,7 +591,18 @@ export function EditorBoard({
     }
   }
 
+  function syncSourcePlayback(video: HTMLVideoElement) {
+    const sourceMs = usesBoundedWindow
+      ? previewTimeSecToSourceMs(video.currentTime, previewWindowStartMs)
+      : video.currentTime * 1000;
+    setPlayhead(Math.min(sourceReviewDuration, Math.max(0, Math.round(sourceMs))));
+  }
+
   function syncPlayback(video: HTMLVideoElement) {
+    if (recordingSourcePlayback) {
+      syncSourcePlayback(video);
+      return;
+    }
     const sourceMs = usesBoundedWindow
       ? previewTimeSecToSourceMs(video.currentTime, previewWindowStartMs)
       : video.currentTime * 1000;
@@ -685,6 +699,41 @@ export function EditorBoard({
 
   function togglePlay() {
     const video = videoRef.current;
+    if (recordingSourcePlayback) {
+      if (!media || !preview) {
+        setNote(probeIncomplete ? importBlockedMessage : "Preview is not ready yet.");
+        return;
+      }
+      if (!video) {
+        setNote("Preview is not ready yet.");
+        return;
+      }
+      if (video.paused || !isPlaying) {
+        const startMs = playhead >= sourceReviewDuration ? 0 : playhead;
+        if (playhead >= sourceReviewDuration) {
+          setPlayhead(0);
+        }
+        const sec = usesBoundedWindow
+          ? sourceMsToPreviewTimeSec(startMs, previewWindowStartMs)
+          : startMs / 1000;
+        video.currentTime = Math.max(0, sec);
+        video.muted = composition.audioMuted || volume <= 0;
+        video.volume = volume;
+        void video
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            monitorPlayback(video);
+          })
+          .catch(() => {
+            pausePlaybackClock();
+            setNote("Video playback could not start. Check the source file or Prepare playback.");
+          });
+        return;
+      }
+      pausePlaybackClock();
+      return;
+    }
     if (!hasPlayableContent(clips)) {
       setNote(importBlockedMessage);
       return;
@@ -715,11 +764,11 @@ export function EditorBoard({
             monitorPlayback(video);
           })
           .catch(() => {
-            monitorCompositionClock(startAt);
+            pausePlaybackClock();
+            setNote("Video playback could not start.");
           });
         return;
       }
-      // Audio-only or gap: keep timeline clock running; black canvas via canvasShowsBlack.
       monitorCompositionClock(startAt);
       return;
     }
@@ -791,6 +840,23 @@ export function EditorBoard({
   function seek(ms: number, options?: { snap?: boolean }) {
     const shouldSnap = options?.snap ?? snapEnabled;
     const threshold = Math.max(40, Math.round(12000 / Math.max(100, timelineZoom)));
+    if (recordingSourcePlayback && media) {
+      const snapped = shouldSnap
+        ? snapTimelineMs(ms, collectSnapPoints(clips, sourceReviewDuration), threshold)
+        : ms;
+      const next = Math.max(0, Math.min(sourceReviewDuration, snapped));
+      setPlayhead(next);
+      if (heavySource && !managedPath) {
+        pendingSeekMs.current = next;
+        schedulePreviewWindow(next);
+        return;
+      }
+      const sec = usesBoundedWindow
+        ? sourceMsToPreviewTimeSec(next, previewWindowStartMs)
+        : next / 1000;
+      applySharedClock(sec, isPlaying && !(videoRef.current?.paused ?? true));
+      return;
+    }
     const snapped = shouldSnap
       ? snapTimelineMs(ms, collectSnapPoints(clips, duration), threshold)
       : ms;
@@ -1037,8 +1103,10 @@ export function EditorBoard({
               className="editor-video"
               data-testid="editor-preview"
               src={preview}
-              preload="none"
-              style={canvasShowsBlack ? { opacity: 0 } : undefined}
+              poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
+              preload="metadata"
+              playsInline
+              style={hideSourceForComposition ? { opacity: 0 } : undefined}
               deferRepair={heavySource && !managedPath}
               onPlaybackVerified={(verified) => {
                 if (verified) {
@@ -1064,7 +1132,7 @@ export function EditorBoard({
               onClick={togglePlay}
               onError={() => setPlaybackElementFailed(true)}
             />
-            {canvasShowsBlack ? (
+            {hideSourceForComposition ? (
               <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
                 {segmentAtPlayhead.kind === "empty" ? (
                   <p className="empty" data-testid="editor-empty-composition">{importBlockedMessage}</p>

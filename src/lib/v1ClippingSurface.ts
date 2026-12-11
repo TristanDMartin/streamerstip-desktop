@@ -17,3 +17,8 @@ export type V1StudioTool = (typeof V1_STUDIO_TOOLS)[number];
 export function isV1StudioTool(id: string): id is V1StudioTool {
   return (V1_STUDIO_TOOLS as readonly string[]).includes(id);
 }
+
+/** Full-source player until a clip is selected (recording review rail). */
+export function usesRecordingSourcePlayback(clipReviewActive: boolean): boolean {
+  return V1_RECORDING_REVIEW && !clipReviewActive;
+}
