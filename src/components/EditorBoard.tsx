@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { videoPlaybackSrc } from "../lib/mediaPlaybackUrl";
 import { isHeavyProjectMedia } from "../lib/clipPlayback";
 import {
   mediaForbidsProcessingRestart,
@@ -90,6 +91,7 @@ const LEGACY_PROFILE_KEY = "tippy-creator-layout";
 interface EditorBoardProps {
   project: Project;
   previewOrigin: string;
+  dataDir?: string;
   onEdit: (edit: TimelineEdit) => Promise<void>;
   onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
@@ -102,6 +104,7 @@ interface EditorBoardProps {
 export function EditorBoard({
   project,
   previewOrigin,
+  dataDir = "",
   onEdit,
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
@@ -313,10 +316,10 @@ export function EditorBoard({
     : null;
   const preview = media
     ? managedPath
-      ? convertFileSrc(managedPath)
+      ? videoPlaybackSrc(previewOrigin, managedPath)
       : heavySource
         ? ""
-        : convertFileSrc(media.originalPath)
+        : videoPlaybackSrc(previewOrigin, media.originalPath)
     : "";
   const previewSourcePath = media ? managedPath ?? media.originalPath : "";
   const importJob = project.jobs.find(
@@ -1099,6 +1102,8 @@ export function EditorBoard({
           <>
             <CompatibleVideo
               sourcePath={previewSourcePath}
+              previewOrigin={previewOrigin}
+              dataDir={dataDir}
               ref={videoRef}
               className="editor-video"
               data-testid="editor-preview"
@@ -1295,6 +1300,8 @@ export function EditorBoard({
                           <CompatibleVideo
                             ref={verticalVideoRef}
                             sourcePath={previewSourcePath}
+                            previewOrigin={previewOrigin}
+                            dataDir={dataDir}
                             className={`editor-video vertical-composition layout-${composition.layout}`}
                             data-testid="editor-vertical-preview"
                             preload="none"

@@ -912,6 +912,7 @@ export function App() {
               project={project}
               projects={projects}
               previewOrigin={meta?.previewOrigin ?? ""}
+              dataDir={meta?.dataDir ?? ""}
               onOpen={(id) => void handleOpen(id)}
               onEdit={handleEdit}
               onRequestPreviewWindow={async (mediaId, startMs) => {

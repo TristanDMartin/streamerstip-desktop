@@ -1,17 +1,24 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { forwardRef, useEffect, useRef, useState, type VideoHTMLAttributes } from "react";
 import { preparePlayback } from "../api";
 import { releaseMediaElement } from "../lib/mediaLifecycle";
+import {
+  needsLoopbackPlaybackPrep,
+  videoPlaybackSrc,
+} from "../lib/mediaPlaybackUrl";
 import { playbackTrace, snapshotVideoElement } from "../lib/playbackTrace";
 
 interface Props extends VideoHTMLAttributes<HTMLVideoElement> {
   sourcePath: string;
+  previewOrigin?: string;
+  dataDir?: string;
   deferRepair?: boolean;
   onPlaybackVerified?: (verified: boolean) => void;
 }
 
 export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function CompatibleVideo({
   sourcePath,
+  previewOrigin = "",
+  dataDir = "",
   deferRepair = false,
   onPlaybackVerified,
   src,
@@ -46,6 +53,12 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     video.load();
   }, [copy, src]);
 
+  useEffect(() => {
+    if (deferRepair || copy) return;
+    if (!needsLoopbackPlaybackPrep(previewOrigin, dataDir, sourcePath)) return;
+    void repair();
+  }, [previewOrigin, dataDir, sourcePath, deferRepair, copy]);
+
   function reportVerification(video: HTMLVideoElement, event: string) {
     const verified = video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
     playbackTrace(event, snapshotVideoElement(video));
@@ -59,7 +72,9 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     setState("working");
     try {
       const ready = await preparePlayback(sourcePath);
-      if (token === generation.current) setCopy(convertFileSrc(ready));
+      if (token === generation.current) {
+        setCopy(videoPlaybackSrc(previewOrigin, ready));
+      }
     } catch {
       if (token === generation.current) setState("failed");
     } finally {

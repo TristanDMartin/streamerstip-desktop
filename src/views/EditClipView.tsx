@@ -13,6 +13,7 @@ interface EditClipViewProps {
   project: Project | null;
   projects: ProjectCard[];
   previewOrigin: string;
+  dataDir?: string;
   onOpen: (projectId: string) => void;
   onEdit: (edit: TimelineEdit) => Promise<void>;
   onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
@@ -75,6 +76,7 @@ const RAIL_TOOLS = [
 export function EditClipView({
   project,
   previewOrigin,
+  dataDir = "",
   onEdit,
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
@@ -90,6 +92,7 @@ export function EditClipView({
           key={project.projectId}
           project={project}
           previewOrigin={previewOrigin}
+          dataDir={dataDir}
           onEdit={onEdit}
           onRequestPreviewWindow={onRequestPreviewWindow}
           onRequestPlaybackProxy={onRequestPlaybackProxy}
