@@ -154,6 +154,15 @@ pub fn apply(sequence: &mut Sequence, edit: &TimelineEdit) -> DesktopResult<()> 
             };
             Ok(())
         }
+        "set_assembly_layout" => {
+            if edit.kind.trim().is_empty() {
+                return Err(DesktopError::Message("Assembly layout payload is missing.".into()));
+            }
+            let value: serde_json::Value = serde_json::from_str(&edit.kind)
+                .map_err(|_| DesktopError::Message("Assembly layout payload is invalid.".into()))?;
+            sequence.assembly_layout = Some(value);
+            Ok(())
+        }
         "undo" => undo(sequence),
         "redo" => redo(sequence),
         "move" => move_clip(sequence, &edit.clip_id, edit.at_ms),
@@ -664,6 +673,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sequence.editor.overlay_text, "Tippy");
+        apply(
+            &mut sequence,
+            &TimelineEdit {
+                op: "set_assembly_layout".into(),
+                kind: r#"{"layout":"balanced","placementMode":"manual"}"#.into(),
+                ..TimelineEdit::default()
+            },
+        )
+        .unwrap();
+        assert!(sequence.assembly_layout.is_some());
         apply(
             &mut sequence,
             &TimelineEdit {

@@ -27,6 +27,9 @@ const base: AssemblyLayout = {
   fadeInMs: 0,
   fadeOutMs: 0,
   audioTrack: 0,
+  placementMode: "automatic",
+  webcamPlacement: "automatic",
+  cameraShape: "rectangular",
 };
 
 describe("studioLayout", () => {

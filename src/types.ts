@@ -130,6 +130,9 @@ export interface AssemblyLayout {
   cameraSize: number;
   cameraX: number;
   cameraY: number;
+  placementMode: "automatic" | "manual";
+  webcamPlacement: "automatic" | "top" | "bottom";
+  cameraShape: "rectangular" | "circular";
   captionFont: string;
   captionColor: string;
   captionPosition: "top" | "bottom";
@@ -185,6 +188,7 @@ export interface Sequence {
   sourceStartMs: number;
   sourceEndMs: number;
   editor: EditorState;
+  assemblyLayout?: AssemblyLayout | null;
 }
 
 export interface ActionRecord {

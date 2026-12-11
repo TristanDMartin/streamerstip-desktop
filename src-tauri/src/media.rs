@@ -1006,6 +1006,8 @@ pub struct VerticalShortPlan {
     /// Ratio crop `x,y,w,h` in 0..1 when a reliable facecam exists.
     pub facecam: Option<(f64, f64, f64, f64)>,
     pub gameplay: Option<(f64, f64, f64, f64)>,
+    pub facecam_stack: Option<String>,
+    pub camera_shape: Option<String>,
 }
 
 impl Default for VerticalShortPlan {
@@ -1014,6 +1016,8 @@ impl Default for VerticalShortPlan {
             layout: VerticalShortLayout::Fitted,
             facecam: None,
             gameplay: None,
+            facecam_stack: None,
+            camera_shape: None,
         }
     }
 }
@@ -1076,10 +1080,12 @@ pub fn vertical_video_filters(plan: &VerticalShortPlan) -> (bool, String) {
             };
             let face_h = even_dim(1280.0 * 0.35);
             let game_h = even_dim(1280.0 - face_h as f64);
+            let face_first = plan.facecam_stack.as_deref() != Some("bottom");
+            let stack_inputs = if face_first { "[face][game]" } else { "[game][face]" };
             (
                 true,
                 format!(
-                    "[0:v]split=2[base][cam];[base]scale=720:{game_h}:force_original_aspect_ratio=increase,crop=720:{game_h},setsar=1[game];[cam]{},scale=720:{face_h}:force_original_aspect_ratio=increase,crop=720:{face_h},setsar=1[face];[face][game]vstack=inputs=2[vout]",
+                    "[0:v]split=2[base][cam];[base]scale=720:{game_h}:force_original_aspect_ratio=increase,crop=720:{game_h},setsar=1[game];[cam]{},scale=720:{face_h}:force_original_aspect_ratio=increase,crop=720:{face_h},setsar=1[face];{stack_inputs}vstack=inputs=2[vout]",
                     ratio_crop(cam)
                 ),
             )

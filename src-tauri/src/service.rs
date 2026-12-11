@@ -2182,6 +2182,12 @@ pub struct AssemblyLayout {
     layout: String,
     facecam: String,
     gameplay: String,
+    #[serde(default)]
+    placement_mode: Option<String>,
+    #[serde(default)]
+    webcam_placement: Option<String>,
+    #[serde(default)]
+    camera_shape: Option<String>,
     camera_size: Option<f64>,
     camera_x: Option<f64>,
     camera_y: Option<f64>,
@@ -2246,9 +2252,101 @@ fn remove_director_partial(directory: &Path) {
     let _ = std::fs::remove_dir(directory);
 }
 
+fn parse_percent_rect_str(value: &str) -> Option<(f64, f64, f64, f64)> {
+    let parts: Vec<f64> = value
+        .split(',')
+        .filter_map(|part| part.trim().parse::<f64>().ok())
+        .collect();
+    if parts.len() != 4 || parts.iter().any(|part| !part.is_finite()) {
+        return None;
+    }
+    Some((parts[0] / 100.0, parts[1] / 100.0, parts[2] / 100.0, parts[3] / 100.0))
+}
+
+fn layout_needs_facecam(layout: &str) -> bool {
+    matches!(layout, "gaming" | "gameplay-heavy" | "balanced" | "floating")
+}
+
+fn resolved_facecam(settings: &AssemblyLayout) -> String {
+    let manual = settings.placement_mode.as_deref() == Some("manual");
+    if manual && !settings.facecam.trim().is_empty() {
+        return settings.facecam.trim().to_string();
+    }
+    if layout_needs_facecam(&settings.layout) && !settings.facecam.trim().is_empty() {
+        return settings.facecam.trim().to_string();
+    }
+    if layout_needs_facecam(&settings.layout) {
+        return "70,5,28,32".into();
+    }
+    String::new()
+}
+
+fn resolved_gameplay(settings: &AssemblyLayout) -> String {
+    let manual = settings.placement_mode.as_deref() == Some("manual");
+    if manual && !settings.gameplay.trim().is_empty() {
+        return settings.gameplay.trim().to_string();
+    }
+    if !settings.gameplay.trim().is_empty() {
+        return settings.gameplay.trim().to_string();
+    }
+    if layout_needs_facecam(&settings.layout) {
+        return "0,0,100,70".into();
+    }
+    if settings.layout == "gameplay" {
+        return "0,0,100,100".into();
+    }
+    String::new()
+}
+
+fn to_desktop_director_layout(layout: &str) -> &str {
+    match layout {
+        "gaming" => "reaction",
+        "gameplay-heavy" => "gameplay",
+        other => other,
+    }
+}
+
+fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value {
+    let facecam = resolved_facecam(settings);
+    let gameplay = resolved_gameplay(settings);
+    let crop = parse_percent_rect_str(&facecam);
+    let gameplay_crop = parse_percent_rect_str(&gameplay);
+    let has_facecam = crop.is_some() && layout_needs_facecam(&settings.layout);
+    let desktop_layout = to_desktop_director_layout(&settings.layout);
+    let placement_mode = settings.placement_mode.as_deref().unwrap_or("automatic");
+    let webcam_placement = if placement_mode == "automatic" {
+        "automatic"
+    } else {
+        settings.webcam_placement.as_deref().unwrap_or("automatic")
+    };
+    let camera_shape = settings.camera_shape.as_deref().unwrap_or("rectangular");
+    json!({
+        "evidenceOrigin": "creator",
+        "desktopLayout": desktop_layout,
+        "layout": desktop_layout,
+        "placementMode": placement_mode,
+        "webcamPlacement": webcam_placement,
+        "cameraShape": camera_shape,
+        "facecam": facecam,
+        "gameplay": gameplay,
+        "cameraSize": settings.camera_size,
+        "cameraX": settings.camera_x,
+        "cameraY": settings.camera_y,
+        "region": if has_facecam { facecam.clone() } else { "-".into() },
+        "safeFallback": settings.layout == "blurred" || settings.layout == "full" || !has_facecam,
+        "webcam": {
+            "hasFacecam": has_facecam,
+            "confidence": if has_facecam { "high" } else { "none" },
+            "crop": crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
+        },
+        "gameplayCrop": gameplay_crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
+    })
+}
+
 fn run_director_worker(
     worker: &Path, request: &Path, output: &Path, log: &Path, run: &DirectorRun<'_>,
 ) -> DesktopResult<()> {
+    let memory_path = output.join("director-worker-memory.json");
     let result = (|| {
         run.check()?;
         let stderr = std::fs::File::create(log)?;
@@ -2261,21 +2359,42 @@ fn run_director_worker(
             command.process_group(0);
         }
         let mut child = command.spawn()?;
-        loop {
-            if let Err(error) = run.check() {
-                crate::sidecar::terminate_tree(&mut child);
-                return Err(error);
-            }
-            if let Some(status) = child.try_wait()? {
-                if status.success() {
-                    run.check()?;
-                    return Ok(());
+        let root_pid = child.id();
+        let mut polls = 0_u32;
+        let trace = crate::worker_memory::trace_worker_memory(
+            root_pid,
+            std::time::Duration::from_millis(200),
+            || {
+                if let Err(error) = run.check() {
+                    crate::sidecar::terminate_tree(&mut child);
+                    let _ = error;
+                    return false;
                 }
+                if child.try_wait().ok().flatten().is_some() {
+                    return false;
+                }
+                polls += 1;
+                polls < 5000
+            },
+        );
+        let _ = crate::atomic::write_json(&memory_path, &trace);
+        if let Err(error) = run.check() {
+            return Err(error);
+        }
+        match child.try_wait()? {
+            Some(status) if status.success() => {
+                run.check()?;
+                Ok(())
+            }
+            Some(_) => {
                 let detail: String = std::fs::read_to_string(log).unwrap_or_default()
                     .chars().take(1200).collect();
-                return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+                Err(DesktopError::Message(format!("Director export failed: {detail}")))
             }
-            std::thread::sleep(std::time::Duration::from_millis(35));
+            None => {
+                crate::sidecar::terminate_tree(&mut child);
+                Err(DesktopError::Message("Director export stopped unexpectedly.".into()))
+            }
         }
     })();
     let _ = std::fs::remove_file(log);
@@ -2355,13 +2474,38 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     let id = uuid::Uuid::new_v4().simple().to_string();
     let output_dir = dir.join(&id);
     let request_path = dir.join(format!("{id}.json"));
+    let composition_spec = build_export_composition_spec(&settings);
+    let facecam = if layout == "full" && settings.camera_source.is_none() {
+        String::new()
+    } else {
+        composition_spec
+            .get("facecam")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let gameplay = if layout == "full" && settings.camera_source.is_none() {
+        String::new()
+    } else {
+        composition_spec
+            .get("gameplay")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let creator_path = dir.join("creator-composition.json");
+    let _ = crate::atomic::write_json(&creator_path, &composition_spec);
     crate::atomic::write_json(&request_path, &json!({
         "source": media.original_path, "ownerId": project.owner_id, "consentId": id, "watchDesktop": true,
         "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
         "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
-        "facecam": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.facecam },
-        "gameplay": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.gameplay },
+        "compositionSpec": composition_spec,
+        "facecam": facecam,
+        "gameplay": gameplay,
         "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
+        "placementMode": settings.placement_mode,
+        "webcamPlacement": settings.webcam_placement,
+        "cameraShape": settings.camera_shape,
         "captionFont": settings.caption_font,
         "captionColor": settings.caption_color,
         "captionPosition": settings.caption_position,
@@ -3102,6 +3246,88 @@ fn render_short_pair(
         .map_err(|err| err.to_string())
 }
 
+fn load_creator_composition(state: &AppState, project_id: &str) -> Option<serde_json::Value> {
+    let store = lock(&state.store);
+    let project = store.load_project(project_id).ok()?;
+    if let Some(sequence) = project.sequences.iter().find(|sequence| sequence.variation.is_empty()) {
+        if let Some(layout) = sequence.assembly_layout.clone() {
+            return Some(layout);
+        }
+    }
+    let path = store
+        .project_dir(project_id)
+        .ok()?
+        .join("derived/director/creator-composition.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+}
+
+fn vertical_plan_from_composition_value(value: &serde_json::Value) -> crate::media::VerticalShortPlan {
+    use crate::media::{VerticalShortLayout, VerticalShortPlan};
+    let fitted = VerticalShortPlan::default();
+    let layout = value
+        .get("desktopLayout")
+        .or_else(|| value.get("layout"))
+        .and_then(|item| item.as_str())
+        .unwrap_or("full");
+    let facecam_str = value
+        .get("facecam")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let facecam = parse_percent_rect_str(facecam_str).or_else(|| {
+        parse_ratio_rect(value.get("webcam").and_then(|webcam| webcam.get("crop")))
+    });
+    let gameplay = parse_percent_rect_str(
+        value
+            .get("gameplay")
+            .and_then(|item| item.as_str())
+            .unwrap_or(""),
+    )
+    .or_else(|| parse_ratio_rect(value.get("gameplayCrop")));
+    let safe_fallback = value
+        .get("safeFallback")
+        .and_then(|item| item.as_bool())
+        .unwrap_or(false);
+    let Some(facecam) = facecam else {
+        return VerticalShortPlan {
+            layout: if layout == "blurred" || safe_fallback {
+                VerticalShortLayout::Blurred
+            } else {
+                VerticalShortLayout::Fitted
+            },
+            facecam: None,
+            gameplay: None,
+            facecam_stack: None,
+            camera_shape: None,
+        };
+    };
+    let vertical_layout = match layout {
+        "reaction" => VerticalShortLayout::Reaction,
+        "gameplay" | "gaming" | "gameplay-heavy" => VerticalShortLayout::GameplayFacecam,
+        "balanced" => VerticalShortLayout::Split,
+        "floating" => VerticalShortLayout::GameplayFacecam,
+        "blurred" => VerticalShortLayout::Blurred,
+        _ => VerticalShortLayout::Fitted,
+    };
+    let facecam_stack = value
+        .get("webcamPlacement")
+        .and_then(|item| item.as_str())
+        .filter(|placement| *placement == "top" || *placement == "bottom")
+        .map(str::to_string);
+    let camera_shape = value
+        .get("cameraShape")
+        .and_then(|item| item.as_str())
+        .map(str::to_string);
+    VerticalShortPlan {
+        layout: vertical_layout,
+        facecam: Some(facecam),
+        gameplay,
+        facecam_stack,
+        camera_shape,
+    }
+}
+
 /// Resolve vertical Short framing from cached Intelligent Director composition.
 /// Missing/uncertain facecam → fitted (never aggressive center crop).
 fn vertical_plan_from_director_composition(
@@ -3110,6 +3336,9 @@ fn vertical_plan_from_director_composition(
     claimed: &Claimed,
 ) -> crate::media::VerticalShortPlan {
     use crate::media::{VerticalShortLayout, VerticalShortPlan};
+    if let Some(creator) = load_creator_composition(state, project_id) {
+        return vertical_plan_from_composition_value(&creator);
+    }
     let fitted = VerticalShortPlan::default();
     let root = lock(&state.store).root().to_path_buf();
     let jobs = crate::canonical::scanner_work_dir(&root, project_id, &claimed.media_id).join("jobs");
@@ -3151,6 +3380,8 @@ fn vertical_plan_from_director_composition(
                 },
                 facecam: None,
                 gameplay: None,
+                facecam_stack: None,
+                camera_shape: None,
             };
         }
         let crop = parse_ratio_rect(webcam.get("crop"));
@@ -3187,6 +3418,8 @@ fn vertical_plan_from_director_composition(
             layout: vertical_layout,
             facecam: Some(facecam),
             gameplay,
+            facecam_stack: None,
+            camera_shape: None,
         };
     }
     fitted
@@ -3836,5 +4069,40 @@ mod tests {
             .iter()
             .any(|version| version.label == "Saved this edit"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn balanced_export_composition_spec_carries_webcam_controls() {
+        let settings = AssemblyLayout {
+            layout: "balanced".into(),
+            facecam: "70,5,28,32".into(),
+            gameplay: "0,0,100,65".into(),
+            placement_mode: Some("manual".into()),
+            webcam_placement: Some("bottom".into()),
+            camera_shape: Some("circular".into()),
+            camera_size: Some(40.0),
+            camera_x: Some(90.0),
+            camera_y: Some(10.0),
+            caption_font: None,
+            caption_color: None,
+            caption_position: None,
+            caption_outline: None,
+            caption_shadow: None,
+            audio_gain: None,
+            audio_muted: None,
+            fade_in_ms: None,
+            fade_out_ms: None,
+            audio_track: None,
+            camera_source: None,
+            audio_source: None,
+        };
+        let spec = build_export_composition_spec(&settings);
+        assert_eq!(spec["desktopLayout"], "balanced");
+        assert_eq!(spec["webcamPlacement"], "bottom");
+        assert_eq!(spec["cameraShape"], "circular");
+        assert_eq!(spec["facecam"], "70,5,28,32");
+        assert_eq!(spec["gameplay"], "0,0,100,65");
+        let plan = vertical_plan_from_composition_value(&spec);
+        assert_eq!(plan.facecam_stack.as_deref(), Some("bottom"));
     }
 }
