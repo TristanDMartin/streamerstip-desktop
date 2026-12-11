@@ -3959,15 +3959,17 @@ mod tests {
         .unwrap();
         let ids = recover_all(&relaunched);
         assert_eq!(ids, vec![project.project_id.clone()]);
-        let recovered = open_project(&relaunched, &project.project_id).unwrap();
-        assert!(recovered
-            .jobs
-            .iter()
-            .any(|job| job.state == JobState::Cancelled && job.message.contains("Tippy closed")));
-        assert!(!recovered
-            .jobs
-            .iter()
-            .any(|job| job.state.is_runnable() || job.state == JobState::Paused || job.state == JobState::Running));
+        let settled = lock(&relaunched.store)
+            .load_project(&project.project_id)
+            .unwrap();
+        assert!(settled.jobs.iter().any(|job| {
+            job.state == JobState::Cancelled && job.message.contains("Tippy closed")
+        }));
+        let opened = open_project(&relaunched, &project.project_id).unwrap();
+        assert!(opened.jobs.iter().any(|job| {
+            job.job_type == "probe_media" && job.state == JobState::Retrying
+        }));
+        assert!(opened.media[0].probe.is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
