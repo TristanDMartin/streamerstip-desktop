@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Url, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::account::LocalAccount;
@@ -1041,7 +1041,11 @@ fn log_main_webview_document_url(app: &AppHandle, log_path: &Path) {
         );
         #[cfg(feature = "custom-protocol")]
         {
-            if let Err(err) = window.navigate(tauri::WebviewUrl::App("index.html".into())) {
+            let Ok(bundled) = Url::parse("tauri://localhost/index.html") else {
+                log::log_line(log_path, "error", "failed to parse bundled index.html URL");
+                return;
+            };
+            if let Err(err) = window.navigate(bundled) {
                 log::log_line(
                     log_path,
                     "error",

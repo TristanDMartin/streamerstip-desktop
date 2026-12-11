@@ -16,8 +16,8 @@ jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-  # Per-OS concurrency: workflow-level cancel aborted macos before a runner was assigned
-  # when stacked PRs pushed in quick succession (ubuntu/windows started faster).
+    # Per-OS concurrency: workflow-level cancel aborted macos before a runner was assigned
+    # when stacked PRs pushed in quick succession (ubuntu/windows started faster).
     concurrency:
       group: desktop-check-${{ github.ref }}-${{ matrix.name }}
       cancel-in-progress: true
@@ -103,6 +103,9 @@ jobs:
 
       - name: Contract fixture checksum
         run: node --experimental-strip-types contracts/runner/run-fixtures.ts
+
+      - name: Build frontend
+        run: npm run build
 
       - name: Test Rust
         # Single-threaded: process-local Tippy Guard / canonical session atomics + FFmpeg.
