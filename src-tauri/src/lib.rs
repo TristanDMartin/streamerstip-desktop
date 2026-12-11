@@ -63,6 +63,7 @@ struct AppMeta {
     guard_simulate_enabled: bool,
     /// True when TIPPY_T1_AUTOMATION enables idle Preview automation helpers.
     t1_automation: bool,
+    host_platform: String,
 }
 
 #[tauri::command]
@@ -97,6 +98,7 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
             std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
             Ok("1") | Ok("true") | Ok("TRUE")
         ),
+        host_platform: std::env::consts::OS.to_string(),
     }
 }
 

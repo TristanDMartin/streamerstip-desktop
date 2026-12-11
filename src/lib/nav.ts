@@ -26,7 +26,9 @@ export type PlaceholderDestinationId =
   | "integrations"
   | "brand"
   | "analytics"
-  | "processing-jobs";
+  | "processing-jobs"
+  | "twitch-clips"
+  | "live-clips";
 
 export interface FounderNavItem {
   id: string;
@@ -65,18 +67,29 @@ export const FOUNDER_NAV: readonly FounderNavItem[] = [
   { id: "square", label: "Square Videos", testId: "square-videos", target: { kind: "library", filter: "square" } },
   { id: "processing-jobs", label: "Processing Jobs", testId: "processing-jobs", target: { kind: "placeholder", id: "processing-jobs" } },
   { id: "analytics", label: "Analytics", testId: "analytics", target: { kind: "placeholder", id: "analytics" } },
+  {
+    id: "twitch-clips",
+    label: "Twitch Clips",
+    testId: "twitch-clips",
+    target: { kind: "placeholder", id: "twitch-clips" },
+  },
+  {
+    id: "live-clips",
+    label: "Live Clips",
+    testId: "live-clips",
+    target: { kind: "placeholder", id: "live-clips" },
+  },
 ] as const;
 
-/** Approved Tippy Studio primary sidebar (excluding New Project CTA, Settings, Collapse). */
+/** V1 clipping-first primary sidebar (hide Projects, Planner, Approvals, Ask Tippy). */
 const SHELL_PRIMARY_ORDER = [
   "overview",
-  "projects",
-  "capture",
-  "library",
+  "recordings",
   "ai-highlights",
-  "planner",
-  "review",
-  "tippy-ai",
+  "twitch-clips",
+  "live-clips",
+  "library",
+  "capture",
 ] as const;
 
 export const SHELL_NAV: readonly FounderNavItem[] = SHELL_PRIMARY_ORDER.map(

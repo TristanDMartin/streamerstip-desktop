@@ -67,6 +67,10 @@ import {
   writeLastProjectId,
 } from "./lib/lastProject";
 import { parseT1OpenProjectId } from "./lib/t1Automation";
+import {
+  normalizeLegacyDeviceLabel,
+  savedOnDeviceLabel,
+} from "./lib/localDeviceLabel";
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
@@ -586,12 +590,10 @@ export function App() {
     setSeek({ ms, token: Date.now() });
   }
 
+  const hostPlatform = meta?.hostPlatform;
   const rawAccountLabel = meta?.account.label?.trim() ?? "";
-  const accountLabel =
-    !rawAccountLabel ||
-    /identity contract|waiting for the shared/i.test(rawAccountLabel)
-      ? "Signed in on this PC"
-      : rawAccountLabel;
+  const accountLabel = normalizeLegacyDeviceLabel(rawAccountLabel, hostPlatform);
+  const savedOnLabel = savedOnDeviceLabel(hostPlatform);
 
   const projectTitle = project?.name ?? null;
   const showProjectHeader =
@@ -629,7 +631,7 @@ export function App() {
           {showProjectHeader ? (
             <div className="topbar-project">
               <strong>{projectTitle}</strong>
-              <span>Saved on this PC</span>
+              <span>{savedOnLabel}</span>
             </div>
           ) : showStudioWorkspace ? (
             <div className="topbar-project topbar-project-idle">
@@ -755,15 +757,17 @@ export function App() {
               const target = item.target;
               const active =
                 (item.id === "overview" && (route.name === "home" || route.name === "edit-clip")) ||
-                (item.id === "projects" && (route.name === "projects" || route.name === "project")) ||
+                (item.id === "recordings" &&
+                  route.name === "library" &&
+                  route.filter === "recordings") ||
                 (item.id === "capture" && route.name === "capture") ||
                 (item.id === "ai-highlights" && route.name === "highlights") ||
-                (item.id === "planner" && route.name === "planner") ||
-                (item.id === "review" && route.name === "review") ||
-                (item.id === "tippy-ai" && route.name === "tippy") ||
-                (target.kind === "library" &&
+                (target.kind === "placeholder" &&
+                  route.name === "placeholder" &&
+                  route.id === target.id) ||
+                (item.id === "library" &&
                   route.name === "library" &&
-                  route.filter === libraryFilterFromNav(target.filter));
+                  route.filter === "all");
               return (
                 <button
                   key={item.id}
@@ -785,6 +789,9 @@ export function App() {
                         name: "library",
                         filter: libraryFilterFromNav(target.filter),
                       });
+                    }
+                    if (target.kind === "placeholder") {
+                      setRoute({ name: "placeholder", id: target.id });
                     }
                   }}
                 >

@@ -2,14 +2,24 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { forwardRef, useEffect, useRef, useState, type VideoHTMLAttributes } from "react";
 import { preparePlayback } from "../api";
 import { releaseMediaElement } from "../lib/mediaLifecycle";
+import { playbackTrace, snapshotVideoElement } from "../lib/playbackTrace";
 
 interface Props extends VideoHTMLAttributes<HTMLVideoElement> {
   sourcePath: string;
   deferRepair?: boolean;
+  onPlaybackVerified?: (verified: boolean) => void;
 }
 
 export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function CompatibleVideo({
-  sourcePath, deferRepair = false, src, onLoadedMetadata, onPlay, onError, ...properties
+  sourcePath,
+  deferRepair = false,
+  onPlaybackVerified,
+  src,
+  onLoadedMetadata,
+  onLoadedData,
+  onPlay,
+  onError,
+  ...properties
 }, ref) {
   const [copy, setCopy] = useState<string>();
   const [state, setState] = useState<"ready" | "needs-copy" | "working" | "failed">("ready");
@@ -22,11 +32,18 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     setCopy(undefined);
     setState("ready");
     active.current = false;
+    onPlaybackVerified?.(false);
     return () => {
       generation.current += 1;
       releaseMediaElement(videoNode.current);
     };
-  }, [sourcePath, src]);
+  }, [sourcePath, src, onPlaybackVerified]);
+
+  function reportVerification(video: HTMLVideoElement, event: string) {
+    const verified = video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+    playbackTrace(event, snapshotVideoElement(video));
+    onPlaybackVerified?.(verified);
+  }
 
   async function repair() {
     if (active.current) return;
@@ -60,21 +77,31 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
         onLoadedMetadata={event => {
           if (!event.currentTarget.videoWidth) {
             unavailable(event.currentTarget);
+            onPlaybackVerified?.(false);
             return;
           }
           setState("ready");
+          reportVerification(event.currentTarget, "loadedmetadata");
           onLoadedMetadata?.(event);
+        }}
+        onLoadedData={event => {
+          reportVerification(event.currentTarget, "loadeddata");
+          onLoadedData?.(event);
         }}
         onPlay={event => {
           if (event.currentTarget.readyState >= 1 && !event.currentTarget.videoWidth) {
             event.currentTarget.pause();
+            onPlaybackVerified?.(false);
             if (!copy) void repair();
             return;
           }
+          reportVerification(event.currentTarget, "play");
           onPlay?.(event);
         }}
         onError={event => {
           unavailable(event.currentTarget);
+          onPlaybackVerified?.(false);
+          playbackTrace("error", snapshotVideoElement(event.currentTarget));
           onError?.(event);
         }} />
       {state !== "ready" && <div className="playback-notice" role="status" onClick={event => event.stopPropagation()}>

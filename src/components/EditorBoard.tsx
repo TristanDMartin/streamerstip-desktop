@@ -61,7 +61,16 @@ import {
   defaultAssemblyLayout,
   resetAssemblyToAutomatic,
 } from "../lib/exportCompositionSpec";
-import { SHOW_ADVANCED_EDITOR, isV1StudioTool } from "../lib/v1ClippingSurface";
+import {
+  RECORDING_PLAYBACK_READINESS_LABEL,
+  readinessAllowsAiRequest,
+  resolveRecordingPlaybackReadiness,
+} from "../lib/recordingPlaybackReadiness";
+import {
+  SHOW_ADVANCED_EDITOR,
+  V1_RECORDING_REVIEW,
+  isV1StudioTool,
+} from "../lib/v1ClippingSurface";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
@@ -184,6 +193,8 @@ export function EditorBoard({
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
   const [findAiBusy, setFindAiBusy] = useState(false);
+  const [playbackVerified, setPlaybackVerified] = useState(false);
+  const [playbackElementFailed, setPlaybackElementFailed] = useState(false);
   const autoPreviewKey = useRef("");
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const persistedSequence = project.sequences.find(
@@ -347,6 +358,35 @@ export function EditorBoard({
       job.type === "create_preview_window" &&
       job.state === "failed",
   );
+  useEffect(() => {
+    setPlaybackVerified(false);
+    setPlaybackElementFailed(false);
+  }, [media?.mediaId, preview]);
+  const playbackReadiness = resolveRecordingPlaybackReadiness({
+    hasMedia: Boolean(media),
+    probeComplete: Boolean(media?.probe) && !probeIncomplete,
+    importPreparing,
+    previewPreparing: previewPreparing || previewBusy,
+    heavyOffline: Boolean(heavySource && !managedPath),
+    compatibleState: playbackElementFailed
+      ? "failed"
+      : playbackVerified
+        ? "ready"
+        : importPreparing || previewPreparing || previewBusy
+          ? "working"
+          : "ready",
+    element: {
+      verified: playbackVerified,
+      failed: playbackElementFailed,
+      preparing: importPreparing || previewPreparing || previewBusy,
+    },
+    intelligence: null,
+  });
+  const playbackReadinessLabel = RECORDING_PLAYBACK_READINESS_LABEL[playbackReadiness];
+  const clipReviewActive =
+    !V1_RECORDING_REVIEW ||
+    Boolean(selectedId && clips.some((clip) => clip.clipId === selectedId));
+  const sourceReviewDuration = Math.max(media?.probe?.durationMs ?? 0, duration);
   // Sticky forbidden-oversized cancel: no preview/proxy restart at all.
   const stickyRestartForbidden = Boolean(
     media && mediaForbidsProcessingRestart(project.jobs, media.mediaId),
@@ -1000,6 +1040,12 @@ export function EditorBoard({
               preload="none"
               style={canvasShowsBlack ? { opacity: 0 } : undefined}
               deferRepair={heavySource && !managedPath}
+              onPlaybackVerified={(verified) => {
+                if (verified) {
+                  setPlaybackVerified(true);
+                  setPlaybackElementFailed(false);
+                }
+              }}
               onLoadedMetadata={() => seek(playhead)}
               onPlay={(event) => {
                 setIsPlaying(true);
@@ -1016,6 +1062,7 @@ export function EditorBoard({
                 syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
               }}
               onClick={togglePlay}
+              onError={() => setPlaybackElementFailed(true)}
             />
             {canvasShowsBlack ? (
               <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
@@ -1125,9 +1172,10 @@ export function EditorBoard({
   );
 
   if (studio) {
-    const durationLabel = selected
-      ? `${formatDuration(Math.max(0, playhead - selected.timelineInMs))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
-      : `${formatDuration(playhead)} / ${formatDuration(duration)}`;
+    const durationLabel =
+      clipReviewActive && selected
+        ? `${formatDuration(Math.max(0, playhead - selected.timelineInMs))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
+        : `${formatDuration(playhead)} / ${formatDuration(sourceReviewDuration)}`;
     return (
       <section className="panel editor edit-clip-studio fidelity-board" data-testid="editor">
         <div className="fidelity-body">
@@ -1135,14 +1183,28 @@ export function EditorBoard({
             <div className="fidelity-upper">
               <div className="fidelity-preview-stack">
                 <div
-                  className="edit-clip-previews"
-                  data-canvas-aspect={canvasAspect}
-                  style={{ ["--studio-canvas-aspect" as string]: canvasAspect.replace(":", " / ") }}
+                  className={
+                    clipReviewActive
+                      ? "edit-clip-previews"
+                      : "edit-clip-previews recording-review-single"
+                  }
+                  data-canvas-aspect={clipReviewActive ? canvasAspect : "16:9"}
+                  data-testid={clipReviewActive ? "clip-composition-previews" : "recording-source-preview"}
+                  style={{
+                    ["--studio-canvas-aspect" as string]: (clipReviewActive ? canvasAspect : "16:9").replace(
+                      ":",
+                      " / ",
+                    ),
+                  }}
                 >
-                  <div className={`edit-preview-pane horizontal${canvasAspect === "16:9" ? " is-canvas" : ""}`}>
+                  <div
+                    className={`edit-preview-pane horizontal${
+                      clipReviewActive && canvasAspect === "16:9" ? " is-canvas" : ""
+                    }`}
+                  >
                     <div className={`preview-frame-h${sequence.editor.crop === "center" ? " crop-active" : ""}`}>
                       {sourceStage}
-                      {sequence.editor.crop === "center" ? (
+                      {clipReviewActive && sequence.editor.crop === "center" ? (
                         <>
                           <div className="crop-box facecam" aria-hidden="true"><span>Facecam</span></div>
                           <div className="crop-box gameplay" aria-hidden="true"><span>Gameplay</span></div>
@@ -1150,6 +1212,7 @@ export function EditorBoard({
                       ) : null}
                     </div>
                   </div>
+                  {clipReviewActive ? (
                   <div className={`edit-preview-pane vertical${canvasAspect === "9:16" ? " is-canvas" : ""}`}>
                     <div className="preview-frame-v">
                       {verticalPreview && media && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
@@ -1206,7 +1269,15 @@ export function EditorBoard({
                       )}
                     </div>
                   </div>
+                  ) : (
+                    <p className="recording-review-hint empty" data-testid="recording-review-hint">
+                      Composition previews open when you select a clip to review.
+                    </p>
+                  )}
                 </div>
+                <p className="pill playback-readiness-pill" data-testid="recording-playback-readiness">
+                  {playbackReadinessLabel}
+                </p>
                 <div className="preview-controls-bar">
                   <button
                     type="button"
@@ -1346,7 +1417,12 @@ export function EditorBoard({
                           type="button"
                           className="ai-feature-card more"
                           data-testid="find-ai-highlights"
-                          disabled={findAiBusy || importPreparing || previewBusy}
+                          disabled={
+                            findAiBusy ||
+                            importPreparing ||
+                            previewBusy ||
+                            !readinessAllowsAiRequest(playbackReadiness)
+                          }
                           title="Optional — Tippy never starts AI analysis automatically; Scout is never the silent default"
                           onClick={() => {
                             if (findAiBusy) return;
@@ -1364,25 +1440,60 @@ export function EditorBoard({
                           <span>Canonical when ready — Scout is not the silent default.</span>
                         </button>
                       ) : null}
+                      {SHOW_ADVANCED_EDITOR ? (
+                        <>
+                          <button
+                            type="button"
+                            className="ai-feature-card sky"
+                            data-testid="auto-edit"
+                            disabled
+                            title="Not available in this Preview"
+                          >
+                            <strong>Auto Edit</strong>
+                            <span>Not available in this Preview.</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-feature-card more"
+                            data-testid="censor-tool"
+                            disabled
+                            title="Not available in this Preview"
+                          >
+                            <strong>Censor</strong>
+                            <span>Not available in this Preview.</span>
+                          </button>
+                        </>
+                      ) : null}
                       <button
                         type="button"
-                        className="ai-feature-card sky"
-                        data-testid="auto-edit"
-                        disabled
-                        title="Not available in this Preview"
+                        className="ai-feature-card purple"
+                        data-testid="create-manual-clip"
+                        disabled={!media?.probe || sourceDuration < 40 || trimEnd - trimStart < 40}
+                        title="Save the current in/out range as a clip on the timeline"
+                        onClick={() => {
+                          const gameplay =
+                            primaryClips.find((clip) => clip.track === "v1") ?? selected;
+                          if (!gameplay) {
+                            setNote("Import finished playback before creating a manual clip.");
+                            return;
+                          }
+                          setSelectedId(gameplay.clipId);
+                          void run({
+                            op: "trim",
+                            clipId: gameplay.clipId,
+                            startMs: trimStart,
+                            endMs: trimEnd,
+                          })
+                            .then(() => run({ op: "save_version" }))
+                            .then(() => {
+                              setNote(
+                                "Manual clip saved. Composition previews are available while the clip stays selected.",
+                              );
+                            });
+                        }}
                       >
-                        <strong>Auto Edit</strong>
-                        <span>Not available in this Preview.</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-feature-card more"
-                        data-testid="censor-tool"
-                        disabled
-                        title="Not available in this Preview"
-                      >
-                        <strong>Censor</strong>
-                        <span>Not available in this Preview.</span>
+                        <strong>Create Manual Clip</strong>
+                        <span>Uses the source in/out range — not AI analysis.</span>
                       </button>
                     </div>
                   </>
@@ -1634,6 +1745,8 @@ export function EditorBoard({
                 ) : null}
               </aside>
             </div>
+            {SHOW_ADVANCED_EDITOR ? (
+            <>
             <div
               className="timeline-resize-handle"
               role="separator"
@@ -1926,6 +2039,106 @@ export function EditorBoard({
                 </details>
               ) : null}
             </div>
+            </>
+            ) : (
+            <div className="recording-review-rail" data-testid="recording-review-rail">
+              <div className="editor-tools">
+                <label className="timeline-scrubber">
+                  Scrub <output>{formatDuration(playhead)}</output>
+                  <input
+                    type="range"
+                    min={0}
+                    max={sourceReviewDuration}
+                    step={1}
+                    value={Math.round(playhead)}
+                    data-testid="recording-review-scrubber"
+                    aria-label="Recording scrubber"
+                    onChange={(event) => seek(event.currentTarget.valueAsNumber, { snap: false })}
+                  />
+                </label>
+              </div>
+              {media ? (
+                <div className="editor-filmstrip" data-testid="recording-review-filmstrip">
+                  {(media.scenes.some((scene) => scene.thumbnailPath)
+                    ? media.scenes.filter((scene) => scene.thumbnailPath)
+                    : media.thumbnailPath ? [{ startMs: 0, thumbnailPath: media.thumbnailPath }] : []
+                  ).map(({ startMs, thumbnailPath }) => (
+                    <button
+                      key={startMs}
+                      type="button"
+                      className="scene-card"
+                      onClick={() => {
+                        seek(startMs, { snap: false });
+                        const clip = primaryClips.find(
+                          (item) => startMs >= item.sourceInMs && startMs < item.sourceOutMs,
+                        );
+                        if (clip) {
+                          setSelectedId(clip.clipId);
+                        }
+                      }}
+                    >
+                      <img src={convertFileSrc(thumbnailPath!)} alt="" />
+                      <span>{timecode(startMs)}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {media && sourceDuration >= 40 ? (
+                <div className="editor-tools" data-testid="recording-review-in-out">
+                  <label>
+                    Source in {timecode(trimStart)}
+                    <input
+                      type="range"
+                      min={earliestStart}
+                      max={Math.max(earliestStart, trimEnd - 40)}
+                      step={1}
+                      value={trimStart}
+                      onChange={(event) => setTrimStart(event.currentTarget.valueAsNumber)}
+                      onPointerUp={() => commitTrim(trimStart, trimEnd)}
+                      onBlur={() => commitTrim(trimStart, trimEnd)}
+                    />
+                  </label>
+                  <label>
+                    Source out {timecode(trimEnd)}
+                    <input
+                      type="range"
+                      min={Math.min(sourceDuration, trimStart + 40)}
+                      max={sourceDuration}
+                      step={1}
+                      value={trimEnd}
+                      onChange={(event) => setTrimEnd(event.currentTarget.valueAsNumber)}
+                      onPointerUp={() => commitTrim(trimStart, trimEnd)}
+                      onBlur={() => commitTrim(trimStart, trimEnd)}
+                    />
+                  </label>
+                  <button type="button" className="ghost" onClick={() => commitTrim(sourceAtPlayhead, trimEnd)}>
+                    Set In
+                  </button>
+                  <button type="button" className="ghost" onClick={() => commitTrim(trimStart, sourceAtPlayhead)}>
+                    Set Out
+                  </button>
+                </div>
+              ) : null}
+              {media && media.waveform.length > 0 ? (
+                <Waveform
+                  peaks={media.waveform}
+                  progress={sourceReviewDuration ? playhead / sourceReviewDuration : 0}
+                />
+              ) : null}
+              {importPreparing ? (
+                <p className="editor-note" data-testid="editor-import-status">
+                  {importStatusLabel}
+                  {importProgressPct > 0 ? ` ${importProgressPct}%` : ""}
+                </p>
+              ) : failedImportJob ? (
+                <p className="editor-note" data-testid="editor-import-error">
+                  Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
+                </p>
+              ) : note ? (
+                <p className="editor-note">{note}</p>
+              ) : null}
+            </div>
+            )}
           </div>
           <aside className="edit-utility-rail" aria-label="Contextual tools">
             {([

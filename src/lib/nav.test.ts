@@ -10,18 +10,19 @@ describe("founder nav map", () => {
     expect(home?.target).toEqual({ kind: "home" });
   });
 
-  it("uses the approved Tippy Studio sidebar destinations", () => {
+  it("uses the V1 clipping-first sidebar destinations", () => {
     expect(SHELL_NAV.map((item) => item.label)).toEqual([
       "Home",
-      "Projects",
-      "StreamReady",
-      "Media Library",
+      "Recordings",
       "AI Highlights",
-      "Planner",
-      "Approvals",
-      "Ask Tippy",
+      "Twitch Clips",
+      "Live Clips",
+      "Media Library",
+      "StreamReady",
     ]);
     expect(SHELL_SETTINGS_NAV.label).toBe("Settings");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Projects");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Planner");
   });
 
   it("keeps Edit Clip off the primary shell rail", () => {

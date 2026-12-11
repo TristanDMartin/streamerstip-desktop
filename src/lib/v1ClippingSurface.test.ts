@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SHOW_ADVANCED_EDITOR,
+  V1_RECORDING_REVIEW,
   V1_STUDIO_TOOLS,
   isV1StudioTool,
 } from "./v1ClippingSurface";
@@ -8,6 +9,7 @@ import {
 describe("v1ClippingSurface", () => {
   it("hides advanced editor entry points for V1", () => {
     expect(SHOW_ADVANCED_EDITOR).toBe(false);
+    expect(V1_RECORDING_REVIEW).toBe(true);
   });
 
   it("keeps AI, captions, and Director layout presets on V1", () => {
