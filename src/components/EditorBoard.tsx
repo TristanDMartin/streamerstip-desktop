@@ -21,6 +21,10 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import { formatDuration } from "../lib/format";
 import {
+  IMPORT_PROBE_INCOMPLETE,
+  isMediaProbeIncomplete,
+} from "../lib/mediaImportProbe";
+import {
   isMediaOnlyImportJobType,
   isOpenImportJobState,
 } from "../lib/mediaOnlyImport";
@@ -310,6 +314,10 @@ export function EditorBoard({
       isOpenImportJobState(job.state),
   );
   const importPreparing = Boolean(importJob);
+  const probeIncomplete = Boolean(
+    media && isMediaProbeIncomplete(project.jobs, media.mediaId, media.probe),
+  );
+  const importBlockedMessage = probeIncomplete ? IMPORT_PROBE_INCOMPLETE : NO_CONTENT_TO_PLAY;
   const importProgressPct = Math.round(Math.max(0, Math.min(1, importJob?.progress ?? 0)) * 100);
   const importStatusLabel =
     importJob?.type === "create_thumbnail"
@@ -638,7 +646,7 @@ export function EditorBoard({
   function togglePlay() {
     const video = videoRef.current;
     if (!hasPlayableContent(clips)) {
-      setNote(NO_CONTENT_TO_PLAY);
+      setNote(importBlockedMessage);
       return;
     }
     if (!video) {
@@ -1012,14 +1020,14 @@ export function EditorBoard({
             {canvasShowsBlack ? (
               <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
                 {segmentAtPlayhead.kind === "empty" ? (
-                  <p className="empty">{NO_CONTENT_TO_PLAY}</p>
+                  <p className="empty" data-testid="editor-empty-composition">{importBlockedMessage}</p>
                 ) : null}
               </div>
             ) : null}
           </>
         ) : media && preview && !trackFlags.v1.visible && primaryClips.length === 0 ? (
           <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
-        ) : media && (importPreparing || failedImportJob || (heavySource && !managedPath)) ? (
+        ) : media && (importPreparing || probeIncomplete || failedImportJob || (heavySource && !managedPath)) ? (
           <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
             {media.thumbnailPath ? (
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
@@ -1029,8 +1037,12 @@ export function EditorBoard({
                 ? "This recording stays offline. Tippy will not reopen or process it."
                 : failedImportJob
                   ? `Import failed${failedImportJob.error ? `: ${failedImportJob.error}` : ""}. Fix the error and try again — Tippy will not sit in an infinite queue.`
-                  : importPreparing
-                    ? `Importing… ${importStatusLabel}${importProgressPct > 0 ? ` ${importProgressPct}%` : ""}`
+                  : probeIncomplete
+                    ? importPreparing
+                      ? `Importing… ${importStatusLabel}${importProgressPct > 0 ? ` ${importProgressPct}%` : ""}`
+                      : IMPORT_PROBE_INCOMPLETE
+                    : importPreparing
+                      ? `Importing… ${importStatusLabel}${importProgressPct > 0 ? ` ${importProgressPct}%` : ""}`
                     : previewBlocked
                     ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
                     : previewPreparing || previewBusy
@@ -1145,7 +1157,7 @@ export function EditorBoard({
                           canvasShowsBlack ? (
                             <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-black">
                               {segmentAtPlayhead.kind === "empty" ? (
-                                <p className="empty">{NO_CONTENT_TO_PLAY}</p>
+                                <p className="empty">{importBlockedMessage}</p>
                               ) : null}
                             </div>
                           ) : (

@@ -477,11 +477,12 @@ impl ProjectStore {
     pub fn recover_on_launch(&self, project_id: &str) -> DesktopResult<(Project, bool)> {
         let mut project = self.read_best(project_id, true)?;
         let settled = crate::runtime::settle_interrupted(&mut project);
-        if settled {
+        let repaired = crate::service::repair_cancelled_media_import(&mut project);
+        if settled || repaired {
             project.touch();
             self.save_project(&project, true)?;
         }
-        Ok((project, settled))
+        Ok((project, settled || repaired))
     }
 
     pub fn save_project(&self, project: &Project, snapshot: bool) -> DesktopResult<()> {

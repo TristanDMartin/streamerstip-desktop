@@ -314,6 +314,7 @@ fn create_project(state: State<'_, AppState>, name: String) -> Result<Project, S
 fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) -> Result<Project, String> {
     let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
     allow_project_source(&app, &project)?;
+    kick(&app, &project_id);
     Ok(project)
 }
 
