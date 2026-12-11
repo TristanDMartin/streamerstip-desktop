@@ -364,6 +364,19 @@ export function EditorBoard({
       isMediaOnlyImportJobType(job.type) &&
       job.state === "failed",
   );
+  const playbackDeferred = Boolean(
+    media &&
+      (importPreparing ||
+        probeIncomplete ||
+        failedImportJob ||
+        (heavySource && !managedPath)),
+  );
+  const awaitingLoopbackPrep =
+    Boolean(media) &&
+    !playbackDeferred &&
+    !preview &&
+    needsLoopbackPlaybackPrep(previewOrigin, dataDir, previewSourcePath);
+  const hasSourcePlaybackMount = Boolean(preview) || awaitingLoopbackPrep;
   const previewJob = project.jobs.find(
     (job) =>
       job.mediaId === media?.mediaId &&
@@ -721,12 +734,16 @@ export function EditorBoard({
   function togglePlay() {
     const video = videoRef.current;
     if (recordingSourcePlayback) {
-      if (!media || !preview) {
+      if (!media) {
         setNote(probeIncomplete ? importBlockedMessage : "Preview is not ready yet.");
         return;
       }
       if (!video) {
-        setNote("Preview is not ready yet.");
+        setNote(
+          awaitingLoopbackPrep
+            ? "Preparing compatible playback…"
+            : "Preview is not ready yet.",
+        );
         return;
       }
       if (video.paused || !isPlaying) {
@@ -1116,51 +1133,7 @@ export function EditorBoard({
       embedded={studio}
     >
       <div className={stageClass}>
-        {media && preview && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
-          <>
-            <CompatibleVideo
-              sourcePath={previewSourcePath}
-              previewOrigin={previewOrigin}
-              dataDir={dataDir}
-              ref={videoRef}
-              className="editor-video"
-              data-testid="editor-preview"
-              src={preview}
-              poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
-              preload="metadata"
-              playsInline
-              style={hideSourceForComposition ? { opacity: 0 } : undefined}
-              deferRepair={heavySource && !managedPath}
-              onPlaybackVerified={handleSourcePlaybackVerified}
-              onLoadedMetadata={() => seek(playhead)}
-              onPlay={(event) => {
-                setIsPlaying(true);
-                monitorPlayback(event.currentTarget);
-              }}
-              onPause={() => {
-                cancelAnimationFrame(playbackFrame.current);
-                setIsPlaying(false);
-                syncFollowerVideo(videoRef.current?.currentTime ?? 0, false);
-              }}
-              onEnded={() => pausePlaybackClock()}
-              onSeeked={(event) => {
-                syncPlayback(event.currentTarget);
-                syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
-              }}
-              onClick={togglePlay}
-              onError={() => setPlaybackElementFailed(true)}
-            />
-            {hideSourceForComposition ? (
-              <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
-                {segmentAtPlayhead.kind === "empty" ? (
-                  <p className="empty" data-testid="editor-empty-composition">{importBlockedMessage}</p>
-                ) : null}
-              </div>
-            ) : null}
-          </>
-        ) : media && preview && !trackFlags.v1.visible && primaryClips.length === 0 ? (
-          <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
-        ) : media && (importPreparing || probeIncomplete || failedImportJob || (heavySource && !managedPath)) ? (
+        {media && playbackDeferred ? (
           <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
             {media.thumbnailPath ? (
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
@@ -1206,7 +1179,6 @@ export function EditorBoard({
                   type="button"
                   className="secondary"
                   data-testid="editor-request-preview-window"
-                  disabled={previewBusy || previewPreparing}
                   onClick={() => {
                     const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
                     const sourceMs = clip
@@ -1246,6 +1218,54 @@ export function EditorBoard({
               ) : null}
             </div>
           </div>
+        ) : media && hasSourcePlaybackMount && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
+          <>
+            <CompatibleVideo
+              sourcePath={previewSourcePath}
+              previewOrigin={previewOrigin}
+              dataDir={dataDir}
+              ref={videoRef}
+              className="editor-video"
+              data-testid="editor-preview"
+              src={preview}
+              poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
+              preload="metadata"
+              playsInline
+              style={hideSourceForComposition ? { opacity: 0 } : undefined}
+              deferRepair={heavySource && !managedPath}
+              onPlaybackVerified={handleSourcePlaybackVerified}
+              onLoadedMetadata={() => seek(playhead)}
+              onPlay={(event) => {
+                setIsPlaying(true);
+                monitorPlayback(event.currentTarget);
+              }}
+              onPause={() => {
+                cancelAnimationFrame(playbackFrame.current);
+                setIsPlaying(false);
+                syncFollowerVideo(videoRef.current?.currentTime ?? 0, false);
+              }}
+              onEnded={() => pausePlaybackClock()}
+              onSeeked={(event) => {
+                syncPlayback(event.currentTarget);
+                syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
+              }}
+              onClick={togglePlay}
+              onError={() => setPlaybackElementFailed(true)}
+            />
+            {hideSourceForComposition ? (
+              <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
+                {segmentAtPlayhead.kind === "empty" ? (
+                  <p className="empty" data-testid="editor-empty-composition">{importBlockedMessage}</p>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        ) : media && hasSourcePlaybackMount && !trackFlags.v1.visible && primaryClips.length === 0 ? (
+          <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
+        ) : media ? (
+          <p className="empty" data-testid="editor-preview-unavailable">
+            The recording preview is not available yet.
+          </p>
         ) : (
           <p className="empty">Import a video to preview the recording.</p>
         )}
