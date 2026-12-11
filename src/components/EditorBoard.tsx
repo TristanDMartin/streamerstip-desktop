@@ -1,5 +1,8 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { videoPlaybackSrc } from "../lib/mediaPlaybackUrl";
+import {
+  needsLoopbackPlaybackPrep,
+  videoPlaybackSrc,
+} from "../lib/mediaPlaybackUrl";
 import { isHeavyProjectMedia } from "../lib/clipPlayback";
 import {
   mediaForbidsProcessingRestart,
@@ -17,7 +20,14 @@ import { Waveform } from "./Waveform";
 import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 
 import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
 import { formatDuration } from "../lib/format";
@@ -199,6 +209,12 @@ export function EditorBoard({
   const [findAiBusy, setFindAiBusy] = useState(false);
   const [playbackVerified, setPlaybackVerified] = useState(false);
   const [playbackElementFailed, setPlaybackElementFailed] = useState(false);
+  const handleSourcePlaybackVerified = useCallback((verified: boolean) => {
+    if (verified) {
+      setPlaybackVerified(true);
+      setPlaybackElementFailed(false);
+    }
+  }, []);
   const autoPreviewKey = useRef("");
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const persistedSequence = project.sequences.find(
@@ -319,7 +335,9 @@ export function EditorBoard({
       ? videoPlaybackSrc(previewOrigin, managedPath)
       : heavySource
         ? ""
-        : videoPlaybackSrc(previewOrigin, media.originalPath)
+        : needsLoopbackPlaybackPrep(previewOrigin, dataDir, media.originalPath)
+          ? ""
+          : videoPlaybackSrc(previewOrigin, media.originalPath)
     : "";
   const previewSourcePath = media ? managedPath ?? media.originalPath : "";
   const importJob = project.jobs.find(
@@ -1113,12 +1131,7 @@ export function EditorBoard({
               playsInline
               style={hideSourceForComposition ? { opacity: 0 } : undefined}
               deferRepair={heavySource && !managedPath}
-              onPlaybackVerified={(verified) => {
-                if (verified) {
-                  setPlaybackVerified(true);
-                  setPlaybackElementFailed(false);
-                }
-              }}
+              onPlaybackVerified={handleSourcePlaybackVerified}
               onLoadedMetadata={() => seek(playhead)}
               onPlay={(event) => {
                 setIsPlaying(true);

@@ -33,18 +33,20 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
   const active = useRef(false);
   const generation = useRef(0);
   const videoNode = useRef<HTMLVideoElement | null>(null);
+  const onPlaybackVerifiedRef = useRef(onPlaybackVerified);
+  onPlaybackVerifiedRef.current = onPlaybackVerified;
 
   useEffect(() => {
     generation.current += 1;
     setCopy(undefined);
     setState("ready");
     active.current = false;
-    onPlaybackVerified?.(false);
+    onPlaybackVerifiedRef.current?.(false);
     return () => {
       generation.current += 1;
       releaseMediaElement(videoNode.current);
     };
-  }, [sourcePath, src, onPlaybackVerified]);
+  }, [sourcePath]);
 
   useEffect(() => {
     const video = videoNode.current;
@@ -62,7 +64,7 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
   function reportVerification(video: HTMLVideoElement, event: string) {
     const verified = video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
     playbackTrace(event, snapshotVideoElement(video));
-    onPlaybackVerified?.(verified);
+    onPlaybackVerifiedRef.current?.(verified);
   }
 
   async function repair() {
@@ -74,6 +76,7 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
       const ready = await preparePlayback(sourcePath);
       if (token === generation.current) {
         setCopy(videoPlaybackSrc(previewOrigin, ready));
+        setState("ready");
       }
     } catch {
       if (token === generation.current) setState("failed");
@@ -106,7 +109,7 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
         onLoadedData={event => {
           if (!event.currentTarget.videoWidth) {
             unavailable(event.currentTarget);
-            onPlaybackVerified?.(false);
+            onPlaybackVerifiedRef.current?.(false);
             return;
           }
           setState("ready");
@@ -116,7 +119,7 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
         onPlay={event => {
           if (event.currentTarget.readyState >= 1 && !event.currentTarget.videoWidth) {
             event.currentTarget.pause();
-            onPlaybackVerified?.(false);
+            onPlaybackVerifiedRef.current?.(false);
             if (!copy) void repair();
             return;
           }
@@ -125,7 +128,7 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
         }}
         onError={event => {
           unavailable(event.currentTarget);
-          onPlaybackVerified?.(false);
+          onPlaybackVerifiedRef.current?.(false);
           playbackTrace("error", snapshotVideoElement(event.currentTarget));
           onError?.(event);
         }} />
