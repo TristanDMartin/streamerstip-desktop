@@ -1015,6 +1015,45 @@ fn write_canonical_preflight(dir: &Path, state: &AppState) {
     }
 }
 
+fn log_main_webview_document_url(app: &AppHandle, log_path: &Path) {
+    let Some(window) = app.get_webview_window("main") else {
+        log::log_line(log_path, "warn", "main webview missing at startup");
+        return;
+    };
+    let Ok(url) = window.url() else {
+        log::log_line(log_path, "warn", "main webview document URL unavailable at startup");
+        return;
+    };
+    let url_text = url.to_string();
+    log::log_line(
+        log_path,
+        "info",
+        &format!("main webview document URL: {url_text}"),
+    );
+    let dev_server = url_text.contains("localhost:1420") || url_text.contains("127.0.0.1:1420");
+    if dev_server {
+        log::log_line(
+            log_path,
+            "error",
+            "main webview is on Vite devUrl but no dev server was detected at startup. \
+             Rebuild with embedded frontend: npm run build && cargo build --features custom-protocol \
+             (custom-protocol is default). A blank white window means the JS bundle never loaded.",
+        );
+        #[cfg(feature = "custom-protocol")]
+        {
+            if let Err(err) = window.navigate(tauri::WebviewUrl::App("index.html".into())) {
+                log::log_line(
+                    log_path,
+                    "error",
+                    &format!("failed to navigate main webview to bundled index.html: {err}"),
+                );
+            } else {
+                log::log_line(log_path, "info", "main webview navigated to bundled index.html");
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1449,6 +1488,7 @@ pub fn run() {
                     }
                 });
             }
+            log_main_webview_document_url(app.handle(), &state.log_path);
             app.manage(state);
             Ok(())
         })
