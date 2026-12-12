@@ -63,8 +63,6 @@ import {
   captionFromMoment,
   DIRECTOR_PRESETS,
   nextStudioLayout,
-  verticalObjectFit,
-  verticalObjectPosition,
 } from "../lib/studioLayout";
 import { timelineRulerMarks } from "../lib/timelineRuler";
 import { resolveTrimAtPlayhead } from "../lib/trimAtPlayhead";
@@ -72,7 +70,11 @@ import {
   defaultAssemblyLayout,
   resetAssemblyToAutomatic,
 } from "../lib/exportCompositionSpec";
-import { prepareGenerate } from "../lib/generateComposition";
+import {
+  compositionPreviewGeometry,
+  resolveCompositionPreviewMount,
+} from "../lib/compositionPreview";
+import { prepareGenerate, previewAndRenderSpec } from "../lib/generateComposition";
 import {
   resolveWebcamGeometry,
   validStoredCrop,
@@ -89,7 +91,7 @@ import {
   isV1StudioTool,
   usesRecordingSourcePlayback,
 } from "../lib/v1ClippingSurface";
-import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit, WebcamSource } from "../types";
+import type { AssemblyLayout, EditorClip, EngineIdentity, IndependentSource, Project, TimelineEdit, WebcamSource } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
 
@@ -113,6 +115,7 @@ interface EditorBoardProps {
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
   onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
+  engineIdentity?: EngineIdentity | null;
   /** Full Edit Clip workspace chrome (dual previews + side tools). */
   studio?: boolean;
 }
@@ -126,6 +129,7 @@ export function EditorBoard({
   onRequestPlaybackProxy,
   onFindAiHighlights,
   onExportAssembly,
+  engineIdentity = null,
   studio = false,
 }: EditorBoardProps) {
   const sequence =
@@ -204,11 +208,6 @@ export function EditorBoard({
     project.originEncounterId ? 0 : media?.probe?.durationMs ?? 0,
     1000,
   );
-  const segmentAtPlayhead = resolveCompositionAt(clips, playhead);
-  const canvasShowsBlack =
-    segmentAtPlayhead.kind === "gap" ||
-    segmentAtPlayhead.kind === "audio" ||
-    segmentAtPlayhead.kind === "empty";
   const [exporting, setExporting] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
@@ -450,7 +449,25 @@ export function EditorBoard({
     Boolean(selectedId && clips.some((clip) => clip.clipId === selectedId));
   const recordingSourcePlayback = usesRecordingSourcePlayback(clipReviewActive);
   const sourceReviewDuration = Math.max(media?.probe?.durationMs ?? 0, duration);
-  const hideSourceForComposition = canvasShowsBlack && clipReviewActive;
+  const compositionPreview = resolveCompositionPreviewMount({
+    clipReviewActive,
+    hasSourcePlaybackMount,
+    previewFailed: playbackElementFailed,
+    hasPlayableClip: primaryClips.length > 0,
+    playheadMs: playhead,
+    selectedClip: selected,
+  });
+  const exportSpec = previewAndRenderSpec(composition);
+  const previewGeometry = compositionPreviewGeometry(exportSpec);
+  useEffect(() => {
+    if (!clipReviewActive || !selected) {
+      return;
+    }
+    const next = compositionPreview.kind === "player" ? compositionPreview.playheadMs : playhead;
+    if (next !== playhead) {
+      setPlayhead(next);
+    }
+  }, [clipReviewActive, selected?.clipId]);
   // Sticky forbidden-oversized cancel: no preview/proxy restart at all.
   const stickyRestartForbidden = Boolean(
     media && mediaForbidsProcessingRestart(project.jobs, media.mediaId),
@@ -657,6 +674,7 @@ export function EditorBoard({
       orientation,
       settings: composition,
       storedGeometry: media?.webcamGeometry,
+      engine: engineIdentity,
     });
     if (!prepared.ok) {
       setNote(prepared.prompt);
@@ -1066,8 +1084,6 @@ export function EditorBoard({
   const realCaption =
     caption && !isPlaceholderCaption(caption.text) ? caption : null;
   const hasOverlayContent = (sequence.editor.overlayText.trim().length ?? 0) > 0;
-  const verticalFit = verticalObjectFit(composition);
-  const verticalPosition = verticalObjectPosition(composition);
   const hasFacecamEvidence = Boolean(
     validStoredCrop(composition.facecam) ||
       validStoredCrop(media?.webcamGeometry?.crop ?? "") ||
@@ -1279,7 +1295,6 @@ export function EditorBoard({
               poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
               preload="metadata"
               playsInline
-              style={hideSourceForComposition ? { opacity: 0 } : undefined}
               deferRepair={heavySource && !managedPath}
               onPlaybackVerified={handleSourcePlaybackVerified}
               onLoadedMetadata={() => seek(playhead)}
@@ -1300,11 +1315,9 @@ export function EditorBoard({
               onClick={togglePlay}
               onError={() => setPlaybackElementFailed(true)}
             />
-            {hideSourceForComposition ? (
-              <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
-                {segmentAtPlayhead.kind === "empty" ? (
-                  <p className="empty" data-testid="editor-empty-composition">{importBlockedMessage}</p>
-                ) : null}
+            {clipReviewActive && compositionPreview.kind === "error" ? (
+              <div className="edit-preview-vertical-idle" data-testid="editor-composition-error">
+                <p className="empty" data-testid="editor-empty-composition">{compositionPreview.message}</p>
               </div>
             ) : null}
           </>
@@ -1370,16 +1383,14 @@ export function EditorBoard({
                   </div>
                   {clipReviewActive ? (
                   <div className={`edit-preview-pane vertical${canvasAspect === "9:16" ? " is-canvas" : ""}`}>
-                    <div className="preview-frame-v">
-                      {verticalPreview && media && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
+                    <div className="preview-frame-v" data-testid="clip-composition-preview" data-layout={previewGeometry.layout}>
+                      {clipReviewActive && compositionPreview.kind === "error" ? (
+                        <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
+                          <p className="empty">{compositionPreview.message}</p>
+                        </div>
+                      ) : verticalPreview && media && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
                         preview ? (
-                          canvasShowsBlack ? (
-                            <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-black">
-                              {segmentAtPlayhead.kind === "empty" ? (
-                                <p className="empty">{importBlockedMessage}</p>
-                              ) : null}
-                            </div>
-                          ) : (
+                          <>
                           <CompatibleVideo
                             ref={verticalVideoRef}
                             sourcePath={previewSourcePath}
@@ -1391,8 +1402,8 @@ export function EditorBoard({
                             muted
                             src={verticalPreview}
                             style={{
-                              objectFit: verticalFit,
-                              objectPosition: verticalPosition,
+                              objectFit: previewGeometry.gameplayFit,
+                              objectPosition: previewGeometry.gameplayPosition,
                             }}
                             onLoadedMetadata={(event) => {
                               const sourceSec = event.currentTarget.currentTime;
@@ -1403,7 +1414,52 @@ export function EditorBoard({
                               );
                             }}
                           />
-                          )
+                          {previewGeometry.webcamPip ? (
+                            <div
+                              className="composition-webcam-pip"
+                              data-testid="composition-webcam-pip"
+                              style={{
+                                left: previewGeometry.webcamPip.left,
+                                top: previewGeometry.webcamPip.top,
+                                width: previewGeometry.webcamPip.width,
+                                borderRadius: previewGeometry.webcamPip.borderRadius,
+                              }}
+                            >
+                              <div
+                                className="composition-webcam-frame"
+                                style={{
+                                  width: previewGeometry.webcamPip.frameWidth,
+                                  height: previewGeometry.webcamPip.frameHeight,
+                                }}
+                              >
+                                <CompatibleVideo
+                                  sourcePath={previewSourcePath}
+                                  previewOrigin={previewOrigin}
+                                  dataDir={dataDir}
+                                  className="composition-webcam-video"
+                                  muted
+                                  preload="none"
+                                  src={verticalPreview}
+                                  style={{
+                                    width: previewGeometry.webcamPip.videoWidth,
+                                    height: previewGeometry.webcamPip.videoHeight,
+                                    left: previewGeometry.webcamPip.videoLeft,
+                                    top: previewGeometry.webcamPip.videoTop,
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ) : null}
+                          {previewGeometry.balancedSplit ? (
+                            <div
+                              className="composition-balanced-guide"
+                              data-testid="composition-balanced-guide"
+                              style={{
+                                gridTemplateRows: `${previewGeometry.balancedSplit.webcamShare}fr ${previewGeometry.balancedSplit.gameplayShare}fr`,
+                              }}
+                            />
+                          ) : null}
+                          </>
                         ) : (
                           <div className="edit-preview-portrait-proxy" aria-hidden="true">
                             <img
@@ -1718,12 +1774,17 @@ export function EditorBoard({
                         </button>
                       ))}
                     </div>
+                    {engineIdentity && !engineIdentity.matches ? (
+                      <p className="notice" data-testid="engine-sha-mismatch">
+                        {engineIdentity.refuseMessage}
+                      </p>
+                    ) : null}
                     <div className="studio-field-row">
                       <button
                         type="button"
                         className="primary"
                         data-testid="generate-horizontal"
-                        disabled={exporting || primaryClips.length === 0}
+                        disabled={exporting || primaryClips.length === 0 || Boolean(engineIdentity && !engineIdentity.matches)}
                         onClick={() => void exportSequence("horizontal")}
                       >
                         Generate Horizontal Full
@@ -1732,7 +1793,7 @@ export function EditorBoard({
                         type="button"
                         className="secondary"
                         data-testid="generate-vertical"
-                        disabled={exporting || primaryClips.length === 0}
+                        disabled={exporting || primaryClips.length === 0 || Boolean(engineIdentity && !engineIdentity.matches)}
                         onClick={() => void exportSequence("vertical")}
                       >
                         Generate

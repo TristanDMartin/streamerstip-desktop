@@ -2871,6 +2871,35 @@ textarea:focus,
   object-fit: cover;
   object-position: center 40%;
 }
+.composition-webcam-pip {
+  position: absolute;
+  aspect-ratio: 1;
+  overflow: hidden;
+  z-index: 2;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+  display: grid;
+  place-items: center;
+  background: #0e1018;
+}
+.composition-webcam-frame {
+  position: relative;
+  overflow: hidden;
+  max-width: 100%;
+  max-height: 100%;
+}
+.composition-webcam-video {
+  position: absolute;
+  max-width: none;
+  object-fit: fill;
+}
+.composition-balanced-guide {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: grid;
+  border: 1px dashed rgba(123, 77, 255, 0.45);
+}
 .preview-frame-h.crop-active .editor-video {
   /* Preview scaling stays contain; crop guides are composition overlays only. */
   object-fit: contain;

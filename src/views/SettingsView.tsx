@@ -123,6 +123,14 @@ export function SettingsView({
               <dt>Media engine</dt>
               <dd>{meta?.engine.ready ? "Ready" : "Unavailable"}</dd>
             </div>
+            <div data-testid="engine-identity">
+              <dt>Director engine</dt>
+              <dd className="mono">
+                {meta?.engineIdentity
+                  ? `${meta.engineIdentity.matches ? "pin match" : "SHA mismatch"} · expected ${meta.engineIdentity.expectedSha.slice(0, 8)} · actual ${meta.engineIdentity.actualSha?.slice(0, 8) ?? "none"} · ${meta.engineIdentity.source}`
+                  : "Unresolved"}
+              </dd>
+            </div>
           </dl>
           <p className="lede">
             After an unexpected stop, Tippy opens in recovery mode and does not

@@ -5,6 +5,7 @@ mod atomic;
 mod canonical;
 pub mod packaged_runtime;
 mod editor;
+mod engine_pin;
 mod error;
 mod flags;
 mod guard;
@@ -58,6 +59,7 @@ struct AppMeta {
     preview_origin: String,
     streamerstip_react_root: Option<String>,
     vod_scanner_cli: Option<String>,
+    engine_identity: crate::engine_pin::EngineIdentity,
     canonical_intelligence: crate::canonical::CanonicalReadiness,
     /// True when TIPPY_GUARD_SIMULATE enables test-only emergency injection.
     guard_simulate_enabled: bool,
@@ -75,7 +77,8 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         .root()
         .display()
         .to_string();
-    let react_root = flags::resolved_streamerstip_react_root(&state.flags);
+    let identity = engine_pin::resolve_from_flags(&state.flags);
+    let react_root = identity.loaded_root.clone();
     let vod_scanner_cli = react_root.as_ref().map(|root| {
         let normalized = root.trim_end_matches(['/', '\\']);
         let sep = if root.contains('\\') { '\\' } else { '/' };
@@ -92,6 +95,7 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         preview_origin: state.preview_origin.clone(),
         streamerstip_react_root: react_root,
         vod_scanner_cli,
+        engine_identity: identity,
         canonical_intelligence: canonical::readiness(&state.flags),
         guard_simulate_enabled: guard_simulate_allowed(),
         t1_automation: matches!(

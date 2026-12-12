@@ -82,7 +82,7 @@ pub fn configure() {
     // Run before Tauri starts its worker threads.
     env::set_var("PATH", path);
     env::set_var("TIPPY_PACKAGED_RUNTIME", &runtime);
-    env::set_var("TIPPY_STREAMERSTIP_REACT_ROOT", runtime.join("engine"));
+    crate::engine_pin::bind_packaged_engine_root(&runtime);
     for (provider, directory) in [
         ("TIPPY_FASTER_WHISPER_PYTHON", "speech"),
         ("TIPPY_OCR_PYTHON", "ocr"),

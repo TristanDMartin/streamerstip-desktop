@@ -7,6 +7,7 @@ import {
   horizontalKeepsSource,
   layoutNeedsFacecam,
   nextStudioLayout,
+  verticalObjectPosition,
 } from "./studioLayout";
 import type { AssemblyLayout } from "../types";
 import { WEBCAM_MISSING_PROMPT } from "./webcamGeometry";
@@ -57,6 +58,12 @@ describe("studioLayout", () => {
     expect(actual.settings.layout).toBe("balanced");
     expect(actual.settings.facecam).toBe("75,0,25,25");
     expect(actual.canGenerate).toBe(true);
+  });
+
+  it("fills gameplay in the vertical pane instead of panning to the webcam", () => {
+    expect(verticalObjectPosition({ ...base, layout: "floating", cameraX: 92, cameraY: 8 })).toBe(
+      "50% 50%",
+    );
   });
 
   it("exposes named Director presets without inventing encode", () => {

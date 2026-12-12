@@ -8,13 +8,14 @@ import {
   IconSparkles,
   IconUpload,
 } from "../components/Icons";
-import type { AssemblyLayout, Project, ProjectCard, TimelineEdit } from "../types";
+import type { AssemblyLayout, EngineIdentity, Project, ProjectCard, TimelineEdit } from "../types";
 
 interface EditClipViewProps {
   project: Project | null;
   projects: ProjectCard[];
   previewOrigin: string;
   dataDir?: string;
+  engineIdentity?: EngineIdentity | null;
   onOpen: (projectId: string) => void;
   onEdit: (edit: TimelineEdit) => Promise<void>;
   onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
@@ -78,6 +79,7 @@ export function EditClipView({
   project,
   previewOrigin,
   dataDir = "",
+  engineIdentity = null,
   onEdit,
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
@@ -100,6 +102,7 @@ export function EditClipView({
             onRequestPlaybackProxy={onRequestPlaybackProxy}
             onFindAiHighlights={onFindAiHighlights}
             onExportAssembly={onExportAssembly}
+            engineIdentity={engineIdentity}
             studio
           />
         </StudioStartupErrorBoundary>

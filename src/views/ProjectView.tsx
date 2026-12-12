@@ -18,6 +18,7 @@ import {
 } from "../lib/format";
 import type {
   AssemblyLayout,
+  EngineIdentity,
   ExportRecord,
   Job,
   MediaAsset,
@@ -33,6 +34,7 @@ interface ProjectViewProps {
   engineReady: boolean;
   engineMessage: string;
   previewOrigin: string;
+  engineIdentity?: EngineIdentity | null;
   seekToken: number;
   seekMs: number | null;
   onSeek: (ms: number) => void;
@@ -58,6 +60,7 @@ export function ProjectView({
   engineReady,
   engineMessage,
   previewOrigin,
+  engineIdentity = null,
   seekToken,
   seekMs,
   onSeek,
@@ -135,6 +138,7 @@ export function ProjectView({
         key={project.projectId}
         project={project}
         previewOrigin={previewOrigin}
+        engineIdentity={engineIdentity}
         onEdit={onEdit}
         onExportAssembly={onExportAssembly}
         onRequestPreviewWindow={onRequestPreviewWindow}

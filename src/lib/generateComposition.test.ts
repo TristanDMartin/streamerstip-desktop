@@ -11,6 +11,7 @@ import {
   scannerExportWorker,
 } from "./generateComposition";
 import { DIRECTOR_PRESETS } from "./studioLayout";
+import type { EngineIdentity } from "./enginePin";
 import { GENERIC_TOP_RIGHT_CROP, WEBCAM_MISSING_PROMPT } from "./webcamGeometry";
 
 describe("generateComposition", () => {
@@ -111,6 +112,32 @@ describe("generateComposition", () => {
     expect(canonicalScannerLayout("floating")).toBe("floating");
     expect(canonicalScannerLayout("gameplay-only")).toBe("gameplay");
     expect(canonicalScannerLayout("reaction")).toBeNull();
+  });
+
+  it("refuses Generate when loaded engine SHA does not match expected", () => {
+    const engine: EngineIdentity = {
+      expectedSha: "ffc04213a24c96c4f35b73e5896e3ae2950f25da",
+      actualSha: "feed6490994824ceeb92cee56e46ae5cffc30abe",
+      loadedRoot: "E:/debug/tippy-runtime/engine",
+      canonicalRoot: "E:/tippy-vod-guard",
+      source: "packaged",
+      matches: false,
+      refuseMessage: "Generate refused: loaded engine SHA does not match expected.",
+    };
+    const generated = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({
+        layout: "floating",
+        facecam: "75,0,25,25",
+      }),
+      engine,
+    });
+    expect(generated.ok).toBe(false);
+    if (generated.ok) {
+      return;
+    }
+    expect(generated.code).toBe("engine-sha-mismatch");
+    expect(generated.prompt).toContain("does not match expected");
   });
 
   it("allows Gameplay Only without webcam geometry", () => {

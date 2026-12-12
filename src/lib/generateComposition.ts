@@ -1,5 +1,9 @@
 import type { AssemblyLayout } from "../types";
 import {
+  engineMismatchPrompt,
+  type EngineIdentity,
+} from "./enginePin";
+import {
   buildExportCompositionSpec,
   type ExportCompositionSpec,
 } from "./exportCompositionSpec";
@@ -60,7 +64,7 @@ export type GeneratePreparation =
     }
   | {
       ok: false;
-      code: "webcam-missing" | "webcam-generic-forbidden";
+      code: "webcam-missing" | "webcam-generic-forbidden" | "engine-sha-mismatch";
       prompt: string;
       worker: typeof DIRECTOR_ASSEMBLY_WORKER;
     };
@@ -98,7 +102,16 @@ export function prepareGenerate(input: {
   orientation: "horizontal" | "vertical";
   settings: AssemblyLayout;
   storedGeometry?: WebcamGeometry | null;
+  engine?: EngineIdentity | null;
 }): GeneratePreparation {
+  if (input.engine && !input.engine.matches) {
+    return {
+      ok: false,
+      code: "engine-sha-mismatch",
+      prompt: engineMismatchPrompt(input.engine),
+      worker: DIRECTOR_ASSEMBLY_WORKER,
+    };
+  }
   const storedCrop = input.storedGeometry?.crop?.trim() ?? "";
   if (
     isGenericTopRightFallback(input.settings.facecam) ||

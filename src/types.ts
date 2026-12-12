@@ -368,6 +368,16 @@ export interface CanonicalIntelligenceReadiness {
   blockedReason?: string | null;
 }
 
+export interface EngineIdentity {
+  expectedSha: string;
+  actualSha: string | null;
+  loadedRoot: string | null;
+  canonicalRoot: string | null;
+  source: string;
+  matches: boolean;
+  refuseMessage: string;
+}
+
 export interface AppMeta {
   schemaVersion: number;
   engine: EngineStatus;
@@ -377,6 +387,7 @@ export interface AppMeta {
   previewOrigin: string;
   streamerstipReactRoot?: string | null;
   vodScannerCli?: string | null;
+  engineIdentity?: EngineIdentity;
   canonicalIntelligence?: CanonicalIntelligenceReadiness;
   guardSimulateEnabled?: boolean;
   t1Automation?: boolean;

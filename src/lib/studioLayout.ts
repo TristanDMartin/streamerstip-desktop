@@ -119,12 +119,6 @@ export function applySafeStudioLayout(
 }
 
 export function verticalObjectPosition(composition: AssemblyLayout): string {
-  if (composition.layout === "floating") {
-    return `${composition.cameraX}% ${composition.cameraY}%`;
-  }
-  if (layoutNeedsFacecam(composition.layout)) {
-    return `${composition.cameraX}% ${Math.min(100, composition.cameraY + 20)}%`;
-  }
   if (composition.layout === "gameplay" || composition.layout === "gameplay-heavy") {
     return "50% 40%";
   }

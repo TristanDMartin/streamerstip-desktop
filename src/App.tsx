@@ -913,6 +913,7 @@ export function App() {
               projects={projects}
               previewOrigin={meta?.previewOrigin ?? ""}
               dataDir={meta?.dataDir ?? ""}
+              engineIdentity={meta?.engineIdentity ?? null}
               onOpen={(id) => void handleOpen(id)}
               onEdit={handleEdit}
               onRequestPreviewWindow={async (mediaId, startMs) => {
@@ -1093,6 +1094,7 @@ export function App() {
                 "FFmpeg was not found. Install the apt package `ffmpeg`."
               }
               previewOrigin={meta?.previewOrigin ?? ""}
+              engineIdentity={meta?.engineIdentity ?? null}
               seekToken={seek?.token ?? 0}
               seekMs={seek?.ms ?? null}
               onSeek={requestSeek}

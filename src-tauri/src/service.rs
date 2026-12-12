@@ -2501,7 +2501,10 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     if !matches!(layout, "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred") {
         return Err(error("Choose a supported Director layout."));
     }
-    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+    let identity = crate::engine_pin::require_expected_engine(&state.flags)
+        .map_err(|message| error(&message))?;
+    let checkout = identity
+        .loaded_root
         .ok_or_else(|| error("Configure the local Director checkout."))?;
     let worker = director_assembly_worker(Path::new(&checkout));
     let (project, dir) = {
@@ -2781,7 +2784,10 @@ pub fn export_scanner_encounter(
     if layout_needs_facecam(canonical_layout) && (region.is_empty() || is_forbidden_generic_facecam(&region)) {
         return Err(err(WEBCAM_MISSING_MESSAGE));
     }
-    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+    let identity = crate::engine_pin::require_expected_engine(&state.flags)
+        .map_err(|message| err(&message))?;
+    let checkout = identity
+        .loaded_root
         .ok_or_else(|| err("Configure the local Director checkout"))?;
     let worker = director_assembly_worker(Path::new(&checkout));
     if !worker.is_file() { return Err(err("The configured checkout has no Director assembly worker")); }
@@ -4312,6 +4318,14 @@ mod tests {
         assert_eq!(spec["facecam"], "");
         assert_ne!(spec["facecam"], GENERIC_TOP_RIGHT_CROP);
         assert_eq!(spec["webcam"]["hasFacecam"], false);
+    }
+
+    #[test]
+    fn generate_refuses_when_engine_sha_mismatches_pin() {
+        let flags = crate::flags::FeatureFlags::default();
+        let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
+        assert!(err.contains("Generate refused"));
+        assert!(err.contains("expected: ffc04213"));
     }
 
     #[test]
