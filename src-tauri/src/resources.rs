@@ -55,6 +55,20 @@ impl PressureBand {
     }
 }
 
+/// Write persisted Guard pressure when live band differs from the last
+/// in-process write **or** from the on-disk label. Critical always writes.
+/// Does not resume paused intensive jobs and does not change thresholds.
+pub fn watchdog_should_persist_pressure(
+    live: PressureBand,
+    last_written: PressureBand,
+    persisted_label: &str,
+) -> bool {
+    if live == PressureBand::Critical {
+        return true;
+    }
+    live != last_written || live.as_str() != persisted_label
+}
+
 /// Headroom-aware bands when all required samples are present.
 /// Thresholds are unchanged — callers must not invent Normal from missing data.
 pub fn classify_pressure_values(mem: f64, commit: f64, avail_phys_mb: f64) -> PressureBand {
@@ -1025,6 +1039,7 @@ mod tests {
     use super::{
         append_decision, assess_host_pressure, cached_host_metrics, classify_pressure,
         classify_pressure_values, clear_host_metrics_cache_for_test, command_output_deadline,
+        watchdog_should_persist_pressure,
         commit_headroom_decision, cpu_percent_from_cp_time, cpu_percent_from_stat,
         format_host_pressure_issue, macos_available_bytes, memory_percent_from_available_bytes,
         memory_percent_from_meminfo, parse_nvidia_smi, publish_host_metrics_cache, HostResources,
@@ -1033,6 +1048,40 @@ mod tests {
     };
     use std::process::Command;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn watchdog_persists_when_disk_high_and_live_normal() {
+        assert!(watchdog_should_persist_pressure(
+            PressureBand::Normal,
+            PressureBand::Normal,
+            "high",
+        ));
+        assert!(watchdog_should_persist_pressure(
+            PressureBand::Normal,
+            PressureBand::Normal,
+            "telemetry_unavailable",
+        ));
+        assert!(!watchdog_should_persist_pressure(
+            PressureBand::Normal,
+            PressureBand::Normal,
+            "normal",
+        ));
+        assert!(!watchdog_should_persist_pressure(
+            PressureBand::High,
+            PressureBand::High,
+            "high",
+        ));
+        assert!(watchdog_should_persist_pressure(
+            PressureBand::Critical,
+            PressureBand::Critical,
+            "critical",
+        ));
+        assert!(watchdog_should_persist_pressure(
+            PressureBand::High,
+            PressureBand::Normal,
+            "normal",
+        ));
+    }
 
     #[test]
     fn windows_cpu_path_must_not_spawn_powershell() {

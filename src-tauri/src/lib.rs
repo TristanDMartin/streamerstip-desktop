@@ -1336,7 +1336,12 @@ pub fn run() {
                             std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         }
-                        if band == last_band && band != resources::PressureBand::Critical {
+                        let persisted_label = guard::load_state(&data_dir).pressure_level;
+                        if !resources::watchdog_should_persist_pressure(
+                            band,
+                            last_band,
+                            persisted_label.as_str(),
+                        ) {
                             std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         }
@@ -1700,6 +1705,23 @@ mod pick_video_regression_tests {
         assert!(
             import_video.contains("spawn_blocking"),
             "import_video must use spawn_blocking so host probes cannot hang the UI invoke path"
+        );
+    }
+
+    #[test]
+    fn watchdog_must_sync_persisted_pressure_not_only_last_band() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("watchdog_should_persist_pressure"),
+            "watchdog must persist when on-disk pressure disagrees with live band"
+        );
+        let skip = src
+            .find("watchdog_should_persist_pressure")
+            .expect("helper call");
+        let window = &src[skip.saturating_sub(80)..skip + 180];
+        assert!(
+            !window.contains("band == last_band && band != resources::PressureBand::Critical"),
+            "stale persisted High must not be skipped just because last_band is Normal"
         );
     }
 
