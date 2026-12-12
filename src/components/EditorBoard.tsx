@@ -31,7 +31,12 @@ import {
   type ReactNode,
 } from "react";
 
-import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
+import {
+  cancelDirectorRender,
+  pickVideo,
+  revealLibraryAsset,
+  sampleSourceLayout,
+} from "../api";
 import { formatDuration } from "../lib/format";
 import {
   IMPORT_PROBE_INCOMPLETE,
@@ -80,6 +85,10 @@ import {
 } from "../lib/compositionPreview";
 import { prepareGenerate, previewAndRenderSpec } from "../lib/generateComposition";
 import {
+  GENERATE_SAVED_NOTE,
+  registeredGenerateOutputPath,
+} from "../lib/generateOutputFolder";
+import {
   resolveWebcamGeometry,
   validStoredCrop,
   WEBCAM_MISSING_PROMPT,
@@ -118,7 +127,7 @@ interface EditorBoardProps {
   onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
-  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<Project>;
   engineIdentity?: EngineIdentity | null;
   /** Full Edit Clip workspace chrome (dual previews + side tools). */
   studio?: boolean;
@@ -167,6 +176,7 @@ export function EditorBoard({
   const [playhead, setPlayhead] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [note, setNote] = useState("");
+  const [revealPath, setRevealPath] = useState<string | null>(null);
   const snapKey = `tippy-snap-${project.projectId}`;
   const trackKey = `tippy-tracks-${project.projectId}`;
   const [snapEnabled, setSnapEnabled] = useState(() => localStorage.getItem(snapKey) === "1");
@@ -692,14 +702,27 @@ export function EditorBoard({
       engine: engineIdentity,
     });
     if (!prepared.ok) {
+      setRevealPath(null);
       setNote(prepared.prompt);
       return;
     }
     setExporting(true);
+    setRevealPath(null);
     setNote("");
     try {
-      await onExportAssembly(orientation, prepared.settings, previewOnly);
+      const next = await onExportAssembly(
+        orientation,
+        prepared.settings,
+        previewOnly,
+      );
+      if (!previewOnly) {
+        setRevealPath(
+          registeredGenerateOutputPath(next.exports, orientation),
+        );
+        setNote(GENERATE_SAVED_NOTE);
+      }
     } catch (error) {
+      setRevealPath(null);
       setNote(String(error));
     } finally {
       setExporting(false);
@@ -2183,12 +2206,15 @@ export function EditorBoard({
                   Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
                 </p>
               ) : note ? (
-                <p
-                  className={editorNoteTone(note) === "error" ? "editor-note is-error" : "editor-note"}
-                  data-testid="editor-status-note"
-                >
-                  {note}
-                </p>
+                <EditorStatusNote
+                  note={note}
+                  revealPath={revealPath}
+                  onOpenFolder={(path) => {
+                    void revealLibraryAsset(path).catch((err: unknown) => {
+                      setNote(String(err));
+                    });
+                  }}
+                />
               ) : null}
               {SHOW_ADVANCED_EDITOR ? (
                 <details className="editor-inspector fidelity-advanced">
@@ -2331,12 +2357,15 @@ export function EditorBoard({
                   Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
                 </p>
               ) : note ? (
-                <p
-                  className={editorNoteTone(note) === "error" ? "editor-note is-error" : "editor-note"}
-                  data-testid="editor-status-note"
-                >
-                  {note}
-                </p>
+                <EditorStatusNote
+                  note={note}
+                  revealPath={revealPath}
+                  onOpenFolder={(path) => {
+                    void revealLibraryAsset(path).catch((err: unknown) => {
+                      setNote(String(err));
+                    });
+                  }}
+                />
               ) : null}
               <div className="recording-review-actions" data-testid="recording-review-actions">
                 <button
@@ -2546,12 +2575,15 @@ export function EditorBoard({
       </div>
       </details>
       {note ? (
-        <p
-          className={editorNoteTone(note) === "error" ? "editor-note is-error" : "editor-note"}
-          data-testid="editor-status-note"
-        >
-          {note}
-        </p>
+        <EditorStatusNote
+          note={note}
+          revealPath={revealPath}
+          onOpenFolder={(path) => {
+            void revealLibraryAsset(path).catch((err: unknown) => {
+              setNote(String(err));
+            });
+          }}
+        />
       ) : null}
       <div className="editor-tools">
         <label className="timeline-scrubber">
@@ -3084,6 +3116,39 @@ function TrackLane({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function EditorStatusNote({
+  note,
+  revealPath,
+  onOpenFolder,
+}: {
+  note: string;
+  revealPath: string | null;
+  onOpenFolder: (path: string) => void;
+}) {
+  return (
+    <p
+      className={
+        editorNoteTone(note) === "error"
+          ? "editor-note is-error"
+          : "editor-note"
+      }
+      data-testid="editor-status-note"
+    >
+      {note}
+      {note === GENERATE_SAVED_NOTE && revealPath ? (
+        <button
+          type="button"
+          className="ghost"
+          data-testid="open-output-folder"
+          onClick={() => onOpenFolder(revealPath)}
+        >
+          Open Folder
+        </button>
+      ) : null}
+    </p>
   );
 }
 

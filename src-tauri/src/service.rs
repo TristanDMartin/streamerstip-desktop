@@ -2627,7 +2627,11 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
             "segments": segments, "rendered": false },
     }))?;
     run_director_worker(&worker, &request_path, &output_dir, &dir.join(format!("{id}.log")), &run)?;
-    let output = output_dir.join(format!("{orientation}.mp4"));
+    let output = crate::director_output::resolve_director_output_path(&output_dir, orientation)
+        .ok_or_else(|| error("Director export did not produce a playable video"))?;
+    if output.parent() != Some(output_dir.as_path()) {
+        remove_director_partial(&output_dir);
+    }
     if preview_only {
         let store = lock(&state.store);
         let mut updated = store.load_project(project_id)?;
@@ -2638,7 +2642,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         return Ok(updated);
     }
     let dimensions = state.engine.probe(&output).map_err(|err| DesktopError::Message(err.to_string()))?;
-    let thumbnail = output_dir.join("thumbnail.jpg");
+    let thumbnail = output.parent().unwrap_or(output_dir.as_path()).join("thumbnail.jpg");
     let _ = state.engine.create_thumbnail(&output, &thumbnail, 0);
     if let Err(error) = run.check() {
         remove_director_partial(&output_dir);
@@ -2853,9 +2857,10 @@ pub fn export_scanner_encounter(
     }))?;
     let run = DirectorRun::start(state, &format!("scanner-{item_id}"))?;
     run_director_worker(&worker, &request_path, &out, &out.join("director.log"), &run)?;
-    let path = out.join(format!("{orientation}.mp4"));
-    if !path.is_file() {
-        return Err(err("Director export did not produce a playable video"));
+    let path = crate::director_output::resolve_director_output_path(&out, orientation)
+        .ok_or_else(|| err("Director export did not produce a playable video"))?;
+    if path.parent() != Some(out.as_path()) {
+        remove_director_partial(&out);
     }
     let render_dir = path.parent().unwrap_or(out.as_path());
     let _ = state.engine.create_thumbnail(&path, &render_dir.join("thumbnail.jpg"), 0);
@@ -2939,6 +2944,12 @@ pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {
     let store = lock(&state.store);
     let mut library = lock(&state.library);
     crate::library::index_all(&store, &mut library)
+}
+
+pub fn reveal_library_asset(state: &AppState, source_path: &str) -> DesktopResult<()> {
+    let snapshot = list_library(state)?;
+    let path = crate::director_output::registered_reveal_path(&snapshot.items, source_path)?;
+    crate::director_output::reveal_in_folder(&path)
 }
 
 pub fn create_library_folder(

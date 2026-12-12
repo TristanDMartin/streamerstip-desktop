@@ -346,6 +346,10 @@ export function listLibrary(): Promise<LibraryCatalog> {
   return invoke<LibraryCatalog>("list_library");
 }
 
+export function revealLibraryAsset(sourcePath: string): Promise<void> {
+  return invoke<void>("reveal_library_asset", { sourcePath });
+}
+
 export function createFolder(
   name: string,
   parentId?: string | null,

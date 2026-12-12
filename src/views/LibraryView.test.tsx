@@ -22,6 +22,7 @@ vi.mock("../api", () => ({
   relinkItem: vi.fn(),
   indexProjectMedia: vi.fn(),
   renameLibraryItem: vi.fn(),
+  revealLibraryAsset: vi.fn(async () => undefined),
 }));
 
 import { exportScannerEncounter, listLibrary } from "../api";

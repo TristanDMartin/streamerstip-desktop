@@ -12,6 +12,7 @@ import {
   openCompositionReviewAfterManualClip,
   resolveCompositionPreviewMount,
 } from "./compositionPreview";
+import { GENERATE_SAVED_NOTE } from "./generateOutputFolder";
 import {
   isAuthoritativeWebcamPreview,
   planLightweightComposition,
@@ -113,6 +114,7 @@ describe("compositionPreview", () => {
       clipReviewSuccessLooksLikeError(COMPOSITION_PREVIEW_UNAVAILABLE),
     ).toBe(true);
     expect(editorNoteTone(COMPOSITION_REVIEW_OPENED)).toBe("info");
+    expect(editorNoteTone(GENERATE_SAVED_NOTE)).toBe("info");
     expect(
       editorNoteTone(
         "Composition layout set to floating. Preview and Generate share this spec.",

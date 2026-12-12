@@ -1747,6 +1747,10 @@ textarea:focus,
   color: var(--red);
 }
 
+.editor-note button {
+  margin-left: 8px;
+}
+
 .editor-stage {
   position: relative;
   height: 168px;

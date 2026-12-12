@@ -3,6 +3,7 @@ mod actions;
 mod ai;
 mod atomic;
 mod canonical;
+mod director_output;
 pub mod packaged_runtime;
 mod editor;
 mod engine_pin;
@@ -832,6 +833,11 @@ fn list_library(app: AppHandle, state: State<'_, AppState>) -> Result<LibrarySna
 }
 
 #[tauri::command]
+fn reveal_library_asset(state: State<'_, AppState>, source_path: String) -> Result<(), String> {
+    service::reveal_library_asset(state.inner(), &source_path).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn create_folder(
     state: State<'_, AppState>,
     name: String,
@@ -1613,6 +1619,7 @@ pub fn run() {
             relink_item,
             search_library,
             index_project_media,
+            reveal_library_asset,
             host_resources,
             log_resource_decision
         ])

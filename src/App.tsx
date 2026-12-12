@@ -964,11 +964,17 @@ export function App() {
               }
               onExportAssembly={async (orientation, settings, previewOnly) => {
                 if (!project) {
-                  return;
+                  throw new Error("Open a project before generating.");
                 }
-                await exportAssembly(project.projectId, orientation, settings, previewOnly);
+                const next = await exportAssembly(
+                  project.projectId,
+                  orientation,
+                  settings,
+                  previewOnly,
+                );
                 await refreshOpenProject(project.projectId);
                 await refreshWorkspace();
+                return next;
               }}
               onImport={project ? handleImport : undefined}
               onBrowseFiles={() => handleNewProject("import")}
@@ -1181,9 +1187,15 @@ export function App() {
               onExportShort={handleExportShort}
               onEdit={handleEdit}
               onExportAssembly={async (orientation, settings, previewOnly) => {
-                await exportAssembly(project.projectId, orientation, settings, previewOnly);
+                const next = await exportAssembly(
+                  project.projectId,
+                  orientation,
+                  settings,
+                  previewOnly,
+                );
                 await refreshOpenProject(project.projectId);
                 await refreshWorkspace();
+                return next;
               }}
             />
           ) : null}

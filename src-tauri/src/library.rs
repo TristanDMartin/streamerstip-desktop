@@ -837,7 +837,7 @@ fn is_generated_kind(kind: &str) -> bool {
     kind == KIND_EXPORT || kind == KIND_GENERATED
 }
 
-fn same_path(left: &str, right: &str) -> bool {
+pub(crate) fn same_path(left: &str, right: &str) -> bool {
     let left_path = PathBuf::from(left);
     let right_path = PathBuf::from(right);
     if let (Ok(left_canon), Ok(right_canon)) = (left_path.canonicalize(), right_path.canonicalize())

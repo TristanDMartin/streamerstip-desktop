@@ -25,7 +25,7 @@ interface EditClipViewProps {
     orientation: "horizontal" | "vertical",
     settings: AssemblyLayout,
     previewOnly?: boolean,
-  ) => Promise<void>;
+  ) => Promise<Project>;
   onImport?: () => Promise<void>;
   onBrowseFiles?: () => void;
   onConnectObs?: () => void;

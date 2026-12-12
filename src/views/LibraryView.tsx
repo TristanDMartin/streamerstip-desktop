@@ -22,6 +22,7 @@ import {
   renameFolder,
   renameLibraryItem,
   restoreItem,
+  revealLibraryAsset,
   saveHighlightBounds,
   recordHighlightFeedback,
   trashItem,
@@ -583,6 +584,11 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                     void navigator.clipboard?.writeText(item.sourcePath);
                     setNotice(item.sourcePath);
                   }}
+                  onOpenFolder={() => {
+                    void revealLibraryAsset(item.sourcePath).catch((err: unknown) => {
+                      setError(err instanceof Error ? err.message : String(err));
+                    });
+                  }}
                 />
               ))}
             </ul>
@@ -820,6 +826,7 @@ function LibraryCard({
   onRelink,
   onDeleteForever,
   onCopyPath,
+  onOpenFolder,
 }: {
   item: LibraryItem;
   showEvidence: boolean;
@@ -839,6 +846,7 @@ function LibraryCard({
   onRelink: () => void;
   onDeleteForever: () => void;
   onCopyPath: () => void;
+  onOpenFolder: () => void;
 }) {
   const trashed = Boolean(item.trashedAt);
   const sizeLabel =
@@ -1160,6 +1168,19 @@ function LibraryCard({
             Copy path
           </button>
         )}
+        {!item.missing && !trashed ? (
+          <button
+            type="button"
+            className="ghost"
+            data-testid="library-open-folder"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenFolder();
+            }}
+          >
+            Open Folder
+          </button>
+        ) : null}
         {trashed && !isOriginalLibraryItem(item) ? (
           <button
             type="button"

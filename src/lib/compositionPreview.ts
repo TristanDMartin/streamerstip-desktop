@@ -1,4 +1,5 @@
 import type { ExportCompositionSpec } from "./exportCompositionSpec";
+import { GENERATE_SAVED_NOTE } from "./generateOutputFolder";
 import type { CompositionSegment } from "./timelineCompositionPlayback";
 
 export const COMPOSITION_PREVIEW_UNAVAILABLE =
@@ -127,7 +128,11 @@ export function clipReviewSuccessLooksLikeError(note: string): boolean {
 }
 
 export function editorNoteTone(note: string): "info" | "error" {
-  if (!note.trim() || note === COMPOSITION_REVIEW_OPENED) {
+  if (
+    !note.trim() ||
+    note === COMPOSITION_REVIEW_OPENED ||
+    note === GENERATE_SAVED_NOTE
+  ) {
     return "info";
   }
   if (clipReviewSuccessLooksLikeError(note)) {
