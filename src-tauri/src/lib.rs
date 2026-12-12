@@ -28,6 +28,7 @@ mod sidecar;
 mod shorts;
 mod speech;
 mod team;
+mod worker_memory;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -24,7 +24,7 @@ vi.mock("../api", () => ({
   renameLibraryItem: vi.fn(),
 }));
 
-import { exportScannerEncounter, listLibrary } from "../api";
+import { listLibrary } from "../api";
 import { LibraryView } from "./LibraryView";
 import { folderDropTargetId } from "../lib/library";
 
@@ -187,9 +187,7 @@ describe("LibraryView", () => {
     expect(screen.getByText("Unconfirmed")).toBeTruthy();
     expect(document.querySelector("video")?.getAttribute("poster")).toBe("asset:///tmp/frame.jpg");
     fireEvent.click(screen.getByRole("button", { name: "Quick Cut" }));
-    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
-    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
-      itemId: "encounter:fixture", orientation: "vertical", layout: "full", region: "", captions: true, version: "quick",
-    }));
+    expect(screen.queryByRole("button", { name: "Export vertical" })).toBeNull();
+    expect(screen.getByTestId("library-composition-deferred")).toBeTruthy();
   });
 });

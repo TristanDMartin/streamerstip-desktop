@@ -28,6 +28,7 @@ import {
   startMediaAnalysis,
   undoShortChange,
 } from "./api";
+import { defaultAssemblyLayout } from "./lib/exportCompositionSpec";
 import { findProjectIdForSource, isVideoFile } from "./lib/library";
 import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
@@ -645,24 +646,11 @@ export function App() {
                   className="ghost"
                   title="Export"
                   onClick={() => {
-                    void exportAssembly(project.projectId, "horizontal", {
-                      layout: "full",
-                      facecam: "",
-                      gameplay: "",
-                      cameraSize: 31,
-                      cameraX: 92,
-                      cameraY: 8,
-                      captionFont: "Arial",
-                      captionColor: "#ffffff",
-                      captionPosition: "bottom",
-                      captionOutline: 3,
-                      captionShadow: 0,
-                      audioGain: 100,
-                      audioMuted: false,
-                      fadeInMs: 0,
-                      fadeOutMs: 0,
-                      audioTrack: 0,
-                    }).catch((err: unknown) => setError(String(err)));
+                    void exportAssembly(
+                      project.projectId,
+                      "horizontal",
+                      defaultAssemblyLayout(),
+                    ).catch((err: unknown) => setError(String(err)));
                   }}
                 >
                   Export

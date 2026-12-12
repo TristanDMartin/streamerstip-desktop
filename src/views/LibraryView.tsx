@@ -12,7 +12,6 @@ import {
   createFolder,
   deleteFolder,
   favoriteItem,
-  exportScannerEncounter,
   indexProjectMedia,
   listLibrary,
   moveFolder,
@@ -539,7 +538,6 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   onSaveBounds={(bounds) => run(() => saveHighlightBounds(item.id, bounds))}
                   onFeedback={(action) => run(() => recordHighlightFeedback(item.id, action))}
                   onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
-                  onExport={(options) => run(() => exportScannerEncounter({ ...options, itemId: item.id }))}
                   selected={selectedIds.has(item.id)}
                   onSelect={(event) => toggleSelect(event, index, item.id)}
                   onRename={() =>
@@ -802,7 +800,6 @@ function highlightClassification(encounter: NonNullable<LibraryItem["encounter"]
 }
 
 function LibraryCard({
-  onExport,
   item,
   showEvidence,
   useApprovedRange,
@@ -829,7 +826,6 @@ function LibraryCard({
   onSaveBounds: (bounds: EncounterBounds | null) => Promise<unknown>;
   onFeedback: (action: string) => Promise<unknown>;
   onAddToFolder: (folderId: string) => Promise<unknown>;
-  onExport: (options: Omit<Parameters<typeof exportScannerEncounter>[0], "itemId">) => Promise<unknown>;
   selected: boolean;
   onSelect: (event: MouseEvent) => void;
   onRename: () => void;
@@ -850,15 +846,6 @@ function LibraryCard({
   const previewSrc = canPreview ? convertFileSrc(item.sourcePath) : "";
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
-  const [exporting, setExporting] = useState(false);
-  const [layout, setLayout] = useState<"full" | "balanced" | "reaction">("full");
-  const [region, setRegion] = useState("");
-  const [captions, setCaptions] = useState(true);
-  const exportAs = async (orientation: "horizontal" | "vertical") => {
-    setExporting(true);
-    try { await onExport({ orientation, layout, region, captions, version: versionId && versionId !== "evidence" ? versionId : null }); }
-    finally { setExporting(false); }
-  };
   const encounter = item.encounter;
   const versions = encounter?.editorial?.versions ?? [];
   const playback = resolveClipPlayback(item, {
@@ -1021,18 +1008,11 @@ function LibraryCard({
               ) : <p>No timestamped evidence is saved for this encounter.</p>}
             </details>
           )}
-          {canPreview && !trashed && encounter.outcome !== "false-positive" && (
-            <div>
-              <label>Director layout <select value={layout} onChange={(event) => setLayout(event.target.value as typeof layout)}>
-                <option value="full">Full frame</option><option value="balanced">Balanced</option><option value="reaction">Facecam</option>
-              </select></label>
-              {layout !== "full" && <label>Facecam region (%) <input value={region} placeholder="x,y,width,height"
-                onChange={(event) => setRegion(event.target.value)} /></label>}
-              <label><input type="checkbox" checked={captions} onChange={(event) => setCaptions(event.target.checked)} /> Captions</label>
-              <button type="button" className="secondary" disabled={exporting} onClick={() => void exportAs("horizontal")}>Export horizontal</button>
-              <button type="button" className="secondary" disabled={exporting} onClick={() => void exportAs("vertical")}>Export vertical</button>
-            </div>
-          )}
+          {canPreview && !trashed && encounter.outcome !== "false-positive" ? (
+            <p className="notice" data-testid="library-composition-deferred">
+              Composition and export live in the editor after you open this clip.
+            </p>
+          ) : null}
           {item.encounterBounds && (
             <button type="button" className="secondary" aria-pressed={!versionId} onClick={() => {
               setVersionId("");

@@ -52,6 +52,11 @@ import {
 } from "../lib/studioLayout";
 import { timelineRulerMarks } from "../lib/timelineRuler";
 import { resolveTrimAtPlayhead } from "../lib/trimAtPlayhead";
+import {
+  buildExportCompositionSpec,
+  defaultAssemblyLayout,
+  resetAssemblyToAutomatic,
+} from "../lib/exportCompositionSpec";
 import { SHOW_ADVANCED_EDITOR, isV1StudioTool } from "../lib/v1ClippingSurface";
 import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
 
@@ -63,9 +68,7 @@ const TRACKS = [
 ] as const;
 
 const PUNCH_MS = 800;
-const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8,
-  captionFont: "Arial", captionColor: "#ffffff", captionPosition: "bottom", captionOutline: 3, captionShadow: 0, audioGain: 100, audioMuted: false, fadeInMs: 0, fadeOutMs: 0, audioTrack: 0,
-};
+const DEFAULT_COMPOSITION: AssemblyLayout = defaultAssemblyLayout();
 const TIMELINE_HEIGHT_KEY = "studio-timeline-height";
 const PROFILE_KEY = "tippy-creator-layouts-by-source";
 const LEGACY_PROFILE_KEY = "tippy-creator-layout";
@@ -112,13 +115,6 @@ export function EditorBoard({
   const [studioTool, setStudioTool] = useState<"ai" | "captions" | "layouts">("ai");
   const visibleStudioTool: "ai" | "captions" | "layouts" =
     SHOW_ADVANCED_EDITOR || isV1StudioTool(studioTool) ? studioTool : "ai";
-  const selectStudioTool = (id: "ai" | "captions" | "layouts") => {
-    if (!SHOW_ADVANCED_EDITOR && !isV1StudioTool(id)) {
-      setStudioTool("ai");
-      return;
-    }
-    setStudioTool(id);
-  };
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [playhead, setPlayhead] = useState(0);
@@ -179,11 +175,29 @@ export function EditorBoard({
   const [findAiBusy, setFindAiBusy] = useState(false);
   const autoPreviewKey = useRef("");
   const compositionKey = `tippy-assembly-${project.projectId}`;
+  const persistedSequence = project.sequences.find(
+    (sequence) => !sequence.variation && !sequence.momentId,
+  );
   const [composition, setComposition] = useState<AssemblyLayout>(() => {
-    try { return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") }; }
-    catch { return DEFAULT_COMPOSITION; }
+    try {
+      if (persistedSequence?.assemblyLayout) {
+        return { ...DEFAULT_COMPOSITION, ...persistedSequence.assemblyLayout };
+      }
+      return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") };
+    } catch {
+      return DEFAULT_COMPOSITION;
+    }
   });
-  useEffect(() => { localStorage.setItem(compositionKey, JSON.stringify(composition)); }, [compositionKey, composition]);
+  useEffect(() => {
+    localStorage.setItem(compositionKey, JSON.stringify(composition));
+    if (!studio) {
+      return;
+    }
+    const handle = window.setTimeout(() => {
+      void onEdit({ op: "set_assembly_layout", kind: JSON.stringify(composition) });
+    }, 500);
+    return () => window.clearTimeout(handle);
+  }, [composition, compositionKey, onEdit, studio]);
   const geometry = sourceGeometry(media?.probe);
   const [profiles, setProfiles] = useState(() => readCompositionProfiles(localStorage.getItem(PROFILE_KEY)));
   const [legacyProfile] = useState<Partial<AssemblyLayout> | null>(() => {
@@ -217,6 +231,18 @@ export function EditorBoard({
     primaryClips[0] ??
     clips.find((clip) => isVideoTrackId(clip.track)) ??
     null;
+  const clipCompositionReady = Boolean(selected && primaryClips.length > 0);
+  const selectStudioTool = (id: "ai" | "captions" | "layouts") => {
+    if (!SHOW_ADVANCED_EDITOR && !isV1StudioTool(id)) {
+      setStudioTool("ai");
+      return;
+    }
+    if (id === "layouts" && !clipCompositionReady) {
+      setNote("Select a clip on the timeline to review composition and webcam controls.");
+      return;
+    }
+    setStudioTool(id);
+  };
   const selectedMoment =
     project.moments.find(
       (moment) =>
@@ -510,6 +536,7 @@ export function EditorBoard({
     setExporting(true);
     setNote("");
     try {
+      buildExportCompositionSpec(composition);
       await onExportAssembly(orientation, composition, previewOnly);
     } catch (error) {
       setNote(String(error));
@@ -1382,9 +1409,17 @@ export function EditorBoard({
                 ) : null}
                 {visibleStudioTool === "layouts" ? (
                   <>
+                    {!clipCompositionReady ? (
+                      <p className="notice" data-testid="layouts-need-clip">
+                        Add or select a clip to edit composition. Recording review stays playback-only.
+                      </p>
+                    ) : null}
+                    {clipCompositionReady ? (
+                      <>
                     <p className="section-label">Director presets</p>
                     <p className="ai-inspector-lede">
-                      Composition for the selected moment. Horizontal keeps the source; vertical follows the preset. No encode here — Create Short is R4.
+                      Composition for the selected moment. Horizontal keeps the source; vertical follows the preset.
+                      Webcam controls update the export composition spec sent to Director (not preview-only).
                     </p>
                     <div className="ai-feature-grid" role="group" aria-label="Director presets">
                       {DIRECTOR_PRESETS.map((preset) => (
@@ -1444,7 +1479,11 @@ export function EditorBoard({
                         className="ghost"
                         data-testid="apply-webcam-region"
                         onClick={() => {
-                          setComposition((previous) => ({ ...previous, facecam: insetSuggestion }));
+                          setComposition((previous) => ({
+                            ...previous,
+                            facecam: insetSuggestion,
+                            placementMode: "manual",
+                          }));
                           setInsetSuggestion(null);
                           setNote("Webcam region applied for vertical placement. Horizontal source is unchanged.");
                         }}
@@ -1452,28 +1491,114 @@ export function EditorBoard({
                         Use webcam region ({insetSuggestion})
                       </button>
                     ) : null}
-                    <p className="section-label">Placement</p>
+                    <p className="section-label">Webcam controls</p>
+                    <label className="studio-field">
+                      Placement
+                      <select
+                        aria-label="Webcam placement"
+                        data-testid="webcam-placement"
+                        value={composition.webcamPlacement}
+                        onChange={(event) =>
+                          setComposition({
+                            ...composition,
+                            placementMode: "manual",
+                            webcamPlacement: event.target.value as AssemblyLayout["webcamPlacement"],
+                          })
+                        }
+                      >
+                        <option value="automatic">Automatic</option>
+                        <option value="top">Top</option>
+                        <option value="bottom">Bottom</option>
+                      </select>
+                    </label>
+                    <label className="studio-field">
+                      Webcam shape
+                      <select
+                        aria-label="Webcam shape"
+                        data-testid="webcam-shape"
+                        value={composition.cameraShape}
+                        onChange={(event) =>
+                          setComposition({
+                            ...composition,
+                            placementMode: "manual",
+                            cameraShape: event.target.value as AssemblyLayout["cameraShape"],
+                          })
+                        }
+                      >
+                        <option value="rectangular">Rectangular</option>
+                        <option value="circular">Circular</option>
+                      </select>
+                    </label>
+                    {usesCamera ? (
+                      <label className="studio-field">
+                        Webcam crop (%)
+                        <input
+                          data-testid="webcam-crop-input"
+                          value={composition.facecam}
+                          placeholder="x,y,width,height"
+                          onChange={(event) =>
+                            setComposition({
+                              ...composition,
+                              placementMode: "manual",
+                              facecam: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    ) : null}
+                    {(composition.layout !== "full" || usesCamera) ? (
+                      <label className="studio-field">
+                        Gameplay crop (%)
+                        <input
+                          data-testid="gameplay-crop-input"
+                          value={composition.gameplay}
+                          placeholder="x,y,width,height"
+                          onChange={(event) =>
+                            setComposition({
+                              ...composition,
+                              placementMode: "manual",
+                              gameplay: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    ) : null}
                     <div className="studio-field-row">
                       {([
-                        ["cameraSize", "Size", 15, 55],
-                        ["cameraX", "X", 0, 100],
-                        ["cameraY", "Y", 0, 100],
+                        ["cameraSize", "Webcam size", 15, 55],
+                        ["cameraX", "Gameplay X", 0, 100],
+                        ["cameraY", "Gameplay Y", 0, 100],
                       ] as const).map(([key, label, min, max]) => (
                         <label key={key} className="studio-field">
                           {label}
                           <input
-                            aria-label={`Camera ${label}`}
+                            aria-label={label}
                             type="range"
                             min={min}
                             max={max}
                             value={composition[key]}
                             onChange={(event) =>
-                              setComposition({ ...composition, [key]: event.target.valueAsNumber })
+                              setComposition({
+                                ...composition,
+                                placementMode: "manual",
+                                [key]: event.currentTarget.valueAsNumber,
+                              })
                             }
                           />
                         </label>
                       ))}
                     </div>
+                    <button
+                      type="button"
+                      className="ghost"
+                      data-testid="reset-webcam-automatic"
+                      onClick={() => {
+                        setComposition((previous) => resetAssemblyToAutomatic(previous));
+                        setNote("Webcam placement reset to automatic. Export uses Director defaults until you adjust again.");
+                      }}
+                    >
+                      Reset to automatic
+                    </button>
                     <button
                       type="button"
                       className="secondary"
@@ -1504,6 +1629,8 @@ export function EditorBoard({
                       >
                         Compose vertical
                       </button>
+                    ) : null}
+                      </>
                     ) : null}
                   </>
                 ) : null}
@@ -1814,8 +1941,9 @@ export function EditorBoard({
                 key={tool.id}
                 type="button"
                 className={visibleStudioTool === tool.id ? "ghost rail-tool on" : "ghost rail-tool"}
-                title={tool.label}
+                title={tool.id === "layouts" && !clipCompositionReady ? "Select a clip first" : tool.label}
                 aria-pressed={visibleStudioTool === tool.id}
+                disabled={tool.id === "layouts" && !clipCompositionReady}
                 onClick={() => selectStudioTool(tool.id)}
               >
                 <span className="rail-glyph">{tool.label.slice(0, 2)}</span>

@@ -1167,6 +1167,7 @@ mod tests {
             source_start_ms: 41_500,
             source_end_ms: 51_500,
             editor: Default::default(),
+            assembly_layout: None,
         });
         store.upsert_project(&project).unwrap();
         store.upsert_project(&project).unwrap();

@@ -6,7 +6,7 @@ export const DIRECTOR_PRESETS = [
     id: "balanced-split",
     label: "Balanced Split",
     layout: "balanced" as const,
-    note: "Split facecam + gameplay when webcam localization is confident.",
+    note: "≈35% webcam / 65% gameplay when localization is confident.",
   },
   {
     id: "gameplay-focus",
@@ -107,7 +107,7 @@ export function applySafeStudioLayout(
       ...composition,
       layout: nextLayout,
       facecam: composition.facecam || "70,5,28,32",
-      gameplay: composition.gameplay || "0,0,100,70",
+      gameplay: composition.gameplay || "0,0,100,65",
       cameraSize: composition.cameraSize || 31,
       cameraX: composition.cameraX || 92,
       cameraY: composition.cameraY || 8,

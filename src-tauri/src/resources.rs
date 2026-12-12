@@ -566,6 +566,75 @@ extern "system" {
     ) -> i32;
 }
 
+/// Working set for one PID (KiB), via GetProcessMemoryInfo — not procfs/PowerShell.
+#[cfg(target_os = "windows")]
+pub fn windows_process_working_set_kb(pid: u32) -> u64 {
+    const PROCESS_QUERY_LIMITED: u32 = 0x1000;
+    if pid == 0 {
+        return 0;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED, 0, pid);
+        if handle.is_null() {
+            return 0;
+        }
+        let mut counters = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+        };
+        let ok = GetProcessMemoryInfo(handle, &mut counters, counters.cb);
+        CloseHandle(handle);
+        if ok == 0 {
+            return 0;
+        }
+        (counters.working_set_size as u64) / 1024
+    }
+}
+
+/// Direct child PIDs for worker-tree RSS sampling on Windows.
+#[cfg(target_os = "windows")]
+pub fn windows_direct_child_pids(parent_pid: u32) -> Vec<u32> {
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    let mut children = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == (-1isize as *mut std::ffi::c_void) {
+            return children;
+        }
+        let mut entry = ProcessEntry32W {
+            size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            usage: 0,
+            process_id: 0,
+            default_heap_id: 0,
+            module_id: 0,
+            threads: 0,
+            parent_process_id: 0,
+            pri_class_base: 0,
+            flags: 0,
+            exe_file: [0; 260],
+        };
+        let mut ok = Process32FirstW(snap, &mut entry);
+        while ok != 0 {
+            if entry.parent_process_id == parent_pid && entry.process_id != 0 {
+                children.push(entry.process_id);
+            }
+            ok = Process32NextW(snap, &mut entry);
+        }
+        CloseHandle(snap);
+    }
+    children.sort_unstable();
+    children.dedup();
+    children
+}
+
 /// Native Toolhelp32 + GetProcessMemoryInfo — never PowerShell (console flash).
 #[cfg(target_os = "windows")]
 fn windows_top_process_snapshot(limit: usize) -> String {

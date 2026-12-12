@@ -208,6 +208,8 @@ pub struct Sequence {
     pub source_end_ms: u64,
     #[serde(default)]
     pub editor: EditorState,
+    #[serde(default)]
+    pub assembly_layout: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
