@@ -2379,6 +2379,15 @@ fn vertical_panel_shares(desktop_layout: &str) -> (Option<f64>, Option<f64>) {
     }
 }
 
+fn resolved_camera_shape(settings: &AssemblyLayout) -> &str {
+    let shape = settings.camera_shape.as_deref().unwrap_or("circular");
+    if settings.layout == "floating" && shape == "rectangular" {
+        "circular"
+    } else {
+        shape
+    }
+}
+
 fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value {
     let facecam = resolved_facecam(settings);
     let gameplay = resolved_gameplay(settings);
@@ -2392,11 +2401,7 @@ fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value
     } else {
         settings.webcam_placement.as_deref().unwrap_or("automatic")
     };
-    let camera_shape = if settings.layout == "floating" {
-        settings.camera_shape.as_deref().unwrap_or("circular")
-    } else {
-        settings.camera_shape.as_deref().unwrap_or("circular")
-    };
+    let camera_shape = resolved_camera_shape(settings);
     let (webcam_share, gameplay_share) = vertical_panel_shares(desktop_layout);
     json!({
         "contractVersion": "directorCompositionContract.v1",
@@ -2605,7 +2610,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
         "placementMode": settings.placement_mode,
         "webcamPlacement": settings.webcam_placement,
-        "cameraShape": settings.camera_shape,
+        "cameraShape": composition_spec.get("cameraShape").cloned().unwrap_or(json!(settings.camera_shape)),
         "captionFont": settings.caption_font,
         "captionColor": settings.caption_color,
         "captionPosition": settings.caption_position,
@@ -4325,7 +4330,43 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: ffc04213"));
+        assert!(err.contains("expected: 4500291c"));
+        assert!(!err.contains("expected: ffc04213"));
+    }
+
+    #[test]
+    fn floating_assembly_json_keeps_circular_mask_shape() {
+        let settings = AssemblyLayout {
+            layout: "floating".into(),
+            facecam: "82.5000,3.3333,15.0000,20.0000".into(),
+            gameplay: String::new(),
+            placement_mode: Some("manual".into()),
+            webcam_placement: Some("automatic".into()),
+            camera_shape: Some("rectangular".into()),
+            camera_size: Some(35.0),
+            camera_x: Some(92.0),
+            camera_y: Some(8.0),
+            caption_font: None,
+            caption_color: None,
+            caption_position: None,
+            caption_outline: None,
+            caption_shadow: None,
+            audio_gain: None,
+            audio_muted: None,
+            fade_in_ms: None,
+            fade_out_ms: None,
+            audio_track: None,
+            camera_source: None,
+            audio_source: None,
+        };
+        let spec = build_export_composition_spec(&settings);
+        assert_eq!(spec["maskShape"], "circular");
+        assert_eq!(spec["cameraShape"], "circular");
+        assert_eq!(spec["webcam"]["maskShape"], "circular");
+        assert_eq!(spec["webcam"]["hasFacecam"], true);
+        let request = json!({ "compositionSpec": spec });
+        assert_eq!(request["compositionSpec"]["maskShape"], "circular");
+        assert_eq!(request["compositionSpec"]["webcam"]["maskShape"], "circular");
     }
 
     #[test]

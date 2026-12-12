@@ -10,11 +10,13 @@ Use this checkout for **one canonical clipping-first acceptance build** with des
 
 | Field | Value |
 | --- | --- |
-| Branch | `cursor/r4-balanced-split-render-c710` (engine PR [#107](https://github.com/TristanDMartin/streamerstipReact/pull/107), draft, stacked on PR [#104](https://github.com/TristanDMartin/streamerstipReact/pull/104)) |
-| **Commit SHA** | `ffc04213a24c96c4f35b73e5896e3ae2950f25da` |
-| Includes | PR 107 ingest + vertical preset + Floating canonical route. Webcam ancestry `7fd167f3`. T3 motion lock `feed6490` is an artifact, **not** a silent runtime override. |
+| Branch | `cursor/r4-webcam-recording-profile-6f96` (engine PR [#110](https://github.com/TristanDMartin/streamerstipReact/pull/110), stacked on PR [#107](https://github.com/TristanDMartin/streamerstipReact/pull/107)) |
+| **Commit SHA** | `4500291c8ac61ecdf39273419f87c19f348775ce` |
+| Includes | PR **110** compositionSpec consume + recording webcam profile **and** caption ingest `ffc04213a24c96c4f35b73e5896e3ae2950f25da`. Webcam ancestry `7fd167f3`. T3 motion lock `feed6490` is an artifact, **not** a silent runtime override. |
 
-**Do not merge** PR 104 or PR 107 into `main`. Pin checkout only.
+**Do not pin only `ffc04213`.** Runtime expected SHA is PR 110 HEAD above (`git merge-base --is-ancestor ffc04213 HEAD` on that checkout).
+
+**Do not merge** PR 104, PR 107, or PR 110 into `main`. Pin checkout only.
 
 Generate **refuses** when the loaded engine SHA (after junction canonicalize) is not this pin. Last-session miss: debug `tippy-runtime/engine` → `E:\tippy-vod-guard` HEAD `feed6490994824ceeb92cee56e46ae5cffc30abe`.
 
@@ -32,9 +34,9 @@ Paired desktop minimum: PR [#25](https://github.com/TristanDMartin/streamerstip-
 
 `E:\streamerstipReact` at the pin above. Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
 
-`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`ffc04213…`).
+`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`4500291c…`).
 
-`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `ffc04213a24c96c4f35b73e5896e3ae2950f25da` when staging clipping-first acceptance.
+`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `4500291c8ac61ecdf39273419f87c19f348775ce` when staging clipping-first acceptance.
 
 ## Remaining local-file dependencies (documented packaging gap)
 

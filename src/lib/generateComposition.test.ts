@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { defaultAssemblyLayout } from "./exportCompositionSpec";
+import { compositionPreviewGeometry } from "./compositionPreview";
 import {
   DIRECTOR_ASSEMBLY_WORKER,
   GENERATE_LAYOUTS,
   LEGACY_SCANNER_DIRECTOR_WORKER,
+  assemblyJsonHasCircularMask,
+  buildAssemblyRequestEnvelope,
   canonicalScannerLayout,
   prepareGenerate,
   previewAndRenderSpec,
@@ -104,6 +107,8 @@ describe("generateComposition", () => {
     expect(generated.spec.facecam).not.toBe(GENERIC_TOP_RIGHT_CROP);
     expect(generated.spec.webcam?.hasFacecam).toBe(true);
     expect(generated.spec.cameraShape).toBe("circular");
+    expect(generated.spec.maskShape).toBe("circular");
+    expect(generated.spec.webcam?.maskShape).toBe("circular");
   });
 
   it("routes scanner export through desktopAssembly, never the legacy director worker", () => {
@@ -114,9 +119,44 @@ describe("generateComposition", () => {
     expect(canonicalScannerLayout("reaction")).toBeNull();
   });
 
+  it("traces circular maskShape onto Generate assembly JSON", () => {
+    const settings = defaultAssemblyLayout({
+      layout: "floating",
+      facecam: "82.5000,3.3333,15.0000,20.0000",
+      cameraShape: "circular",
+      cameraSize: 35,
+    });
+    const generated = prepareGenerate({ orientation: "vertical", settings });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.spec).toEqual(previewAndRenderSpec(generated.settings));
+    expect(generated.spec.maskShape).toBe("circular");
+    expect(generated.spec.webcam?.maskShape).toBe("circular");
+    const envelope = buildAssemblyRequestEnvelope(generated.spec);
+    const raw = JSON.stringify(envelope);
+    expect(assemblyJsonHasCircularMask(raw)).toBe(true);
+    const parsed = JSON.parse(raw) as {
+      compositionSpec: { maskShape: string; webcam: { maskShape: string } };
+    };
+    expect(parsed.compositionSpec.maskShape).toBe("circular");
+    expect(parsed.compositionSpec.webcam.maskShape).toBe("circular");
+    const preview = compositionPreviewGeometry(generated.spec);
+    expect(preview.layout).toBe("floating");
+    expect(preview.gameplayFit).toBe("cover");
+    expect(preview.webcamPip?.borderRadius).toBe("50%");
+    const dropped = JSON.parse(raw) as {
+      compositionSpec: { maskShape?: string; webcam: { maskShape?: string } };
+    };
+    delete dropped.compositionSpec.maskShape;
+    delete dropped.compositionSpec.webcam.maskShape;
+    expect(assemblyJsonHasCircularMask(JSON.stringify(dropped))).toBe(false);
+  });
+
   it("refuses Generate when loaded engine SHA does not match expected", () => {
     const engine: EngineIdentity = {
-      expectedSha: "ffc04213a24c96c4f35b73e5896e3ae2950f25da",
+      expectedSha: "4500291c8ac61ecdf39273419f87c19f348775ce",
       actualSha: "feed6490994824ceeb92cee56e46ae5cffc30abe",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/tippy-vod-guard",

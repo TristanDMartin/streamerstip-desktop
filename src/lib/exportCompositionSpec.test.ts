@@ -61,6 +61,7 @@ describe("exportCompositionSpec", () => {
     expect(spec.facecam).toBe("75,2,22,30");
     expect(spec.cameraShape).toBe("circular");
     expect(spec.maskShape).toBe("circular");
+    expect(spec.webcam?.maskShape).toBe("circular");
     expect(spec.webcam?.regionArg).toBe("75,2,22,30");
   });
 

@@ -5,6 +5,7 @@ import {
 } from "./enginePin";
 import {
   buildExportCompositionSpec,
+  type CameraShape,
   type ExportCompositionSpec,
 } from "./exportCompositionSpec";
 import { layoutNeedsFacecam } from "./studioLayout";
@@ -96,6 +97,43 @@ export function canonicalScannerLayout(
 
 export function previewAndRenderSpec(settings: AssemblyLayout): ExportCompositionSpec {
   return buildExportCompositionSpec(settings);
+}
+
+export type AssemblyRequestEnvelope = {
+  compositionSpec: ExportCompositionSpec;
+  facecam: string;
+  gameplay: string;
+  cameraShape: CameraShape;
+};
+
+/** JSON envelope Generate writes onto desktopAssembly.ts (compositionSpec required). */
+export function buildAssemblyRequestEnvelope(
+  spec: ExportCompositionSpec,
+): AssemblyRequestEnvelope {
+  return {
+    compositionSpec: spec,
+    facecam: spec.facecam,
+    gameplay: spec.gameplay,
+    cameraShape: spec.cameraShape,
+  };
+}
+
+export function assemblyJsonHasCircularMask(raw: string): boolean {
+  let parsed: {
+    compositionSpec?: {
+      maskShape?: string;
+      webcam?: { maskShape?: string };
+    };
+  };
+  try {
+    parsed = JSON.parse(raw) as typeof parsed;
+  } catch {
+    return false;
+  }
+  return (
+    parsed.compositionSpec?.maskShape === "circular" &&
+    parsed.compositionSpec.webcam?.maskShape === "circular"
+  );
 }
 
 export function prepareGenerate(input: {

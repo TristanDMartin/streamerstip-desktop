@@ -62,8 +62,10 @@ describe("compositionPreview", () => {
         cameraShape: "circular",
       }),
     );
+    expect(spec.maskShape).toBe("circular");
+    expect(spec.webcam?.maskShape).toBe("circular");
     const geometry = compositionPreviewGeometry(spec);
-    expect(geometry.layout).toBe("floating");
+    expect(geometry.layout).toBe(spec.layout);
     expect(geometry.gameplayFit).toBe("cover");
     expect(geometry.gameplayPosition).toBe("50% 50%");
     expect(geometry.webcamPip?.borderRadius).toBe("50%");
