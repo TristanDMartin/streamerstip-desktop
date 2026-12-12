@@ -266,7 +266,12 @@ pub fn create_project(state: &AppState, name: &str) -> DesktopResult<Project> {
 }
 
 pub fn open_project(state: &AppState, project_id: &str) -> DesktopResult<Project> {
-    lock(&state.store).load_project(project_id)
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    if crate::runtime::repair_cancelled_media_import(&mut project) {
+        store.save_project(&project, true)?;
+    }
+    Ok(project)
 }
 
 pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> DesktopResult<Project> {
@@ -3931,6 +3936,41 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_probe_before_finish_requeues_on_open_without_probe_metadata() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Probe interrupt").unwrap();
+        import_video(&state, &project.project_id, &source).unwrap();
+        {
+            let store = lock(&state.store);
+            let mut saved = store.load_project(&project.project_id).unwrap();
+            crate::runtime::settle_interrupted(&mut saved);
+            store.save_project(&saved, true).unwrap();
+        }
+        let reopened = open_project(&state, &project.project_id).unwrap();
+        assert!(reopened.media[0].probe.is_none());
+        assert!(reopened.sequences[0]
+            .editor
+            .clips
+            .iter()
+            .all(|clip| clip.source_out_ms == 0));
+        assert!(reopened.jobs.iter().any(|job| {
+            job.job_type == "probe_media"
+                && matches!(job.state, JobState::Retrying | JobState::Queued | JobState::Ready)
+        }));
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        let probed = open_project(&state, &project.project_id).unwrap();
+        assert_eq!(probed.media[0].probe.as_ref().unwrap().duration_ms, 2000);
+        assert!(probed.sequences[0]
+            .editor
+            .clips
+            .iter()
+            .any(|clip| clip.source_out_ms > 0));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn interrupted_running_job_is_cancelled_on_relaunch() {
         let (root, state) = state();
         let source = root.join("clip.mp4");
@@ -3952,15 +3992,17 @@ mod tests {
         .unwrap();
         let ids = recover_all(&relaunched);
         assert_eq!(ids, vec![project.project_id.clone()]);
-        let recovered = open_project(&relaunched, &project.project_id).unwrap();
-        assert!(recovered
-            .jobs
-            .iter()
-            .any(|job| job.state == JobState::Cancelled && job.message.contains("Tippy closed")));
-        assert!(!recovered
-            .jobs
-            .iter()
-            .any(|job| job.state.is_runnable() || job.state == JobState::Paused || job.state == JobState::Running));
+        let settled = lock(&relaunched.store)
+            .load_project(&project.project_id)
+            .unwrap();
+        assert!(settled.jobs.iter().any(|job| {
+            job.state == JobState::Cancelled && job.message.contains("Tippy closed")
+        }));
+        let opened = open_project(&relaunched, &project.project_id).unwrap();
+        assert!(opened.jobs.iter().any(|job| {
+            job.job_type == "probe_media" && job.state == JobState::Retrying
+        }));
+        assert!(opened.media[0].probe.is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
