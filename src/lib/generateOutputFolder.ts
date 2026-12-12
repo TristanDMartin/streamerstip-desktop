@@ -7,6 +7,32 @@ export function isUuidDirectorDirName(name: string): boolean {
   return /^[0-9a-f]{32}$/i.test(name.trim());
 }
 
+export function isIdentityDirectorDirName(name: string): boolean {
+  return /^r-[0-9a-f]+$/i.test(name.trim());
+}
+
+/** Explorer opens this folder. Never a \\?\ /select of the catalog file. */
+export function explorerRevealFolder(registeredFilePath: string): string | null {
+  const trimmed = registeredFilePath.trim();
+  if (!trimmed) {
+    return null;
+  }
+  let file = trimmed;
+  if (file.startsWith("\\\\?\\UNC\\")) {
+    file = `\\\\${file.slice("\\\\?\\UNC\\".length)}`;
+  } else if (file.startsWith("\\\\?\\")) {
+    file = file.slice("\\\\?\\".length);
+  }
+  const slash = file.includes("\\") ? "\\" : "/";
+  const parts = file.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
+  if (parts.length < 2) {
+    return null;
+  }
+  parts.pop();
+  const folder = parts.join("/");
+  return slash === "\\" ? folder.replace(/\//g, "\\") : folder;
+}
+
 export function directorParentDirName(path: string): string {
   const parts = path
     .trim()

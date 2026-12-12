@@ -54,7 +54,7 @@ pub fn registered_reveal_path(
         ));
     };
     let path = PathBuf::from(&item.source_path);
-    if item.missing || !path.is_file() {
+    if item.missing || !library_file_exists(&path) {
         return Err(DesktopError::Message(
             "That Media Library file is no longer on disk.".into(),
         ));
@@ -62,14 +62,76 @@ pub fn registered_reveal_path(
     Ok(path)
 }
 
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Parent of the registered MP4. Explorer cannot /select a long \\?\ catalog path.
+pub fn explorer_reveal_dir(file: &Path) -> PathBuf {
+    let text = strip_verbatim_prefix(file)
+        .to_string_lossy()
+        .into_owned();
+    let normalized = text.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    let Some((folder, _)) = trimmed.rsplit_once('/') else {
+        return PathBuf::from(text);
+    };
+    if text.contains('\\') {
+        PathBuf::from(folder.replace('/', "\\"))
+    } else {
+        PathBuf::from(folder)
+    }
+}
+
+pub fn is_identity_director_dir_name(name: &str) -> bool {
+    let name = name.trim();
+    let Some(rest) = name.strip_prefix("r-") else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub fn existing_identity_outputs(director_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(director_root) else {
+        return Vec::new();
+    };
+    let mut outputs = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !is_identity_director_dir_name(name) {
+            continue;
+        }
+        if read_render_json(&dir).is_none() {
+            continue;
+        }
+        for orientation in ["horizontal", "vertical"] {
+            if let Some(path) = output_from_render(&dir, orientation) {
+                outputs.push(path);
+            }
+        }
+    }
+    outputs.sort();
+    outputs.dedup();
+    outputs
+}
+
 pub fn reveal_in_folder(path: &Path) -> DesktopResult<()> {
     #[cfg(windows)]
     {
-        Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()
-            .map_err(|err| DesktopError::Message(err.to_string()))?;
-        return Ok(());
+        return reveal_windows(path);
     }
     #[cfg(target_os = "macos")]
     {
@@ -82,12 +144,124 @@ pub fn reveal_in_folder(path: &Path) -> DesktopResult<()> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let folder = path.parent().unwrap_or(path);
+        let folder = explorer_reveal_dir(path);
         Command::new("xdg-open")
             .arg(folder)
             .spawn()
             .map_err(|err| DesktopError::Message(err.to_string()))?;
         Ok(())
+    }
+}
+
+fn library_file_exists(path: &Path) -> bool {
+    path.is_file() || strip_verbatim_prefix(path).is_file()
+}
+
+#[cfg(windows)]
+fn reveal_windows(file: &Path) -> DesktopResult<()> {
+    if win_shell::open_folder_and_select(file).is_ok() {
+        return Ok(());
+    }
+    let folder = win_shell::explorer_folder(file);
+    use std::os::windows::process::CommandExt;
+    Command::new("explorer")
+        .raw_arg(format!("\"{}\"", folder.display()))
+        .spawn()
+        .map_err(|err| DesktopError::Message(err.to_string()))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+mod win_shell {
+    use super::{explorer_reveal_dir, strip_verbatim_prefix};
+    use crate::error::{DesktopError, DesktopResult};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    const S_OK: i32 = 0;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut core::ffi::c_void, coinit: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ILCreateFromPathW(path: *const u16) -> *mut core::ffi::c_void;
+        fn ILFree(pidl: *mut core::ffi::c_void);
+        fn SHOpenFolderAndSelectItems(
+            folder: *mut core::ffi::c_void,
+            count: u32,
+            items: *const *mut core::ffi::c_void,
+            flags: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, buffer: u32) -> u32;
+    }
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub fn open_folder_and_select(file: &Path) -> DesktopResult<()> {
+        let mut candidates = vec![file.to_path_buf(), strip_verbatim_prefix(file)];
+        if let Some(short) = short_path(file) {
+            candidates.push(short);
+        }
+        unsafe {
+            let hr = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let owned = hr == S_OK;
+            for candidate in &candidates {
+                let encoded = wide(candidate);
+                let pidl = ILCreateFromPathW(encoded.as_ptr());
+                if pidl.is_null() {
+                    continue;
+                }
+                let opened = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                if opened >= 0 {
+                    if owned {
+                        CoUninitialize();
+                    }
+                    return Ok(());
+                }
+            }
+            if owned {
+                CoUninitialize();
+            }
+        }
+        Err(DesktopError::Message(
+            "Explorer could not select that Media Library file.".into(),
+        ))
+    }
+
+    pub fn explorer_folder(file: &Path) -> PathBuf {
+        let folder = explorer_reveal_dir(file);
+        short_path(&folder).unwrap_or(folder)
+    }
+
+    fn short_path(path: &Path) -> Option<PathBuf> {
+        let stripped = strip_verbatim_prefix(path);
+        let prefixed = PathBuf::from(format!(r"\\?\{}", stripped.display()));
+        let encoded = wide(&prefixed);
+        let mut buffer = vec![0u16; 512];
+        let count = unsafe {
+            GetShortPathNameW(encoded.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
+        };
+        if count == 0 || count as usize >= buffer.len() {
+            return None;
+        }
+        buffer.truncate(count as usize);
+        let text = String::from_utf16(&buffer).ok()?;
+        Some(strip_verbatim_prefix(Path::new(&text)))
     }
 }
 
@@ -259,5 +433,44 @@ mod tests {
             src.contains("reveal_library_asset"),
             "Open Folder must go through the registered library asset"
         );
+    }
+
+    #[test]
+    fn explorer_opens_identity_dir_not_verbatim_select() {
+        let long = PathBuf::from(
+            r"\\?\C:\Users\Gaming\AppData\Local\Tippy Data\projects\proj_live\derived\director\r-c74dab45732cb3614ce2\horizontal.mp4",
+        );
+        let folder = explorer_reveal_dir(&long);
+        let text = folder.to_string_lossy();
+        assert!(!text.contains(r"\\?\"));
+        assert!(!text.contains("horizontal.mp4"));
+        assert!(text.ends_with(r"r-c74dab45732cb3614ce2"));
+        assert!(!text.contains("1994b3b6"));
+        let today = PathBuf::from(
+            r"C:\Tippy\projects\proj\derived\director\r-2051f206550dbe70531a\horizontal.mp4",
+        );
+        assert!(explorer_reveal_dir(&today)
+            .to_string_lossy()
+            .ends_with(r"r-2051f206550dbe70531a"));
+    }
+
+    #[test]
+    fn identity_outputs_register_existing_render_files_not_uuid() {
+        let root = std::env::temp_dir().join(format!(
+            "tippy-director-repair-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let identity = root.join("r-2051f206550dbe70531a");
+        let uuid = root.join("1994b3b686c64fd38d0dec7d392cd0cb");
+        let horizontal = identity.join("horizontal.mp4");
+        std::fs::create_dir_all(&uuid).unwrap();
+        write_render(&identity, "horizontal", &horizontal, &uuid);
+        std::fs::write(uuid.join("horizontal.mp4"), b"uuid").unwrap();
+        let found = existing_identity_outputs(&root);
+        assert_eq!(found, vec![horizontal]);
+        assert!(!is_identity_director_dir_name(
+            "1994b3b686c64fd38d0dec7d392cd0cb"
+        ));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

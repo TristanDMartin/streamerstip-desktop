@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { ExportRecord, LibraryItem } from "../types";
 import {
   assumedUuidOutputPath,
+  explorerRevealFolder,
   GENERATE_SAVED_NOTE,
+  isIdentityDirectorDirName,
   registeredGenerateOutputPath,
   registeredLibraryExportPath,
   resolveDirectorRenderOutput,
@@ -118,5 +120,22 @@ describe("generate output folder", () => {
 
   it("keeps the identity toast as a success note", () => {
     expect(editorNoteTone(GENERATE_SAVED_NOTE)).toBe("info");
+  });
+
+  it("Explorer opens the identity folder, not a verbatim /select file", () => {
+    const verbatim =
+      "\\\\?\\C:\\Users\\Gaming\\AppData\\Local\\Tippy Data\\projects\\proj\\derived\\director\\r-c74dab45732cb3614ce2\\horizontal.mp4";
+    const folder = explorerRevealFolder(verbatim);
+    expect(folder).toBe(
+      "C:\\Users\\Gaming\\AppData\\Local\\Tippy Data\\projects\\proj\\derived\\director\\r-c74dab45732cb3614ce2",
+    );
+    expect(folder).not.toContain("\\\\?\\");
+    expect(folder).not.toContain("horizontal.mp4");
+    expect(isIdentityDirectorDirName("r-2051f206550dbe70531a")).toBe(true);
+    expect(isIdentityDirectorDirName("1994b3b686c64fd38d0dec7d392cd0cb")).toBe(
+      false,
+    );
+    expect(explorerRevealFolder(identityH)).toContain("r-2051f206");
+    expect(explorerRevealFolder(identityV)).toContain("r-0b502d93");
   });
 });

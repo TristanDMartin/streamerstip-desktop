@@ -609,6 +609,42 @@ impl LibraryStore {
         self.persist()
     }
 
+    pub fn index_existing_identity_exports(
+        &mut self,
+        project_id: &str,
+        media_id: Option<&str>,
+        director_root: &Path,
+    ) -> DesktopResult<usize> {
+        let mut added = 0usize;
+        for path in crate::director_output::existing_identity_outputs(director_root) {
+            let path_str = path.to_string_lossy().into_owned();
+            if self.catalog.items.iter().any(|item| {
+                item.trashed_at.is_none() && same_path(&item.source_path, &path_str)
+            }) {
+                continue;
+            }
+            let title = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Director export");
+            self.upsert_path(
+                KIND_EXPORT,
+                title,
+                &path_str,
+                Some(project_id),
+                media_id,
+                None,
+                None,
+                None,
+            );
+            added += 1;
+        }
+        if added > 0 {
+            self.persist()?;
+        }
+        Ok(added)
+    }
+
     pub fn apply_probe_metadata(
         &mut self,
         source_path: &str,
@@ -801,6 +837,7 @@ pub fn index_all(
     for id in projects.list_ids()? {
         if let Ok(project) = projects.load_project(&id) {
             library.upsert_project(&project)?;
+            index_project_identity_exports(projects, library, &project)?;
         }
     }
     Ok(library.snapshot())
@@ -813,7 +850,24 @@ pub fn index_project(
 ) -> DesktopResult<LibrarySnapshot> {
     let project = projects.load_project(project_id)?;
     library.upsert_project(&project)?;
+    index_project_identity_exports(projects, library, &project)?;
     Ok(library.snapshot())
+}
+
+fn index_project_identity_exports(
+    projects: &ProjectStore,
+    library: &mut LibraryStore,
+    project: &Project,
+) -> DesktopResult<()> {
+    let Ok(dir) = projects.project_dir(&project.project_id) else {
+        return Ok(());
+    };
+    library.index_existing_identity_exports(
+        &project.project_id,
+        project.media.first().map(|media| media.media_id.as_str()),
+        &dir.join("derived").join("director"),
+    )?;
+    Ok(())
 }
 
 fn require_name(name: &str) -> DesktopResult<String> {
@@ -1347,6 +1401,46 @@ mod tests {
         assert_eq!(snapshot.items.len(), 2);
         let again = index_all(&projects, &mut library).unwrap();
         assert_eq!(again.items.len(), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn index_all_registers_on_disk_identity_mp4_not_uuid() {
+        let (dir, mut library) = store();
+        let original = write_video(&dir, "stream.mp4");
+        let project = project_with_media(&dir, &original, None);
+        let projects = ProjectStore::new(dir.clone()).unwrap();
+        let director = projects
+            .project_dir(&project.project_id)
+            .unwrap()
+            .join("derived")
+            .join("director");
+        let identity = director.join("r-2051f206550dbe70531a");
+        let uuid = director.join("1994b3b686c64fd38d0dec7d392cd0cb");
+        fs::create_dir_all(&identity).unwrap();
+        fs::create_dir_all(&uuid).unwrap();
+        let horizontal = identity.join("horizontal.mp4");
+        fs::write(&horizontal, b"mp4").unwrap();
+        fs::write(
+            identity.join("director-render.json"),
+            serde_json::json!({
+                "outputs": [{ "id": "horizontal", "path": horizontal }],
+                "outputDir": identity,
+                "requestedOutputDir": uuid,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(uuid.join("horizontal.mp4"), b"uuid").unwrap();
+        let snapshot = index_all(&projects, &mut library).unwrap();
+        let exports: Vec<_> = snapshot
+            .items
+            .iter()
+            .filter(|item| item.kind == KIND_EXPORT)
+            .collect();
+        assert_eq!(exports.len(), 1);
+        assert!(exports[0].source_path.contains("r-2051f206"));
+        assert!(!exports[0].source_path.contains("1994b3b6"));
         let _ = fs::remove_dir_all(dir);
     }
 
