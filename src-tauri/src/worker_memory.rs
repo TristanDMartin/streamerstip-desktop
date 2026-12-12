@@ -90,7 +90,11 @@ fn child_pids(pid: u32) -> Vec<u32> {
         children.dedup();
         return children;
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(target_os = "windows")]
+    {
+        return crate::resources::windows_direct_child_pids(pid);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
     {
         let _ = pid;
         Vec::new()
@@ -125,7 +129,15 @@ fn process_rss_kb(pid: u32) -> u64 {
         }
         0
     }
-    #[cfg(all(not(any(target_os = "linux", target_os = "android")), not(target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        return crate::resources::windows_process_working_set_kb(pid);
+    }
+    #[cfg(all(
+        not(any(target_os = "linux", target_os = "android")),
+        not(target_os = "macos"),
+        not(target_os = "windows")
+    ))]
     {
         let _ = pid;
         0

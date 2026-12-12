@@ -2291,7 +2291,7 @@ fn resolved_gameplay(settings: &AssemblyLayout) -> String {
         return settings.gameplay.trim().to_string();
     }
     if layout_needs_facecam(&settings.layout) {
-        return "0,0,100,70".into();
+        return "0,0,100,65".into();
     }
     if settings.layout == "gameplay" {
         return "0,0,100,100".into();
@@ -2304,6 +2304,16 @@ fn to_desktop_director_layout(layout: &str) -> &str {
         "gaming" => "reaction",
         "gameplay-heavy" => "gameplay",
         other => other,
+    }
+}
+
+fn vertical_panel_share(layout: &str) -> Option<(f64, f64)> {
+    match layout {
+        "balanced" => Some((0.35, 0.65)),
+        "gaming" | "reaction" => Some((0.45, 0.55)),
+        "gameplay-heavy" | "gameplay" => Some((0.2, 0.8)),
+        "floating" => Some((0.22, 0.78)),
+        _ => None,
     }
 }
 
@@ -2321,27 +2331,50 @@ fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value
         settings.webcam_placement.as_deref().unwrap_or("automatic")
     };
     let camera_shape = settings.camera_shape.as_deref().unwrap_or("rectangular");
-    json!({
+    let region_arg: String = if has_facecam { facecam.clone() } else { "-".into() };
+    let panel_share = vertical_panel_share(desktop_layout)
+        .or_else(|| vertical_panel_share(&settings.layout));
+    let vertical = panel_share.map(|(webcam, gameplay_share)| {
+        json!({
+            "layout": desktop_layout,
+            "webcamPanelShare": webcam,
+            "gameplayPanelShare": gameplay_share,
+        })
+    });
+    let crop_ratio = crop.map(|(x, y, width, height)| {
+        json!({ "x": x, "y": y, "width": width, "height": height, "unit": "ratio" })
+    });
+    let mut spec = json!({
+        "contractVersion": "directorCompositionContract.v1",
         "evidenceOrigin": "creator",
         "desktopLayout": desktop_layout,
         "layout": desktop_layout,
         "placementMode": placement_mode,
         "webcamPlacement": webcam_placement,
         "cameraShape": camera_shape,
+        "maskShape": camera_shape,
         "facecam": facecam,
         "gameplay": gameplay,
         "cameraSize": settings.camera_size,
         "cameraX": settings.camera_x,
         "cameraY": settings.camera_y,
-        "region": if has_facecam { facecam.clone() } else { "-".into() },
+        "region": region_arg,
         "safeFallback": settings.layout == "blurred" || settings.layout == "full" || !has_facecam,
+        "horizontal": { "layout": "full" },
         "webcam": {
             "hasFacecam": has_facecam,
             "confidence": if has_facecam { "high" } else { "none" },
+            "regionArg": region_arg.clone(),
+            "maskShape": camera_shape,
             "crop": crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
+            "cropRatio": crop_ratio,
         },
         "gameplayCrop": gameplay_crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
-    })
+    });
+    if let Some(vertical_value) = vertical {
+        spec.as_object_mut().expect("object").insert("vertical".into(), vertical_value);
+    }
+    spec
 }
 
 fn run_director_worker(
@@ -4103,6 +4136,9 @@ mod tests {
         assert_eq!(spec["cameraShape"], "circular");
         assert_eq!(spec["facecam"], "70,5,28,32");
         assert_eq!(spec["gameplay"], "0,0,100,65");
+        assert_eq!(spec["vertical"]["webcamPanelShare"], 0.35);
+        assert_eq!(spec["vertical"]["gameplayPanelShare"], 0.65);
+        assert_eq!(spec["contractVersion"], "directorCompositionContract.v1");
         let plan = vertical_plan_from_composition_value(&spec);
         assert_eq!(plan.facecam_stack.as_deref(), Some("bottom"));
     }

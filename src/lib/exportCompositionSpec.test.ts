@@ -22,6 +22,12 @@ describe("exportCompositionSpec", () => {
     expect(spec.safeFallback).toBe(false);
     expect(spec.webcam?.hasFacecam).toBe(true);
     expect(spec.region).toBe("70,5,28,32");
+    expect(spec.vertical?.webcamPanelShare).toBe(0.35);
+    expect(spec.vertical?.gameplayPanelShare).toBe(0.65);
+    expect(spec.webcam?.cropRatio?.unit).toBe("ratio");
+    expect(spec.webcam?.regionArg).toBe("70,5,28,32");
+    expect(spec.maskShape).toBe("circular");
+    expect(spec.contractVersion).toBe("directorCompositionContract.v1");
   });
 
   it("uses automatic crops when placement mode is automatic", () => {
@@ -33,7 +39,7 @@ describe("exportCompositionSpec", () => {
     expect(spec.placementMode).toBe("automatic");
     expect(spec.webcamPlacement).toBe("automatic");
     expect(spec.facecam).toBe("70,5,28,32");
-    expect(spec.gameplay).toBe("0,0,100,70");
+    expect(spec.gameplay).toBe("0,0,100,65");
   });
 
   it("reset clears manual overrides", () => {

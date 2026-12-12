@@ -115,13 +115,6 @@ export function EditorBoard({
   const [studioTool, setStudioTool] = useState<"ai" | "captions" | "layouts">("ai");
   const visibleStudioTool: "ai" | "captions" | "layouts" =
     SHOW_ADVANCED_EDITOR || isV1StudioTool(studioTool) ? studioTool : "ai";
-  const selectStudioTool = (id: "ai" | "captions" | "layouts") => {
-    if (!SHOW_ADVANCED_EDITOR && !isV1StudioTool(id)) {
-      setStudioTool("ai");
-      return;
-    }
-    setStudioTool(id);
-  };
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [playhead, setPlayhead] = useState(0);
@@ -238,6 +231,18 @@ export function EditorBoard({
     primaryClips[0] ??
     clips.find((clip) => isVideoTrackId(clip.track)) ??
     null;
+  const clipCompositionReady = Boolean(selected && primaryClips.length > 0);
+  const selectStudioTool = (id: "ai" | "captions" | "layouts") => {
+    if (!SHOW_ADVANCED_EDITOR && !isV1StudioTool(id)) {
+      setStudioTool("ai");
+      return;
+    }
+    if (id === "layouts" && !clipCompositionReady) {
+      setNote("Select a clip on the timeline to review composition and webcam controls.");
+      return;
+    }
+    setStudioTool(id);
+  };
   const selectedMoment =
     project.moments.find(
       (moment) =>
@@ -1404,6 +1409,13 @@ export function EditorBoard({
                 ) : null}
                 {visibleStudioTool === "layouts" ? (
                   <>
+                    {!clipCompositionReady ? (
+                      <p className="notice" data-testid="layouts-need-clip">
+                        Add or select a clip to edit composition. Recording review stays playback-only.
+                      </p>
+                    ) : null}
+                    {clipCompositionReady ? (
+                      <>
                     <p className="section-label">Director presets</p>
                     <p className="ai-inspector-lede">
                       Composition for the selected moment. Horizontal keeps the source; vertical follows the preset.
@@ -1617,6 +1629,8 @@ export function EditorBoard({
                       >
                         Compose vertical
                       </button>
+                    ) : null}
+                      </>
                     ) : null}
                   </>
                 ) : null}
@@ -1927,8 +1941,9 @@ export function EditorBoard({
                 key={tool.id}
                 type="button"
                 className={visibleStudioTool === tool.id ? "ghost rail-tool on" : "ghost rail-tool"}
-                title={tool.label}
+                title={tool.id === "layouts" && !clipCompositionReady ? "Select a clip first" : tool.label}
                 aria-pressed={visibleStudioTool === tool.id}
+                disabled={tool.id === "layouts" && !clipCompositionReady}
                 onClick={() => selectStudioTool(tool.id)}
               >
                 <span className="rail-glyph">{tool.label.slice(0, 2)}</span>
