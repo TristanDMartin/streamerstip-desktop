@@ -20,6 +20,9 @@ describe("enginePin", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
     expect(actual).toBe("3328e2e1b1ab4a0e66fa6a8d8736dbefa105ac76");
     expect(enginePinMarkdown).toContain(
+      "ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1",
+    );
+    expect(enginePinMarkdown).toContain(
       "89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d",
     );
     expect(enginePinMarkdown).toContain(
@@ -33,6 +36,7 @@ describe("enginePin", () => {
     );
     expect(enginePinMarkdown).toContain("pull/110");
     expect(enginePinMarkdown).toContain("tippy-runtime/engine");
+    expect(actual).not.toBe("ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1");
     expect(actual).not.toBe("89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d");
     expect(actual).not.toBe("ffc04213a24c96c4f35b73e5896e3ae2950f25da");
     expect(actual).not.toBe("4500291c8ac61ecdf39273419f87c19f348775ce");
