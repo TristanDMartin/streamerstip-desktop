@@ -1,15 +1,38 @@
-﻿# Canonical engine pin (PR #20 track)
+﻿# Canonical engine pin (acceptance stacks)
 
 | Field | Value |
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
-| Branch | `cursor/r3-findai-persist-split-5aad` (R3 recovery; baseline incident pin was `8ed05a12` on PR [#96](https://github.com/TristanDMartin/streamerstipReact/pull/96)) |
-| **Commit SHA** | `b74078482bc060e1b216fea581dcc05ded9b056e` |
-| Incident baseline | `8ed05a12d64781f146fe07b39170d21fc5a8f65d` — R3 Live `sidecar_exit:1` |
-| Local checkout | `E:\tippy-vod-guard` (Preview `tippy-runtime/engine` junction) |
 
-`scripts/windows/provision-canonical-runtime.ps1` refuses to stage if HEAD ≠ this SHA.  
-`scripts/windows/Invoke-TippyFp10Acceptance.ps1` expects the same SHA.
+## Mac + R4 vertical acceptance (consolidated)
+
+Use this checkout for **one canonical Mac acceptance build** with desktop PR #28 tip and R4 Balanced Split pixels.
+
+| Field | Value |
+| --- | --- |
+| Branch | `cursor/r4-balanced-split-render-c710` (engine PR [#107](https://github.com/TristanDMartin/streamerstipReact/pull/107), draft, stacked on PR [#104](https://github.com/TristanDMartin/streamerstipReact/pull/104)) |
+| **Commit SHA** | `85d69019dad03508625c5ebe495b008ba38f557e` |
+| Includes | PR 104 pin `b7407848` (Find AI persist / skip Director preview) + Balanced Split vertical `compositeFallback` fix |
+
+**Do not merge** PR 104 or PR 107 into `main`. Pin checkout only.
+
+## R3 Find AI persist only (minimum engine)
+
+| Field | Value |
+| --- | --- |
+| Branch | `cursor/r3-findai-persist-split-5aad` (PR [#104](https://github.com/TristanDMartin/streamerstipReact/pull/104)) |
+| **Commit SHA** | `b74078482bc060e1b216fea581dcc05ded9b056e` |
+| Incident baseline | `8ed05a12d64781f146fe07b39170d21fc5a8f65d` — R3 Live `sidecar_exit:1` (PR [#96](https://github.com/TristanDMartin/streamerstipReact/pull/96)) |
+
+Paired desktop minimum: PR [#25](https://github.com/TristanDMartin/streamerstip-desktop/pull/25) @ `874b2ad`.
+
+## Local checkout
+
+`E:\tippy-vod-guard` (Preview `tippy-runtime/engine` junction). Mac dev: wire the same SHA before Find AI / Director work.
+
+`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`85d69019…`).
+
+`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `85d69019dad03508625c5ebe495b008ba38f557e` when staging R4 acceptance.
 
 ## Remaining local-file dependencies (documented packaging gap)
 
