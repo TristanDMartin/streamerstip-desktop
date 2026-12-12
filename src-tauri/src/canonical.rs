@@ -510,6 +510,44 @@ pub fn transcript_segments_from_scanner_work(
     (!segments.is_empty()).then_some(segments)
 }
 
+/// Flatten stored transcript words for Director. Phrase captions are not words.
+pub fn source_words_json(
+    segments: &[crate::project::TranscriptSegment],
+) -> Vec<serde_json::Value> {
+    let mut words = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for segment in segments {
+        for word in &segment.words {
+            let text = word.text.trim();
+            if text.is_empty() || word.end_ms <= word.start_ms {
+                continue;
+            }
+            let key = (word.start_ms, word.end_ms, text.to_string());
+            if !seen.insert(key) {
+                continue;
+            }
+            words.push(serde_json::json!({
+                "word": text,
+                "startSec": word.start_ms as f64 / 1000.0,
+                "endSec": word.end_ms as f64 / 1000.0,
+            }));
+        }
+    }
+    words
+}
+
+pub fn source_words_from_job_dir(job_dir: &Path) -> Vec<serde_json::Value> {
+    transcript_segments_from_scanner_work(job_dir)
+        .or_else(|| {
+            job_dir
+                .parent()
+                .and_then(Path::parent)
+                .and_then(transcript_segments_from_scanner_work)
+        })
+        .map(|segments| source_words_json(&segments))
+        .unwrap_or_default()
+}
+
 /// Component readiness labels for operator reports (no inference).
 pub fn component_status(ready: &CanonicalReadiness) -> Vec<(&'static str, &'static str)> {
     vec![
@@ -690,7 +728,26 @@ mod tests {
         assert_eq!(segments[0].start_ms, 6_180);
         assert_eq!(segments[0].end_ms, 6_820);
         assert_eq!(segments[0].words.len(), 3);
+        let words = source_words_json(&segments);
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[0]["word"], "Ain't");
+        assert_eq!(words[0]["startSec"], 6.18);
+        assert_eq!(source_words_json(&[]).len(), 0);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn phrase_captions_are_not_source_words() {
+        let segments = vec![crate::project::TranscriptSegment {
+            segment_id: "cue".into(),
+            start_ms: 95_330,
+            end_ms: 96_150,
+            text: "Wait, what just happened?".into(),
+            speaker: None,
+            profanity: false,
+            words: Vec::new(),
+        }];
+        assert!(source_words_json(&segments).is_empty());
     }
 
     #[test]

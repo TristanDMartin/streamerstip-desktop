@@ -2604,6 +2604,8 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         "source": media.original_path, "ownerId": project.owner_id, "consentId": id, "watchDesktop": true,
         "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
         "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
+        "words": crate::canonical::source_words_json(&project.transcript.segments),
+        "captionsEnabled": !captions.is_empty() || project.transcript.segments.iter().any(|segment| !segment.words.is_empty()),
         "compositionSpec": composition_spec,
         "facecam": facecam,
         "gameplay": gameplay,
@@ -2842,6 +2844,7 @@ pub fn export_scanner_encounter(
         "hasAudio": probe.has_audio(),
         "captions": [],
         "captionsEnabled": captions,
+        "words": crate::canonical::source_words_from_job_dir(job_dir),
         "overlays": [],
         "compositionSpec": composition_spec,
         "facecam": composition_spec.get("facecam").and_then(|value| value.as_str()).unwrap_or(""),
@@ -4341,7 +4344,7 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 5e2bb462"));
+        assert!(err.contains("expected: ef6d8bc4"));
         assert!(!err.contains("expected: 89d3db5c"));
         assert!(!err.contains("expected: ffc04213"));
         assert!(!err.contains("expected: 4500291c"));

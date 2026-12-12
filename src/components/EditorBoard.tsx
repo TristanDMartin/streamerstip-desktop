@@ -85,6 +85,11 @@ import {
 } from "../lib/compositionPreview";
 import { prepareGenerate, previewAndRenderSpec } from "../lib/generateComposition";
 import {
+  captionFrameAt,
+  captionPreviewTokens,
+  clipRelativeWordsFromTranscript,
+} from "../lib/captionPreview";
+import {
   GENERATE_SAVED_NOTE,
   registeredGenerateOutputPath,
 } from "../lib/generateOutputFolder";
@@ -318,6 +323,14 @@ export function EditorBoard({
   const sourceDuration = project.media.find((item) => item.mediaId === selected?.mediaId)?.probe?.durationMs ?? 0;
   const earliestStart = selected ? Math.max(0, selected.sourceInMs - selected.timelineInMs) : 0;
   const sourceAtPlayhead = selected ? selected.sourceInMs + Math.round(playhead) - selected.timelineInMs : 0;
+  const captionWords = clipRelativeWordsFromTranscript({
+    segments: project.transcript?.segments ?? [],
+    sourceInMs: selected?.sourceInMs ?? 0,
+    sourceOutMs: selected?.sourceOutMs ?? 0,
+  });
+  const captionFrame = selected
+    ? captionFrameAt(captionWords, Math.max(0, playhead - selected.timelineInMs) / 1000)
+    : null;
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
   const savingTrim = useRef(false);
@@ -336,11 +349,12 @@ export function EditorBoard({
     playhead >= (sequence?.editor.punchInMs ?? 0) &&
     playhead < (sequence?.editor.punchInMs ?? 0) + PUNCH_MS;
   const showCaption =
-    caption != null &&
-    !isPlaceholderCaption(caption.text) &&
     trackFlags.captions.visible &&
-    playhead >= caption.startMs &&
-    playhead < caption.endMs;
+    (Boolean(captionFrame?.activeWord) ||
+      (caption != null &&
+        !isPlaceholderCaption(caption.text) &&
+        playhead >= caption.startMs &&
+        playhead < caption.endMs));
   const showOverlay =
     (sequence?.editor.overlayText.trim().length ?? 0) > 0 &&
     trackFlags.overlay.visible &&
@@ -1364,7 +1378,21 @@ export function EditorBoard({
         ) : (
           <p className="empty">Import a video to preview the recording.</p>
         )}
-        {showCaption ? <p className="editor-caption">{caption?.text}</p> : null}
+        {showCaption ? (
+          <p className="editor-caption">
+            {captionFrame?.activeWord
+              ? captionPreviewTokens(captionFrame).map((token, index) =>
+                  token.text === "\n" ? (
+                    <br key={index} />
+                  ) : token.active ? (
+                    <span key={index} className="editor-caption-active">{token.text}</span>
+                  ) : (
+                    <span key={index}>{token.text}</span>
+                  ),
+                )
+              : caption?.text}
+          </p>
+        ) : null}
         {showOverlay ? (
           <p className="editor-overlay">{sequence.editor.overlayText}</p>
         ) : null}

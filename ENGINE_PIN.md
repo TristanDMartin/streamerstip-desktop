@@ -11,9 +11,9 @@ Use this checkout for **one canonical clipping-first acceptance build** with des
 | Field | Value |
 | --- | --- |
 | Branch | `cursor/r4-webcam-recording-profile-6f96` (engine PR [#110](https://github.com/TristanDMartin/streamerstipReact/pull/110), stacked on PR [#107](https://github.com/TristanDMartin/streamerstipReact/pull/107)) |
-| **Commit SHA** | `5e2bb462573a7ce6adbca2c7fbcb39cbf0158e6f` |
+| **Commit SHA** | `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1` |
 | Parent | `89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d` — previous goldens. Generate **refuses** this SHA as stale. |
-| Includes | PR **110** flush-tangent webcam edge `5e2bb462` on parent goldens + compositionSpec consume `4500291c8ac61ecdf39273419f87c19f348775ce` **and** caption ingest `ffc04213a24c96c4f35b73e5896e3ae2950f25da`. Webcam ancestry `7fd167f3`. T3 motion lock `feed6490` is an artifact, **not** a silent runtime override. |
+| Includes | PR **110** Dynamic word captions `ef6d8bc4` on flush-tangent webcam edge `5e2bb462` + parent goldens + compositionSpec consume `4500291c8ac61ecdf39273419f87c19f348775ce` **and** caption ingest `ffc04213a24c96c4f35b73e5896e3ae2950f25da`. Webcam ancestry `7fd167f3`. T3 motion lock `feed6490` is an artifact, **not** a silent runtime override. |
 
 **Do not pin only `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is PR 110 HEAD above (`git merge-base --is-ancestor 89d3db5c HEAD`, `--is-ancestor ffc04213 HEAD`, and `--is-ancestor 4500291c HEAD` on that checkout).
 
@@ -35,9 +35,9 @@ Paired desktop minimum: PR [#25](https://github.com/TristanDMartin/streamerstip-
 
 `E:\streamerstipReact` at the pin above. Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
 
-`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`5e2bb462…`).
+`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`ef6d8bc4…`).
 
-`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `5e2bb462573a7ce6adbca2c7fbcb39cbf0158e6f` when staging clipping-first acceptance.
+`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1` when staging clipping-first acceptance.
 
 ## Remaining local-file dependencies (documented packaging gap)
 

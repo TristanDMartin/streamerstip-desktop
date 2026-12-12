@@ -1796,6 +1796,14 @@ textarea:focus,
 
 .editor-caption {
   bottom: 14px;
+  color: #fff;
+  text-align: center;
+  white-space: pre-line;
+  text-shadow: 0 0 3px #000, 0 1px 0 #000;
+}
+
+.editor-caption-active {
+  color: #ffff00;
 }
 
 .editor-overlay {
