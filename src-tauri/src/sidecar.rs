@@ -678,6 +678,11 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
                     return Err("bad_desktop_job".to_string());
                 }
             }
+            "--fresh-analysis" => {
+                if value != "true" {
+                    return Err("bad_desktop_job".to_string());
+                }
+            }
             _ => return Err("bad_desktop_job".to_string()),
         }
         index += 2;
@@ -853,6 +858,46 @@ mod tests {
             "0".into(),
             "--face".into(),
             "yunet".into(),
+        ];
+        assert!(validate("node", &args).is_ok());
+        assert!(parse_job_options(&args[3..]).is_ok());
+    }
+
+    #[test]
+    fn accepts_desktop_job_with_explicit_fresh_analysis() {
+        let (cli, file, out) = if cfg!(windows) {
+            (
+                "E:/tippy-vod-guard/services/tippy-vod-scanner/src/cli.ts",
+                "E:/media/clip.mp4",
+                "E:/jobs/out",
+            )
+        } else {
+            (
+                "/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts",
+                "/tmp/media/clip.mp4",
+                "/tmp/jobs/out",
+            )
+        };
+        let args = vec![
+            "--experimental-strip-types".into(),
+            cli.into(),
+            "job".into(),
+            "--file".into(),
+            file.into(),
+            "--out".into(),
+            out.into(),
+            "--owner".into(),
+            "owner_1".into(),
+            "--desktop-local".into(),
+            "true".into(),
+            "--consent".into(),
+            "creator_authorized_local_file".into(),
+            "--audio-track".into(),
+            "0".into(),
+            "--face".into(),
+            "yunet".into(),
+            "--fresh-analysis".into(),
+            "true".into(),
         ];
         assert!(validate("node", &args).is_ok());
         assert!(parse_job_options(&args[3..]).is_ok());

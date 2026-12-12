@@ -323,7 +323,7 @@ pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_tra
         // Falls back to motion inside the engine when YuNet is unavailable.
         "--face".into(),
         "yunet".into(),
-        // Never pass --claude-mock. Engine desktop-local sets freshDiscovery itself.
+        // Never pass --claude-mock. --fresh-analysis is opt-in; default is cache identity.
     ]
 }
 
@@ -802,6 +802,7 @@ mod tests {
         assert!(!args.iter().any(|arg| arg == "scout_moments"));
         assert!(!args.iter().any(|arg| arg == "transcribe_media"));
         assert!(!args.windows(2).any(|pair| pair[0] == "--claude-mock"));
+        assert!(!args.windows(2).any(|pair| pair[0] == "--fresh-analysis"));
     }
 
     fn encounter(

@@ -17,6 +17,7 @@ import {
   prepareGenerate,
   previewAndRenderSpec,
   recommendedGenerateLayout,
+  recommendedGenerateLayoutForDetection,
   scannerExportWorker,
 } from "./generateComposition";
 import { DIRECTOR_PRESETS } from "./studioLayout";
@@ -238,5 +239,22 @@ describe("generateComposition", () => {
       return;
     }
     expect(generated.spec.layout).toBe("gameplay");
+  });
+
+  it("uses Gameplay Only on positive no-webcam and documents unavailable fallback", () => {
+    expect(recommendedGenerateLayoutForDetection({
+      detection: "none",
+      orientation: "vertical",
+    })).toEqual({ layout: "gameplay-only", fallbackNotice: null });
+    expect(recommendedGenerateLayoutForDetection({
+      detection: "detected",
+      orientation: "vertical",
+    }).layout).toBe("floating-webcam");
+    const unavailable = recommendedGenerateLayoutForDetection({
+      detection: "unavailable",
+      orientation: "vertical",
+    });
+    expect(unavailable.layout).toBe("gameplay-only");
+    expect(unavailable.fallbackNotice).toMatch(/not ruled out/);
   });
 });

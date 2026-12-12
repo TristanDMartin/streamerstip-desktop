@@ -84,6 +84,28 @@ export function recommendedGenerateLayout(input: {
   return input.hasReliableWebcam ? "floating-webcam" : "gameplay-only";
 }
 
+export function recommendedGenerateLayoutForDetection(input: {
+  detection: "detected" | "none" | "unavailable" | "uncertain";
+  orientation: "horizontal" | "vertical";
+}): { layout: GenerateLayoutId; fallbackNotice: string | null } {
+  if (input.orientation === "horizontal") {
+    return { layout: "horizontal-full", fallbackNotice: null };
+  }
+  if (input.detection === "detected") {
+    return { layout: "floating-webcam", fallbackNotice: null };
+  }
+  if (input.detection === "none") {
+    return { layout: "gameplay-only", fallbackNotice: null };
+  }
+  return {
+    layout: "gameplay-only",
+    fallbackNotice:
+      input.detection === "unavailable"
+        ? "Detection unavailable. Gameplay Only is a fallback; webcam was not ruled out."
+        : "Detection uncertain. Gameplay Only is a fallback; webcam was not ruled out.",
+  };
+}
+
 export function canonicalScannerLayout(
   layout: string,
 ): AssemblyLayout["layout"] | null {
