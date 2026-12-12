@@ -6,6 +6,7 @@ import {
   clipRelativePlayhead,
   clipReviewSuccessLooksLikeError,
   compositionPaneMountsPlayer,
+  editorNoteTone,
   compositionPreviewGeometry,
   compositionPreviewShowsPlayer,
   openCompositionReviewAfterManualClip,
@@ -111,6 +112,13 @@ describe("compositionPreview", () => {
     expect(
       clipReviewSuccessLooksLikeError(COMPOSITION_PREVIEW_UNAVAILABLE),
     ).toBe(true);
+    expect(editorNoteTone(COMPOSITION_REVIEW_OPENED)).toBe("info");
+    expect(
+      editorNoteTone(
+        "Composition layout set to floating. Preview and Generate share this spec.",
+      ),
+    ).toBe("info");
+    expect(editorNoteTone(COMPOSITION_PREVIEW_UNAVAILABLE)).toBe("error");
   });
 
   it("matches export spec geometry for Floating Webcam", () => {

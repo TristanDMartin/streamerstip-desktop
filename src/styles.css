@@ -1743,7 +1743,7 @@ textarea:focus,
   font-size: 12px;
 }
 
-.editor-note {
+.editor-note.is-error {
   color: var(--red);
 }
 

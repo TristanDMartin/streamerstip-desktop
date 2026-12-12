@@ -11,6 +11,15 @@ type CompositionCanvasProps = {
   spec: ExportCompositionSpec;
 };
 
+const SOURCE_EVENTS = [
+  "loadedmetadata",
+  "loadeddata",
+  "canplay",
+  "seeked",
+  "timeupdate",
+  "playing",
+] as const;
+
 export function CompositionCanvas({
   sourceRef,
   spec,
@@ -36,16 +45,51 @@ export function CompositionCanvas({
     canvas.width = plan.canvas.width;
     canvas.height = plan.canvas.height;
     let frame = 0;
-    const paint = () => {
+    let bound: HTMLVideoElement | null = null;
+    const paintNow = () => {
       const ctx = canvas.getContext("2d");
       const video = sourceRef.current;
       if (ctx && video) {
         paintLightweightComposition(ctx, video, plan);
       }
-      frame = requestAnimationFrame(paint);
     };
-    frame = requestAnimationFrame(paint);
-    return () => cancelAnimationFrame(frame);
+    const unbind = () => {
+      if (!bound) {
+        return;
+      }
+      for (const event of SOURCE_EVENTS) {
+        bound.removeEventListener(event, paintNow);
+      }
+      bound = null;
+    };
+    const bind = (video: HTMLVideoElement | null) => {
+      if (video === bound) {
+        return;
+      }
+      unbind();
+      bound = video;
+      if (!video) {
+        return;
+      }
+      for (const event of SOURCE_EVENTS) {
+        video.addEventListener(event, paintNow);
+      }
+      if (video.paused && video.readyState >= 2 && Number.isFinite(video.currentTime)) {
+        video.currentTime = video.currentTime;
+      }
+    };
+    const tick = () => {
+      bind(sourceRef.current);
+      paintNow();
+      frame = requestAnimationFrame(tick);
+    };
+    bind(sourceRef.current);
+    paintNow();
+    frame = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(frame);
+      unbind();
+    };
   }, [plan, sourceRef]);
   return (
     <canvas

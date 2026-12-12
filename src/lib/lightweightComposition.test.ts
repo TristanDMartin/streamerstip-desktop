@@ -4,6 +4,8 @@ import {
   buildExportCompositionSpec,
   defaultAssemblyLayout,
 } from "./exportCompositionSpec";
+import { applySafeStudioLayout } from "./studioLayout";
+import { previewAndRenderSpec } from "./generateComposition";
 import {
   LIGHTWEIGHT_COMPOSITION_MODE,
   VERTICAL_PREVIEW_CANVAS,
@@ -137,6 +139,24 @@ describe("lightweightComposition", () => {
     );
     expect(gameplay.webcam).toBeNull();
     expect(gameplay.encodes).toBe(false);
+  });
+
+  it("keeps extracted webcam after Gameplay Only then back to Floating", () => {
+    const withCrop = defaultAssemblyLayout({
+      layout: "floating",
+      facecam: "82.5,3.3333,15,20",
+      cameraShape: "circular",
+    });
+    const gameplay = applySafeStudioLayout(withCrop, "gameplay", true);
+    expect(
+      planLightweightComposition(previewAndRenderSpec(gameplay.settings)).webcam,
+    ).toBeNull();
+    const floating = applySafeStudioLayout(gameplay.settings, "floating", true);
+    const plan = planLightweightComposition(
+      previewAndRenderSpec(floating.settings),
+    );
+    expect(plan.layout).toBe("floating");
+    expect(plan.webcam?.extractsSourcePixels).toBe(true);
   });
 
   it("paints gameplay then circular-clipped webcam pixels", () => {

@@ -67,14 +67,31 @@ export function layoutNeedsFacecam(layout: AssemblyLayout["layout"]): boolean {
   return ["gaming", "gameplay-heavy", "balanced", "floating"].includes(layout);
 }
 
+const GAMEPLAY_ONLY_CROP = "0,0,100,100";
+
+export function resolvePersistedWebcamCrop(
+  compositionCrop: string,
+  recordingCrop = "",
+): string {
+  return validStoredCrop(compositionCrop) || validStoredCrop(recordingCrop) || "";
+}
+
 export function applySafeStudioLayout(
   composition: AssemblyLayout,
   nextLayout: AssemblyLayout["layout"],
-  hasFacecamEvidence: boolean,
-): { settings: AssemblyLayout; note: string; canGenerate: boolean } {
-  const storedCrop = validStoredCrop(composition.facecam);
-  const hasCrop = Boolean(storedCrop) && hasFacecamEvidence;
-  if (layoutNeedsFacecam(nextLayout) && !hasCrop) {
+  _hasFacecamEvidence: boolean,
+  recordingCrop = "",
+): {
+  settings: AssemblyLayout;
+  note: string;
+  tone: "info" | "error";
+  canGenerate: boolean;
+} {
+  const storedCrop = resolvePersistedWebcamCrop(
+    composition.facecam,
+    recordingCrop,
+  );
+  if (layoutNeedsFacecam(nextLayout) && !storedCrop) {
     return {
       settings: {
         ...composition,
@@ -85,6 +102,7 @@ export function applySafeStudioLayout(
           : "",
       },
       note: WEBCAM_MISSING_PROMPT,
+      tone: "error",
       canGenerate: false,
     };
   }
@@ -93,10 +111,11 @@ export function applySafeStudioLayout(
       settings: {
         ...composition,
         layout: nextLayout,
-        facecam: nextLayout === "gameplay" ? "" : composition.facecam,
-        gameplay: nextLayout === "gameplay" ? "0,0,100,100" : composition.gameplay,
+        facecam: storedCrop || composition.facecam,
+        gameplay: nextLayout === "gameplay" ? GAMEPLAY_ONLY_CROP : composition.gameplay,
       },
       note: `Composition layout set to ${nextLayout}. Preview and Generate share this spec.`,
+      tone: "info",
       canGenerate: true,
     };
   }
@@ -104,16 +123,19 @@ export function applySafeStudioLayout(
     settings: {
       ...composition,
       layout: nextLayout,
-      facecam: storedCrop ?? "",
-      gameplay: composition.gameplay && composition.gameplay !== "0,0,100,70"
-        ? composition.gameplay
-        : "",
+      facecam: storedCrop,
+      gameplay:
+        composition.gameplay === GAMEPLAY_ONLY_CROP ||
+        composition.gameplay === "0,0,100,70"
+          ? ""
+          : composition.gameplay,
       cameraSize: composition.cameraSize || 35,
       cameraX: composition.cameraX || 92,
       cameraY: composition.cameraY || 8,
       cameraShape: nextLayout === "floating" ? "circular" : composition.cameraShape,
     },
     note: `Composition layout set to ${nextLayout}. Preview and Generate share this spec.`,
+    tone: "info",
     canGenerate: true,
   };
 }

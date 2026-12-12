@@ -58,6 +58,36 @@ describe("studioLayout", () => {
     expect(actual.settings.layout).toBe("balanced");
     expect(actual.settings.facecam).toBe("75,0,25,25");
     expect(actual.canGenerate).toBe(true);
+    expect(actual.tone).toBe("info");
+  });
+
+  it("keeps recording webcam geometry when switching Gameplay Only then Floating", () => {
+    const floating = applySafeStudioLayout(
+      { ...base, layout: "floating", facecam: "82.5,3.3333,15,20" },
+      "floating",
+      true,
+    );
+    const gameplay = applySafeStudioLayout(floating.settings, "gameplay", true);
+    expect(gameplay.settings.layout).toBe("gameplay");
+    expect(gameplay.settings.facecam).toBe("82.5,3.3333,15,20");
+    expect(gameplay.tone).toBe("info");
+    const back = applySafeStudioLayout(gameplay.settings, "floating", true);
+    expect(back.settings.layout).toBe("floating");
+    expect(back.settings.facecam).toBe("82.5,3.3333,15,20");
+    expect(back.canGenerate).toBe(true);
+    expect(back.tone).toBe("info");
+    expect(back.note).not.toBe(WEBCAM_MISSING_PROMPT);
+  });
+
+  it("restores recording-level crop when composition facecam was cleared", () => {
+    const actual = applySafeStudioLayout(
+      { ...base, layout: "gameplay", facecam: "" },
+      "floating",
+      true,
+      "82.5,3.3333,15,20",
+    );
+    expect(actual.settings.facecam).toBe("82.5,3.3333,15,20");
+    expect(actual.tone).toBe("info");
   });
 
   it("fills gameplay in the vertical pane instead of panning to the webcam", () => {

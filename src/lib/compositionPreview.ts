@@ -126,6 +126,32 @@ export function clipReviewSuccessLooksLikeError(note: string): boolean {
   );
 }
 
+export function editorNoteTone(note: string): "info" | "error" {
+  if (!note.trim() || note === COMPOSITION_REVIEW_OPENED) {
+    return "info";
+  }
+  if (clipReviewSuccessLooksLikeError(note)) {
+    return "error";
+  }
+  const lower = note.toLowerCase();
+  if (lower.startsWith("composition layout set to")) {
+    return "info";
+  }
+  if (
+    lower.includes("missing") ||
+    lower.includes("failed") ||
+    lower.includes("refused") ||
+    lower.includes("could not") ||
+    lower.includes("unavailable") ||
+    lower.includes("does not match") ||
+    lower.includes("forbidden") ||
+    lower.includes("blocked")
+  ) {
+    return "error";
+  }
+  return "info";
+}
+
 export function compositionPreviewGeometry(
   spec: ExportCompositionSpec,
 ): CompositionPreviewGeometry {

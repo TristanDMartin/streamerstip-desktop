@@ -74,6 +74,7 @@ import {
 import {
   COMPOSITION_PREVIEW_UNAVAILABLE,
   compositionPaneMountsPlayer,
+  editorNoteTone,
   openCompositionReviewAfterManualClip,
   resolveCompositionPreviewMount,
 } from "../lib/compositionPreview";
@@ -464,10 +465,11 @@ export function EditorBoard({
     if (!clipReviewActive || !selected) {
       return;
     }
-    const next = compositionPreview.kind === "player" ? compositionPreview.playheadMs : playhead;
-    if (next !== playhead) {
-      setPlayhead(next);
-    }
+    const next =
+      compositionPreview.kind === "player"
+        ? compositionPreview.playheadMs
+        : selected.timelineInMs;
+    seek(next);
   }, [clipReviewActive, selected?.clipId]);
   // Sticky forbidden-oversized cancel: no preview/proxy restart at all.
   const stickyRestartForbidden = Boolean(
@@ -1099,9 +1101,10 @@ export function EditorBoard({
   const realCaption =
     caption && !isPlaceholderCaption(caption.text) ? caption : null;
   const hasOverlayContent = (sequence.editor.overlayText.trim().length ?? 0) > 0;
+  const recordingWebcamCrop = media?.webcamGeometry?.crop ?? "";
   const hasFacecamEvidence = Boolean(
     validStoredCrop(composition.facecam) ||
-      validStoredCrop(media?.webcamGeometry?.crop ?? "") ||
+      validStoredCrop(recordingWebcamCrop) ||
       composition.cameraSource,
   );
 
@@ -1526,6 +1529,7 @@ export function EditorBoard({
                                 composition,
                                 nextLayout,
                                 hasFacecamEvidence,
+                                recordingWebcamCrop,
                               );
                               setComposition(result.settings);
                               setNote(result.note);
@@ -1677,6 +1681,7 @@ export function EditorBoard({
                               composition,
                               preset.layout,
                               hasFacecamEvidence,
+                              recordingWebcamCrop,
                             );
                             setComposition(applied.settings);
                             setNote(applied.note);
@@ -2174,11 +2179,16 @@ export function EditorBoard({
                   {importProgressPct > 0 ? ` ${importProgressPct}%` : ""}
                 </p>
               ) : failedImportJob ? (
-                <p className="editor-note" data-testid="editor-import-error">
+                <p className="editor-note is-error" data-testid="editor-import-error">
                   Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
                 </p>
               ) : note ? (
-                <p className="editor-note">{note}</p>
+                <p
+                  className={editorNoteTone(note) === "error" ? "editor-note is-error" : "editor-note"}
+                  data-testid="editor-status-note"
+                >
+                  {note}
+                </p>
               ) : null}
               {SHOW_ADVANCED_EDITOR ? (
                 <details className="editor-inspector fidelity-advanced">
@@ -2317,11 +2327,16 @@ export function EditorBoard({
                   {importProgressPct > 0 ? ` ${importProgressPct}%` : ""}
                 </p>
               ) : failedImportJob ? (
-                <p className="editor-note" data-testid="editor-import-error">
+                <p className="editor-note is-error" data-testid="editor-import-error">
                   Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
                 </p>
               ) : note ? (
-                <p className="editor-note">{note}</p>
+                <p
+                  className={editorNoteTone(note) === "error" ? "editor-note is-error" : "editor-note"}
+                  data-testid="editor-status-note"
+                >
+                  {note}
+                </p>
               ) : null}
               <div className="recording-review-actions" data-testid="recording-review-actions">
                 <button
@@ -2530,7 +2545,14 @@ export function EditorBoard({
         </label>
       </div>
       </details>
-      {note ? <p className="editor-note">{note}</p> : null}
+      {note ? (
+        <p
+          className={editorNoteTone(note) === "error" ? "editor-note is-error" : "editor-note"}
+          data-testid="editor-status-note"
+        >
+          {note}
+        </p>
+      ) : null}
       <div className="editor-tools">
         <label className="timeline-scrubber">
           Playhead <output>{timecode(playhead)}</output>
