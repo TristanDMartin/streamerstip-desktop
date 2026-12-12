@@ -4,6 +4,9 @@ import type { CompositionSegment } from "./timelineCompositionPlayback";
 export const COMPOSITION_PREVIEW_UNAVAILABLE =
   "Composition preview cannot mount. Source playback is unavailable — check loopback /v/ or Prepare playback.";
 
+export const COMPOSITION_REVIEW_OPENED =
+  "Manual clip saved. Composition review is open.";
+
 export type ClipPlayheadRange = {
   timelineInMs: number;
   sourceInMs: number;
@@ -100,6 +103,26 @@ export function compositionPaneMountsPlayer(input: {
     input.clipReviewActive &&
     input.hasSourcePlaybackMount &&
     input.trackVisible
+  );
+}
+
+export function openCompositionReviewAfterManualClip(clipId: string): {
+  selectedId: string;
+  studioTool: "layouts";
+  note: string;
+} {
+  return {
+    selectedId: clipId,
+    studioTool: "layouts",
+    note: COMPOSITION_REVIEW_OPENED,
+  };
+}
+
+export function clipReviewSuccessLooksLikeError(note: string): boolean {
+  const lower = note.toLowerCase();
+  return (
+    lower.includes("select the clip on the timeline") ||
+    note === COMPOSITION_PREVIEW_UNAVAILABLE
   );
 }
 

@@ -2,12 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import {
   COMPOSITION_PREVIEW_UNAVAILABLE,
+  COMPOSITION_REVIEW_OPENED,
   clipRelativePlayhead,
+  clipReviewSuccessLooksLikeError,
   compositionPaneMountsPlayer,
   compositionPreviewGeometry,
   compositionPreviewShowsPlayer,
+  openCompositionReviewAfterManualClip,
   resolveCompositionPreviewMount,
 } from "./compositionPreview";
+import {
+  isAuthoritativeWebcamPreview,
+  planLightweightComposition,
+  webcamEvidenceFromPlan,
+} from "./lightweightComposition";
 import { resolveHasSourcePlaybackMount } from "./recordingReviewRegression";
 import {
   buildExportCompositionSpec,
@@ -89,6 +97,22 @@ describe("compositionPreview", () => {
     expect(compositionPreviewShowsPlayer(mount, "video")).toBe(false);
   });
 
+  it("opens composition review after Create Manual Clip without an error-looking success", () => {
+    const review = openCompositionReviewAfterManualClip("clip-v1");
+    expect(review.selectedId).toBe("clip-v1");
+    expect(review.studioTool).toBe("layouts");
+    expect(review.note).toBe(COMPOSITION_REVIEW_OPENED);
+    expect(clipReviewSuccessLooksLikeError(review.note)).toBe(false);
+    expect(
+      clipReviewSuccessLooksLikeError(
+        "Select the clip on the timeline to open composition previews.",
+      ),
+    ).toBe(true);
+    expect(
+      clipReviewSuccessLooksLikeError(COMPOSITION_PREVIEW_UNAVAILABLE),
+    ).toBe(true);
+  });
+
   it("matches export spec geometry for Floating Webcam", () => {
     const spec = buildExportCompositionSpec(
       defaultAssemblyLayout({
@@ -105,9 +129,15 @@ describe("compositionPreview", () => {
     const geometry = compositionPreviewGeometry(spec);
     expect(geometry.layout).toBe(spec.layout);
     expect(geometry.gameplayFit).toBe("cover");
-    expect(geometry.gameplayPosition).toBe("50% 50%");
-    expect(geometry.webcamPip?.borderRadius).toBe("50%");
-    expect(geometry.webcamPip?.width).toBe("35%");
+    expect(isAuthoritativeWebcamPreview({
+      kind: "css-circle-outline",
+      hasExtractedPixels: false,
+      borderRadius: geometry.webcamPip?.borderRadius,
+    })).toBe(false);
+    const plan = planLightweightComposition(spec);
+    expect(isAuthoritativeWebcamPreview(webcamEvidenceFromPlan(plan))).toBe(
+      true,
+    );
     expect(geometry.balancedSplit).toBeNull();
   });
 

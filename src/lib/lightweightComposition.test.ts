@@ -1,0 +1,169 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  buildExportCompositionSpec,
+  defaultAssemblyLayout,
+} from "./exportCompositionSpec";
+import {
+  LIGHTWEIGHT_COMPOSITION_MODE,
+  VERTICAL_PREVIEW_CANVAS,
+  coverSampleRect,
+  cssCircleOutlineCountsAsWebcam,
+  isAuthoritativeWebcamPreview,
+  isRectInsideCanvas,
+  paintLightweightComposition,
+  planLightweightComposition,
+  squareExpandContain,
+  webcamEvidenceFromPlan,
+} from "./lightweightComposition";
+
+const tombFloating = () =>
+  buildExportCompositionSpec(
+    defaultAssemblyLayout({
+      layout: "floating",
+      facecam: "82.5,3.3333,15,20",
+      cameraSize: 35,
+      cameraX: 92,
+      cameraY: 8,
+      cameraShape: "circular",
+    }),
+  );
+
+describe("lightweightComposition", () => {
+  it("fails an empty CSS circle as webcam", () => {
+    expect(cssCircleOutlineCountsAsWebcam()).toBe(false);
+    expect(
+      isAuthoritativeWebcamPreview({
+        kind: "css-circle-outline",
+        hasExtractedPixels: false,
+        borderRadius: "50%",
+      }),
+    ).toBe(false);
+    const rejectedLivePip = {
+      x: 0.745 * 1080,
+      y: 0,
+      width: 0.35 * 1080,
+      height: 0.35 * 1080,
+    };
+    expect(
+      isRectInsideCanvas(rejectedLivePip, VERTICAL_PREVIEW_CANVAS),
+    ).toBe(false);
+  });
+
+  it("extracts source-space webcam pixels with a circular mask inside the canvas", () => {
+    const spec = tombFloating();
+    const plan = planLightweightComposition(spec);
+    expect(plan.mode).toBe(LIGHTWEIGHT_COMPOSITION_MODE);
+    expect(plan.encodes).toBe(false);
+    expect(plan.previewKind).toBe("canvas-extract");
+    expect(plan.previewKind).not.toBe("css-circle-outline");
+    expect(plan.webcam?.extractsSourcePixels).toBe(true);
+    expect(plan.webcam?.mask).toBe("circular");
+    expect(plan.webcam?.transparentExterior).toBe(true);
+    expect(plan.webcam).not.toBeNull();
+    expect(
+      isRectInsideCanvas(plan.webcam!.dest, plan.canvas),
+    ).toBe(true);
+    expect(isAuthoritativeWebcamPreview(webcamEvidenceFromPlan(plan))).toBe(
+      true,
+    );
+    const square = squareExpandContain({
+      x: 0.825,
+      y: 0.033333,
+      width: 0.15,
+      height: 0.2,
+    });
+    expect(square.width).toBeCloseTo(0.15, 4);
+    expect(square.height).toBeCloseTo(0.2667, 3);
+    expect(square.y).toBeCloseTo(0, 3);
+    expect(plan.webcam?.source.width).toBeCloseTo(square.width, 4);
+    expect(plan.webcam?.source.height).toBeCloseTo(square.height, 3);
+  });
+
+  it("reframes gameplay instead of stuffing 16:9 into 9:16", () => {
+    const full = { x: 0, y: 0, width: 1920, height: 1080 };
+    const dest = {
+      x: 0,
+      y: 0,
+      width: VERTICAL_PREVIEW_CANVAS.width,
+      height: VERTICAL_PREVIEW_CANVAS.height,
+    };
+    const sample = coverSampleRect(full, dest);
+    expect(sample.width).toBeCloseTo(1080 * (1080 / 1920), 4);
+    expect(sample.height).toBe(1080);
+    expect(sample.width).toBeLessThan(1920);
+    const spec = tombFloating();
+    const plan = planLightweightComposition(spec);
+    expect(plan.gameplay.source.width).toBeLessThan(1);
+    expect(plan.gameplay.dest.height / plan.gameplay.dest.width).toBeCloseTo(
+      16 / 9,
+      4,
+    );
+  });
+
+  it("updates pip position and layout from the Director spec without encoding", () => {
+    const floating = planLightweightComposition(tombFloating());
+    const moved = planLightweightComposition(
+      buildExportCompositionSpec(
+        defaultAssemblyLayout({
+          layout: "floating",
+          facecam: "82.5,3.3333,15,20",
+          cameraSize: 35,
+          cameraX: 20,
+          cameraY: 80,
+          cameraShape: "circular",
+        }),
+      ),
+    );
+    expect(moved.encodes).toBe(false);
+    expect(moved.webcam?.dest.x).not.toEqual(floating.webcam?.dest.x);
+    expect(moved.webcam?.dest.y).not.toEqual(floating.webcam?.dest.y);
+    expect(isRectInsideCanvas(moved.webcam!.dest, moved.canvas)).toBe(true);
+    const balanced = planLightweightComposition(
+      buildExportCompositionSpec(
+        defaultAssemblyLayout({
+          layout: "balanced",
+          facecam: "82.5,3.3333,15,20",
+        }),
+      ),
+    );
+    expect(balanced.layout).toBe("balanced");
+    expect(balanced.gameplay.dest.y).toBeGreaterThan(0);
+    expect(balanced.webcam?.dest.y).toBe(0);
+    const gameplay = planLightweightComposition(
+      buildExportCompositionSpec(
+        defaultAssemblyLayout({ layout: "gameplay" }),
+      ),
+    );
+    expect(gameplay.webcam).toBeNull();
+    expect(gameplay.encodes).toBe(false);
+  });
+
+  it("paints gameplay then circular-clipped webcam pixels", () => {
+    const calls: string[] = [];
+    const ctx = {
+      save: () => calls.push("save"),
+      restore: () => calls.push("restore"),
+      beginPath: () => calls.push("beginPath"),
+      closePath: () => calls.push("closePath"),
+      arc: () => calls.push("arc"),
+      clip: () => calls.push("clip"),
+      clearRect: () => calls.push("clearRect"),
+      drawImage: () => calls.push("drawImage"),
+    } as unknown as CanvasRenderingContext2D;
+    const video = { videoWidth: 1920, videoHeight: 1080 };
+    paintLightweightComposition(
+      ctx,
+      video as HTMLVideoElement,
+      planLightweightComposition(tombFloating()),
+    );
+    expect(calls[0]).toBe("clearRect");
+    expect(calls.filter((call) => call === "drawImage")).toHaveLength(2);
+    expect(calls).toContain("arc");
+    expect(calls).toContain("clip");
+    const clipAt = calls.indexOf("clip");
+    const secondDraw = calls.lastIndexOf("drawImage");
+    expect(clipAt).toBeGreaterThan(-1);
+    expect(secondDraw).toBeGreaterThan(clipAt);
+  });
+});

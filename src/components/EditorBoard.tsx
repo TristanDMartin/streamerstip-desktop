@@ -16,6 +16,7 @@ import {
   sourceMsToPreviewTimeSec,
 } from "../lib/previewWindow";
 import { CompatibleVideo } from "./CompatibleVideo";
+import { CompositionCanvas } from "./CompositionCanvas";
 import { TippyMascot } from "./TippyMascot";
 import { Waveform } from "./Waveform";
 import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
@@ -73,7 +74,7 @@ import {
 import {
   COMPOSITION_PREVIEW_UNAVAILABLE,
   compositionPaneMountsPlayer,
-  compositionPreviewGeometry,
+  openCompositionReviewAfterManualClip,
   resolveCompositionPreviewMount,
 } from "../lib/compositionPreview";
 import { prepareGenerate, previewAndRenderSpec } from "../lib/generateComposition";
@@ -140,7 +141,6 @@ export function EditorBoard({
     ) ?? null;
   const media = project.media[0] ?? null;
   const videoRef = useRef<HTMLVideoElement>(null);
-  const verticalVideoRef = useRef<HTMLVideoElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
@@ -460,7 +460,6 @@ export function EditorBoard({
     selectedClip: selected,
   });
   const exportSpec = previewAndRenderSpec(composition);
-  const previewGeometry = compositionPreviewGeometry(exportSpec);
   useEffect(() => {
     if (!clipReviewActive || !selected) {
       return;
@@ -595,32 +594,23 @@ export function EditorBoard({
 
   function pausePlaybackClock() {
     videoRef.current?.pause();
-    verticalVideoRef.current?.pause();
     cancelAnimationFrame(playbackFrame.current);
     setIsPlaying(false);
   }
 
-  function syncFollowerVideo(sourceSec: number, playing: boolean, force = false) {
-    const follower = verticalVideoRef.current;
-    if (!follower) return;
-    follower.muted = true;
-    const delta = Math.abs(follower.currentTime - sourceSec);
-    if (force || delta > 0.03) {
-      follower.currentTime = Math.max(0, sourceSec);
-    }
-    if (playing && follower.paused) {
-      void follower.play().catch(() => undefined);
-    } else if (!playing && !follower.paused) {
-      follower.pause();
-    }
-  }
-
   function applySharedClock(sourceSec: number, playing: boolean) {
     const master = videoRef.current;
-    if (master && Math.abs(master.currentTime - sourceSec) > 0.01) {
+    if (!master) {
+      return;
+    }
+    if (Math.abs(master.currentTime - sourceSec) > 0.01) {
       master.currentTime = Math.max(0, sourceSec);
     }
-    syncFollowerVideo(sourceSec, playing, true);
+    if (playing && master.paused) {
+      void master.play().catch(() => undefined);
+    } else if (!playing && !master.paused) {
+      master.pause();
+    }
   }
 
   async function run(edit: TimelineEdit) {
@@ -641,6 +631,27 @@ export function EditorBoard({
     savingTrim.current = true;
     void run({ op: "trim", clipId: selected.clipId, startMs, endMs })
       .finally(() => { savingTrim.current = false; });
+  }
+
+  function saveManualClip() {
+    const gameplay =
+      primaryClips.find((clip) => clip.track === "v1") ?? selected;
+    if (!gameplay) {
+      setNote("Import finished playback before creating a manual clip.");
+      return;
+    }
+    const review = openCompositionReviewAfterManualClip(gameplay.clipId);
+    setSelectedId(review.selectedId);
+    selectStudioTool(review.studioTool);
+    void run({
+      op: "trim",
+      clipId: gameplay.clipId,
+      startMs: trimStart,
+      endMs: trimEnd,
+    })
+      .then(() => run({ op: "save_version" }))
+      .then(() => setNote(review.note))
+      .catch((err: unknown) => setNote(String(err)));
   }
 
   function trimSelectedAtPlayhead() {
@@ -743,11 +754,9 @@ export function EditorBoard({
     const tick = () => {
       if (video.paused || video.ended) {
         setIsPlaying(false);
-        syncFollowerVideo(video.currentTime, false, true);
         return;
       }
       syncFrame.current(video);
-      syncFollowerVideo(video.currentTime, true);
       playbackFrame.current = requestAnimationFrame(tick);
     };
     playbackFrame.current = requestAnimationFrame(tick);
@@ -770,7 +779,6 @@ export function EditorBoard({
       return segment;
     }
     videoRef.current?.pause();
-    verticalVideoRef.current?.pause();
     return segment;
   }
 
@@ -791,7 +799,6 @@ export function EditorBoard({
       }
       if (segment.kind === "video" && videoRef.current && !videoRef.current.paused) {
         syncFrame.current(videoRef.current);
-        syncFollowerVideo(videoRef.current.currentTime, true);
       }
       playbackFrame.current = requestAnimationFrame(tick);
     };
@@ -971,7 +978,6 @@ export function EditorBoard({
     const segment = resolveCompositionAt(clips, next);
     if (segment.kind !== "video" && segment.kind !== "audio") {
       videoRef.current?.pause();
-      verticalVideoRef.current?.pause();
       return;
     }
     const sourceMs = segment.sourceMs;
@@ -1314,21 +1320,14 @@ export function EditorBoard({
               onPause={() => {
                 cancelAnimationFrame(playbackFrame.current);
                 setIsPlaying(false);
-                syncFollowerVideo(videoRef.current?.currentTime ?? 0, false);
               }}
               onEnded={() => pausePlaybackClock()}
               onSeeked={(event) => {
                 syncPlayback(event.currentTarget);
-                syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
               }}
               onClick={togglePlay}
               onError={() => setPlaybackElementFailed(true)}
             />
-            {clipReviewActive && compositionPreview.kind === "error" ? (
-              <div className="edit-preview-vertical-idle" data-testid="editor-composition-error">
-                <p className="empty" data-testid="editor-empty-composition">{compositionPreview.message}</p>
-              </div>
-            ) : null}
           </>
         ) : media && hasSourcePlaybackMount && !trackFlags.v1.visible && primaryClips.length === 0 ? (
           <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
@@ -1392,82 +1391,20 @@ export function EditorBoard({
                   </div>
                   {clipReviewActive ? (
                   <div className={`edit-preview-pane vertical${canvasAspect === "9:16" ? " is-canvas" : ""}`}>
-                    <div className="preview-frame-v" data-testid="clip-composition-preview" data-layout={previewGeometry.layout}>
+                    <div
+                      className="preview-frame-v"
+                      data-testid="clip-composition-preview"
+                      data-layout={exportSpec.layout}
+                    >
                       {clipReviewActive && compositionPreview.kind === "error" ? (
                         <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
                           <p className="empty">{compositionPreview.message}</p>
                         </div>
                       ) : compositionMountsPlayer && media ? (
-                          <>
-                          <CompatibleVideo
-                            ref={verticalVideoRef}
-                            sourcePath={previewSourcePath}
-                            previewOrigin={previewOrigin}
-                            dataDir={dataDir}
-                            className={`editor-video vertical-composition layout-${composition.layout}`}
-                            data-testid="editor-vertical-preview"
-                            preload="none"
-                            muted
-                            src={preview}
-                            style={{
-                              objectFit: previewGeometry.gameplayFit,
-                              objectPosition: previewGeometry.gameplayPosition,
-                            }}
-                            onLoadedMetadata={(event) => {
-                              const sourceSec = event.currentTarget.currentTime;
-                              syncFollowerVideo(
-                                videoRef.current?.currentTime ?? sourceSec,
-                                isPlaying,
-                                true,
-                              );
-                            }}
-                          />
-                          {previewGeometry.webcamPip ? (
-                            <div
-                              className="composition-webcam-pip"
-                              data-testid="composition-webcam-pip"
-                              style={{
-                                left: previewGeometry.webcamPip.left,
-                                top: previewGeometry.webcamPip.top,
-                                width: previewGeometry.webcamPip.width,
-                                borderRadius: previewGeometry.webcamPip.borderRadius,
-                              }}
-                            >
-                              <div
-                                className="composition-webcam-frame"
-                                style={{
-                                  width: previewGeometry.webcamPip.frameWidth,
-                                  height: previewGeometry.webcamPip.frameHeight,
-                                }}
-                              >
-                                <CompatibleVideo
-                                  sourcePath={previewSourcePath}
-                                  previewOrigin={previewOrigin}
-                                  dataDir={dataDir}
-                                  className="composition-webcam-video"
-                                  muted
-                                  preload="none"
-                                  src={preview}
-                                  style={{
-                                    width: previewGeometry.webcamPip.videoWidth,
-                                    height: previewGeometry.webcamPip.videoHeight,
-                                    left: previewGeometry.webcamPip.videoLeft,
-                                    top: previewGeometry.webcamPip.videoTop,
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          ) : null}
-                          {previewGeometry.balancedSplit ? (
-                            <div
-                              className="composition-balanced-guide"
-                              data-testid="composition-balanced-guide"
-                              style={{
-                                gridTemplateRows: `${previewGeometry.balancedSplit.webcamShare}fr ${previewGeometry.balancedSplit.gameplayShare}fr`,
-                              }}
-                            />
-                          ) : null}
-                          </>
+                        <CompositionCanvas
+                          sourceRef={videoRef}
+                          spec={exportSpec}
+                        />
                       ) : (
                         <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
                           <p className="empty">
@@ -1481,7 +1418,7 @@ export function EditorBoard({
                   </div>
                   ) : (
                     <p className="recording-review-hint empty" data-testid="recording-review-hint">
-                      Composition previews open when you select a clip to review.
+                      Create a manual clip to open composition review.
                     </p>
                   )}
                 </div>
@@ -1685,27 +1622,7 @@ export function EditorBoard({
                         data-testid="create-manual-clip"
                         disabled={!media?.probe || sourceDuration < 40 || trimEnd - trimStart < 40}
                         title="Save the current in/out range as a clip on the timeline"
-                        onClick={() => {
-                          const gameplay =
-                            primaryClips.find((clip) => clip.track === "v1") ?? selected;
-                          if (!gameplay) {
-                            setNote("Import finished playback before creating a manual clip.");
-                            return;
-                          }
-                          setSelectedId(gameplay.clipId);
-                          void run({
-                            op: "trim",
-                            clipId: gameplay.clipId,
-                            startMs: trimStart,
-                            endMs: trimEnd,
-                          })
-                            .then(() => run({ op: "save_version" }))
-                            .then(() => {
-                              setNote(
-                                "Manual clip saved. Composition previews are available while the clip stays selected.",
-                              );
-                            });
-                        }}
+                        onClick={saveManualClip}
                       >
                         <strong>Create Manual Clip</strong>
                         <span>Uses the source in/out range — not AI analysis.</span>
@@ -2412,28 +2329,7 @@ export function EditorBoard({
                   className="primary"
                   data-testid="create-manual-clip"
                   disabled={!media?.probe || sourceDuration < 40 || trimEnd - trimStart < 40}
-                  onClick={() => {
-                    const gameplay =
-                      primaryClips.find((clip) => clip.track === "v1") ?? selected;
-                    if (!gameplay) {
-                      setNote("Import finished playback before creating a manual clip.");
-                      return;
-                    }
-                    setSelectedId(gameplay.clipId);
-                    void run({
-                      op: "trim",
-                      clipId: gameplay.clipId,
-                      startMs: trimStart,
-                      endMs: trimEnd,
-                    })
-                      .then(() => run({ op: "save_version" }))
-                      .then(() => {
-                        setNote(
-                          "Manual clip saved. Select the clip on the timeline to open composition previews.",
-                        );
-                      })
-                      .catch((err: unknown) => setNote(String(err)));
-                  }}
+                  onClick={saveManualClip}
                 >
                   Create Manual Clip
                 </button>

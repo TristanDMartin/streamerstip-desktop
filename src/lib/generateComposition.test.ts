@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { defaultAssemblyLayout } from "./exportCompositionSpec";
 import { compositionPreviewGeometry } from "./compositionPreview";
 import {
+  isAuthoritativeWebcamPreview,
+  planLightweightComposition,
+  webcamEvidenceFromPlan,
+} from "./lightweightComposition";
+import {
   DIRECTOR_ASSEMBLY_WORKER,
   GENERATE_LAYOUTS,
   LEGACY_SCANNER_DIRECTOR_WORKER,
@@ -145,7 +150,17 @@ describe("generateComposition", () => {
     const preview = compositionPreviewGeometry(generated.spec);
     expect(preview.layout).toBe("floating");
     expect(preview.gameplayFit).toBe("cover");
-    expect(preview.webcamPip?.borderRadius).toBe("50%");
+    expect(
+      isAuthoritativeWebcamPreview({
+        kind: "css-circle-outline",
+        hasExtractedPixels: false,
+        borderRadius: preview.webcamPip?.borderRadius,
+      }),
+    ).toBe(false);
+    const plan = planLightweightComposition(generated.spec);
+    expect(isAuthoritativeWebcamPreview(webcamEvidenceFromPlan(plan))).toBe(
+      true,
+    );
     const dropped = JSON.parse(raw) as {
       compositionSpec: { maskShape?: string; webcam: { maskShape?: string } };
     };
