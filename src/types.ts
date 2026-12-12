@@ -359,6 +359,7 @@ export interface AppMeta {
   canonicalIntelligence?: CanonicalIntelligenceReadiness;
   guardSimulateEnabled?: boolean;
   t1Automation?: boolean;
+  hostPlatform?: string;
 }
 
 export interface TippyEvent {

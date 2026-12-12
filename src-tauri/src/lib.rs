@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Url, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::account::LocalAccount;
@@ -63,6 +63,7 @@ struct AppMeta {
     guard_simulate_enabled: bool,
     /// True when TIPPY_T1_AUTOMATION enables idle Preview automation helpers.
     t1_automation: bool,
+    host_platform: String,
 }
 
 #[tauri::command]
@@ -97,6 +98,7 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
             std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
             Ok("1") | Ok("true") | Ok("TRUE")
         ),
+        host_platform: std::env::consts::OS.to_string(),
     }
 }
 
@@ -1013,6 +1015,95 @@ fn write_canonical_preflight(dir: &Path, state: &AppState) {
     }
 }
 
+fn bundled_index_navigate_url(app: &AppHandle) -> Result<tauri::Url, String> {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Ok(current) = window.url() {
+            if current.scheme() == "tauri" {
+                return tauri::Url::parse("tauri://localhost/index.html").map_err(|err| err.to_string());
+            }
+            if current.host_str() == Some("tauri.localhost") {
+                let mut index = current;
+                index.set_path("/index.html");
+                index.set_query(None);
+                index.set_fragment(None);
+                return Ok(index);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return tauri::Url::parse("tauri://localhost/index.html").map_err(|err| err.to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::Url::parse("http://tauri.localhost/index.html").map_err(|err| err.to_string())
+    }
+}
+
+fn log_main_webview_document_url(app: &AppHandle, log_path: &Path) {
+    let Some(window) = app.get_webview_window("main") else {
+        log::log_line(log_path, "warn", "main webview missing at startup");
+        return;
+    };
+    let Ok(url) = window.url() else {
+        log::log_line(log_path, "warn", "main webview document URL unavailable at startup");
+        return;
+    };
+    let url_text = url.to_string();
+    log::log_line(
+        log_path,
+        "info",
+        &format!("main webview document URL: {url_text}"),
+    );
+    let dev_server = url_text.contains("localhost:1420") || url_text.contains("127.0.0.1:1420");
+    if dev_server {
+        log::log_line(
+            log_path,
+            "error",
+            "main webview is on Vite devUrl but no dev server was detected at startup. \
+             Rebuild with embedded frontend: npm run build && cargo build --features custom-protocol \
+             (custom-protocol is default). A blank white window means the JS bundle never loaded.",
+        );
+        #[cfg(feature = "custom-protocol")]
+        {
+            match bundled_index_navigate_url(app) {
+                Ok(index_url) => {
+                    log::log_line(
+                        log_path,
+                        "info",
+                        &format!("navigating main webview to bundled index ({index_url})"),
+                    );
+                    if let Err(err) = window.navigate(index_url) {
+                        log::log_line(
+                            log_path,
+                            "error",
+                            &format!("failed to navigate main webview to bundled index.html: {err}"),
+                        );
+                    } else {
+                        log::log_line(log_path, "info", "main webview navigated to bundled index.html");
+                    }
+                }
+                Err(err) => log::log_line(
+                    log_path,
+                    "error",
+                    &format!("could not resolve bundled index URL for navigate: {err}"),
+                ),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod launch_regression {
+    #[test]
+    fn default_features_enable_custom_protocol_embed() {
+        assert!(
+            cfg!(feature = "custom-protocol"),
+            "debug/packaged launches must embed dist (no Vite on :1420)"
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1447,6 +1538,7 @@ pub fn run() {
                     }
                 });
             }
+            log_main_webview_document_url(app.handle(), &state.log_path);
             app.manage(state);
             Ok(())
         })

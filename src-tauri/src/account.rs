@@ -4,7 +4,13 @@ use std::path::Path;
 use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
 
-pub const IDENTITY_LABEL: &str = "Signed in on this PC";
+pub fn identity_label() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "Signed in on this Mac",
+        "linux" => "Signed in on this device",
+        _ => "Signed in on this PC",
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -19,7 +25,7 @@ impl LocalAccount {
         Self {
             owner_id: format!("owner_{}", uuid::Uuid::new_v4().simple()),
             status: "waiting_for_identity_contract".into(),
-            label: IDENTITY_LABEL.into(),
+            label: identity_label().into(),
         }
     }
 }
@@ -33,6 +39,10 @@ pub fn load_or_create(path: &Path) -> DesktopResult<LocalAccount> {
             return Err(DesktopError::Message(
                 "account file is missing an owner id".into(),
             ));
+        }
+        let mut account = account;
+        if std::env::consts::OS == "macos" && account.label == "Signed in on this PC" {
+            account.label = identity_label().into();
         }
         return Ok(account);
     }
@@ -54,7 +64,7 @@ mod tests {
         let first = load_or_create(&path).unwrap();
         let second = load_or_create(&path).unwrap();
         assert_eq!(first, second);
-        assert_eq!(first.label, IDENTITY_LABEL);
+        assert_eq!(first.label, identity_label());
         assert!(first.owner_id.starts_with("owner_"));
         let raw = std::fs::read_to_string(&path).unwrap();
         assert_eq!(raw.matches("owner_").count(), 1);

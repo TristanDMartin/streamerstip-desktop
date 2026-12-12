@@ -25,4 +25,7 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [features]
+default = ["custom-protocol"]
+# Embedded dist (`npm run build`) — required when running `target/debug/tippy-desktop`
+# without `tauri dev` / Vite on :1420 (otherwise WKWebView stays white).
 custom-protocol = ["tauri/custom-protocol"]

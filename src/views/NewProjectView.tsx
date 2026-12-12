@@ -236,7 +236,7 @@ export function NewProjectView({
           <h1>{mediaOnly ? "Your recording is imported!" : "Your content is ready!"}</h1>
           <p className="lede">
             {mediaOnly
-              ? "Your recording is ready to edit. Start AI analysis whenever you're ready."
+              ? "Your recording is imported. Confirm playback on Home, then start AI analysis when you are ready."
               : moments === 1
                 ? "Tippy found 1 highlight ready for review."
                 : `Tippy found ${moments} highlights ready for review.`}

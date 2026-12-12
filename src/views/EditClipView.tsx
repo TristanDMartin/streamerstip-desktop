@@ -1,4 +1,5 @@
 import { EditorBoard } from "../components/EditorBoard";
+import { StudioStartupErrorBoundary } from "../components/StudioStartupRecovery";
 import { TippyMascot } from "../components/TippyMascot";
 import {
   IconCapture,
@@ -13,6 +14,7 @@ interface EditClipViewProps {
   project: Project | null;
   projects: ProjectCard[];
   previewOrigin: string;
+  dataDir?: string;
   onOpen: (projectId: string) => void;
   onEdit: (edit: TimelineEdit) => Promise<void>;
   onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
@@ -75,6 +77,7 @@ const RAIL_TOOLS = [
 export function EditClipView({
   project,
   previewOrigin,
+  dataDir = "",
   onEdit,
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
@@ -86,17 +89,20 @@ export function EditClipView({
   return (
     <section className="workspace edit-clip-view edit-clip-fidelity" data-testid="edit-clip-view">
       {project ? (
-        <EditorBoard
-          key={project.projectId}
-          project={project}
-          previewOrigin={previewOrigin}
-          onEdit={onEdit}
-          onRequestPreviewWindow={onRequestPreviewWindow}
-          onRequestPlaybackProxy={onRequestPlaybackProxy}
-          onFindAiHighlights={onFindAiHighlights}
-          onExportAssembly={onExportAssembly}
-          studio
-        />
+        <StudioStartupErrorBoundary scope="editor">
+          <EditorBoard
+            key={project.projectId}
+            project={project}
+            previewOrigin={previewOrigin}
+            dataDir={dataDir}
+            onEdit={onEdit}
+            onRequestPreviewWindow={onRequestPreviewWindow}
+            onRequestPlaybackProxy={onRequestPlaybackProxy}
+            onFindAiHighlights={onFindAiHighlights}
+            onExportAssembly={onExportAssembly}
+            studio
+          />
+        </StudioStartupErrorBoundary>
       ) : (
         <EmptyStudioBoard onBrowseFiles={onBrowseFiles} onConnectObs={onConnectObs} />
       )}

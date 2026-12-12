@@ -1,6 +1,7 @@
 import { TippyGuardPanel } from "../components/TippyGuardPanel";
 import { BUILD_INFO } from "../lib/buildInfo";
 import type { TippyGuardSnapshot, ResourceProfile } from "../lib/tippyGuard";
+import { normalizeLegacyDeviceLabel } from "../lib/localDeviceLabel";
 import type { AppMeta } from "../types";
 
 function formatBuildDate(value: string): string {
@@ -112,12 +113,10 @@ export function SettingsView({
             <div>
               <dt>Account</dt>
               <dd>
-                {!meta?.account.label?.trim() ||
-                /identity contract|waiting for the shared/i.test(
-                  meta.account.label,
-                )
-                  ? "Signed in on this PC"
-                  : meta.account.label}
+                {normalizeLegacyDeviceLabel(
+                  meta?.account.label ?? "",
+                  meta?.hostPlatform,
+                )}
               </dd>
             </div>
             <div>
