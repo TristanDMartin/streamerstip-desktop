@@ -71,6 +71,8 @@ import {
   resetAssemblyToAutomatic,
 } from "../lib/exportCompositionSpec";
 import {
+  COMPOSITION_PREVIEW_UNAVAILABLE,
+  compositionPaneMountsPlayer,
   compositionPreviewGeometry,
   resolveCompositionPreviewMount,
 } from "../lib/compositionPreview";
@@ -1080,7 +1082,14 @@ export function EditorBoard({
     .join(" ");
   // Live dual-preview always shares the same managed source as horizontal so both
   // panes show the same clock/source moment. Composed director exports stay optional.
-  const verticalPreview = preview;
+  // Do not gate on `preview` URL — recovered /v/ paints via sourcePath while
+  // originalPath is outside the data dir (preview stays "").
+  const compositionMountsPlayer = compositionPaneMountsPlayer({
+    clipReviewActive,
+    hasSourcePlaybackMount,
+    trackVisible:
+      trackFlags.v1.visible || primaryClips.some((clip) => clip.track !== "v1"),
+  });
   const realCaption =
     caption && !isPlaceholderCaption(caption.text) ? caption : null;
   const hasOverlayContent = (sequence.editor.overlayText.trim().length ?? 0) > 0;
@@ -1388,8 +1397,7 @@ export function EditorBoard({
                         <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
                           <p className="empty">{compositionPreview.message}</p>
                         </div>
-                      ) : verticalPreview && media && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
-                        preview ? (
+                      ) : compositionMountsPlayer && media ? (
                           <>
                           <CompatibleVideo
                             ref={verticalVideoRef}
@@ -1400,7 +1408,7 @@ export function EditorBoard({
                             data-testid="editor-vertical-preview"
                             preload="none"
                             muted
-                            src={verticalPreview}
+                            src={preview}
                             style={{
                               objectFit: previewGeometry.gameplayFit,
                               objectPosition: previewGeometry.gameplayPosition,
@@ -1439,7 +1447,7 @@ export function EditorBoard({
                                   className="composition-webcam-video"
                                   muted
                                   preload="none"
-                                  src={verticalPreview}
+                                  src={preview}
                                   style={{
                                     width: previewGeometry.webcamPip.videoWidth,
                                     height: previewGeometry.webcamPip.videoHeight,
@@ -1460,24 +1468,12 @@ export function EditorBoard({
                             />
                           ) : null}
                           </>
-                        ) : (
-                          <div className="edit-preview-portrait-proxy" aria-hidden="true">
-                            <img
-                              src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : ""}
-                              alt=""
-                            />
-                            <span>
-                              {previewPreparing || previewBusy
-                                ? "Preparing preview…"
-                                : "Vertical 9:16 waits for the Guard-admitted preview window"}
-                            </span>
-                          </div>
-                        )
                       ) : (
-                        <div className="edit-preview-vertical-idle">
-                          <span className="edit-preview-idle-label">9:16</span>
+                        <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
                           <p className="empty">
-                            {trackFlags.v1.visible ? "Vertical preview" : "Gameplay track hidden"}
+                            {trackFlags.v1.visible
+                              ? COMPOSITION_PREVIEW_UNAVAILABLE
+                              : "Gameplay track hidden"}
                           </p>
                         </div>
                       )}

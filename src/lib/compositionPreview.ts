@@ -86,6 +86,23 @@ export function compositionPreviewShowsPlayer(
   return mount.kind === "player" && segmentKind !== "empty";
 }
 
+/**
+ * Vertical pane must mount the recovered CompatibleVideo `/v/` player the same
+ * way as source: sourcePath + loopback prep. An empty `preview` URL (original
+ * outside the data dir) must not leave a black 9:16 idle pane.
+ */
+export function compositionPaneMountsPlayer(input: {
+  clipReviewActive: boolean;
+  hasSourcePlaybackMount: boolean;
+  trackVisible: boolean;
+}): boolean {
+  return (
+    input.clipReviewActive &&
+    input.hasSourcePlaybackMount &&
+    input.trackVisible
+  );
+}
+
 export function compositionPreviewGeometry(
   spec: ExportCompositionSpec,
 ): CompositionPreviewGeometry {

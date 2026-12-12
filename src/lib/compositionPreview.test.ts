@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   COMPOSITION_PREVIEW_UNAVAILABLE,
   clipRelativePlayhead,
+  compositionPaneMountsPlayer,
   compositionPreviewGeometry,
   compositionPreviewShowsPlayer,
   resolveCompositionPreviewMount,
 } from "./compositionPreview";
+import { resolveHasSourcePlaybackMount } from "./recordingReviewRegression";
 import {
   buildExportCompositionSpec,
   defaultAssemblyLayout,
@@ -33,6 +35,42 @@ describe("compositionPreview", () => {
     });
     expect(mount).toEqual({ kind: "player", playheadMs: 0 });
     expect(compositionPreviewShowsPlayer(mount, "video")).toBe(true);
+  });
+
+  it("mounts vertical composition from recovered loopback when preview URL is empty", () => {
+    const hasSourcePlaybackMount = resolveHasSourcePlaybackMount({
+      hasMedia: true,
+      playbackDeferred: false,
+      preview: "",
+      previewOrigin: "http://127.0.0.1:57058",
+      dataDir: "C:\\Tippy\\Data",
+      previewSourcePath: "E:\\Tippy-Test-Media\\t3-fixtures\\t3-2min-gen-reaction-180-300.mp4",
+    });
+    expect(hasSourcePlaybackMount).toBe(true);
+    expect(
+      compositionPaneMountsPlayer({
+        clipReviewActive: true,
+        hasSourcePlaybackMount,
+        trackVisible: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("does not idle the vertical pane when recovered sourcePath can still mount", () => {
+    expect(
+      compositionPaneMountsPlayer({
+        clipReviewActive: true,
+        hasSourcePlaybackMount: true,
+        trackVisible: true,
+      }),
+    ).toBe(true);
+    expect(
+      compositionPaneMountsPlayer({
+        clipReviewActive: true,
+        hasSourcePlaybackMount: false,
+        trackVisible: true,
+      }),
+    ).toBe(false);
   });
 
   it("shows an actionable error when composition preview cannot mount", () => {
