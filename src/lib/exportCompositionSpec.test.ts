@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { buildExportCompositionSpec, defaultAssemblyLayout, resetAssemblyToAutomatic } from "./exportCompositionSpec";
+import {
+  buildExportCompositionSpec,
+  COMPOSITION_CONTRACT_VERSION,
+  defaultAssemblyLayout,
+  resetAssemblyToAutomatic,
+} from "./exportCompositionSpec";
+import { applySafeStudioLayout, DIRECTOR_PRESETS } from "./studioLayout";
 
 describe("exportCompositionSpec", () => {
   it("builds engine spec with manual balanced split crops", () => {
@@ -40,6 +46,32 @@ describe("exportCompositionSpec", () => {
     expect(spec.webcamPlacement).toBe("automatic");
     expect(spec.facecam).toBe("70,5,28,32");
     expect(spec.gameplay).toBe("0,0,100,65");
+  });
+
+  it("maps every Layouts preset to directorCompositionContract.v1 (offline)", () => {
+    const base = defaultAssemblyLayout({
+      facecam: "80,0,19,34",
+      placementMode: "manual",
+    });
+    for (const preset of DIRECTOR_PRESETS) {
+      const applied = applySafeStudioLayout(base, preset.layout, true);
+      const spec = buildExportCompositionSpec(applied.settings);
+      expect(spec.contractVersion).toBe(COMPOSITION_CONTRACT_VERSION);
+      expect(spec.horizontal.layout).toBe("full");
+      expect(spec.maskShape).toBe(applied.settings.cameraShape);
+      if (preset.layout === "balanced") {
+        expect(spec.vertical?.webcamPanelShare).toBe(0.35);
+        expect(spec.vertical?.gameplayPanelShare).toBe(0.65);
+      }
+      if (preset.layout === "gaming") {
+        expect(spec.desktopLayout).toBe("reaction");
+        expect(spec.vertical?.webcamPanelShare).toBe(0.45);
+      }
+      if (preset.layout === "gameplay") {
+        expect(spec.vertical?.webcamPanelShare).toBe(0);
+        expect(spec.vertical?.gameplayPanelShare).toBe(1);
+      }
+    }
   });
 
   it("reset clears manual overrides", () => {
