@@ -46,6 +46,8 @@ pub struct ScannerEncounter {
     pub evidence_timeline: Vec<EvidencePoint>,
     #[serde(default, skip_serializing)]
     pub evidence: Option<serde_json::Value>,
+    #[serde(default)]
+    pub diagnosis: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

@@ -74,6 +74,16 @@ export function scannerExportWorker(): typeof DIRECTOR_ASSEMBLY_WORKER {
   return DIRECTOR_ASSEMBLY_WORKER;
 }
 
+export function recommendedGenerateLayout(input: {
+  hasReliableWebcam: boolean;
+  orientation: "horizontal" | "vertical";
+}): GenerateLayoutId {
+  if (input.orientation === "horizontal") {
+    return "horizontal-full";
+  }
+  return input.hasReliableWebcam ? "floating-webcam" : "gameplay-only";
+}
+
 export function canonicalScannerLayout(
   layout: string,
 ): AssemblyLayout["layout"] | null {

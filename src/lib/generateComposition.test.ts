@@ -16,6 +16,7 @@ import {
   canonicalScannerLayout,
   prepareGenerate,
   previewAndRenderSpec,
+  recommendedGenerateLayout,
   scannerExportWorker,
 } from "./generateComposition";
 import { DIRECTOR_PRESETS } from "./studioLayout";
@@ -206,5 +207,36 @@ describe("generateComposition", () => {
     }
     expect(generated.spec.layout).toBe("gameplay");
     expect(generated.spec.webcam?.hasFacecam).toBe(false);
+  });
+
+  it("recommends Gameplay Only when the recording has no reliable webcam", () => {
+    expect(recommendedGenerateLayout({
+      hasReliableWebcam: false,
+      orientation: "vertical",
+    })).toBe("gameplay-only");
+    expect(recommendedGenerateLayout({
+      hasReliableWebcam: true,
+      orientation: "vertical",
+    })).toBe("floating-webcam");
+    expect(recommendedGenerateLayout({
+      hasReliableWebcam: false,
+      orientation: "horizontal",
+    })).toBe("horizontal-full");
+    const generated = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({
+        layout: canonicalScannerLayout(
+          recommendedGenerateLayout({
+            hasReliableWebcam: false,
+            orientation: "vertical",
+          }),
+        ) ?? "gameplay",
+      }),
+    });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.spec.layout).toBe("gameplay");
   });
 });

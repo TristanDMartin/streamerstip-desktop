@@ -323,6 +323,7 @@ pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_tra
         // Falls back to motion inside the engine when YuNet is unavailable.
         "--face".into(),
         "yunet".into(),
+        // Never pass --claude-mock. Engine desktop-local sets freshDiscovery itself.
     ]
 }
 
@@ -333,6 +334,9 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
     let mut moments = Vec::new();
     for row in rows {
         if !matches!(row.outcome.as_str(), "recommended" | "needs-review") {
+            continue;
+        }
+        if menu_or_loading_should_stay_library_only(row) {
             continue;
         }
         let (start_sec, end_sec) = editorial_bounds(row).unwrap_or((row.start_sec, row.end_sec));
@@ -385,6 +389,22 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
         });
     }
     moments
+}
+
+fn menu_or_loading_should_stay_library_only(row: &ScannerEncounter) -> bool {
+    let reason = row
+        .diagnosis
+        .as_ref()
+        .and_then(|value| value.get("reason"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    row.diagnosis
+        .as_ref()
+        .and_then(|value| value.get("blocker"))
+        .and_then(|value| value.as_str())
+        == Some("insufficient-editorial-significance")
+        && reason.contains("menu")
 }
 
 fn editorial_bounds(row: &ScannerEncounter) -> Option<(f64, f64)> {
@@ -669,6 +689,23 @@ mod tests {
     }
 
     #[test]
+    fn menu_diagnosis_does_not_become_a_moment() {
+        let mut menu = encounter("menu", "needs-review", 4.0, 12.0, None);
+        menu.diagnosis = Some(json!({
+            "blocker": "insufficient-editorial-significance",
+            "reason": "The sequence was described as a menu and supplies no independently verified gameplay event."
+        }));
+        let mut death = encounter("death", "needs-review", 20.0, 32.0, None);
+        death.diagnosis = Some(json!({
+            "blocker": "insufficient-editorial-significance",
+            "reason": "A death was supported, but the available evidence did not establish a payoff."
+        }));
+        let moments = moments_from_encounters("media_1", &[menu, death]);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].moment_id, "enc_death");
+    }
+
+    #[test]
     fn social_editorial_bounds_win_over_raw_window() {
         let editorial = json!({
             "versions": [
@@ -764,6 +801,7 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair[0] == "--face" && pair[1] == "yunet"));
         assert!(!args.iter().any(|arg| arg == "scout_moments"));
         assert!(!args.iter().any(|arg| arg == "transcribe_media"));
+        assert!(!args.windows(2).any(|pair| pair[0] == "--claude-mock"));
     }
 
     fn encounter(
@@ -792,6 +830,7 @@ mod tests {
             thumbnail_path: None,
             evidence_timeline: Vec::new(),
             evidence: None,
+            diagnosis: None,
         }
     }
 }

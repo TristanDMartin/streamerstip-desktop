@@ -18,7 +18,7 @@ const enginePinMarkdown = readFileSync(
 describe("enginePin", () => {
   it("pins ENGINE_PIN.md to PR 110 edge tip (includes 89d3db5c, ffc04213, 4500291c)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1");
+    expect(actual).toBe("3328e2e1b1ab4a0e66fa6a8d8736dbefa105ac76");
     expect(enginePinMarkdown).toContain(
       "89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d",
     );
@@ -39,7 +39,7 @@ describe("enginePin", () => {
   });
 
   it("treats a stale junction SHA as a mismatch", () => {
-    const pin = "ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1";
+    const pin = "3328e2e1b1ab4a0e66fa6a8d8736dbefa105ac76";
     expect(
       engineShaMatches(
         "feed6490994824ceeb92cee56e46ae5cffc30abe",
@@ -50,12 +50,13 @@ describe("enginePin", () => {
     expect(engineShaMatches("4500291c", pin)).toBe(false);
     expect(engineShaMatches("89d3db5c", pin)).toBe(false);
     expect(engineShaMatches("5e2bb462", pin)).toBe(false);
-    expect(engineShaMatches("ef6d8bc4", pin)).toBe(true);
+    expect(engineShaMatches("ef6d8bc4", pin)).toBe(false);
+    expect(engineShaMatches("3328e2e1", pin)).toBe(true);
   });
 
   it("formats expected vs actual for Generate refuse", () => {
     const identity: EngineIdentity = {
-      expectedSha: "ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1",
+      expectedSha: "3328e2e1b1ab4a0e66fa6a8d8736dbefa105ac76",
       actualSha: "89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/tippy-vod-guard",
@@ -64,7 +65,7 @@ describe("enginePin", () => {
       refuseMessage: "",
     };
     const prompt = engineMismatchPrompt(identity);
-    expect(prompt).toContain("expected: ef6d8bc4");
+    expect(prompt).toContain("expected: 3328e2e1");
     expect(prompt).toContain("actual:   89d3db5c");
     expect(prompt).toContain("canonical: E:/tippy-vod-guard");
     expect(prompt).toContain("source: packaged");
