@@ -17,7 +17,7 @@ use crate::log::log_line;
 use crate::media::{waveform_peaks, EngineStatus, MediaEngine, ProbeInfo};
 use crate::project::{
     new_id, now_iso, ExportRecord, MediaAsset, Project, ProjectCard, ProjectStore, Sequence,
-    SequenceClip,
+    SequenceClip, WebcamGeometry,
 };
 use crate::runtime::{
     cancel_all_inflight_jobs, derived_dir, record_action, record_version, refresh_dependency_states,
@@ -612,6 +612,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         source_bytes,
         scenes: Vec::new(),
         silences: Vec::new(),
+        webcam_geometry: None,
     });
     project.sequences.push(Sequence {
         sequence_id: new_id("seq"),
@@ -664,6 +665,39 @@ pub fn edit_timeline(
             "saved this edit locally; no model was called",
         );
         return Ok(project);
+    }
+    if edit.op == "set_webcam_geometry" {
+        if edit.kind.trim().is_empty() {
+            return Err(DesktopError::Message("Webcam geometry payload is missing.".into()));
+        }
+        let value: WebcamGeometry = serde_json::from_str(&edit.kind)
+            .map_err(|_| DesktopError::Message("Webcam geometry payload is invalid.".into()))?;
+        if is_forbidden_generic_facecam(&value.crop) {
+            return Err(DesktopError::Message(
+                "Webcam geometry is missing. Choose Gameplay Only, or set a manual crop. Studio will not guess a top-right box.".into(),
+            ));
+        }
+        let media_id = project.sequences[index]
+            .editor
+            .clips
+            .iter()
+            .find(|clip| clip.track == "v1")
+            .map(|clip| clip.media_id.clone())
+            .or_else(|| project.media.first().map(|media| media.media_id.clone()));
+        let Some(media_id) = media_id else {
+            return Err(DesktopError::Message("Import a recording before saving webcam geometry.".into()));
+        };
+        let media = project
+            .media
+            .iter_mut()
+            .find(|item| item.media_id == media_id)
+            .ok_or_else(|| DesktopError::Message("The source recording is unavailable.".into()))?;
+        media.webcam_geometry = Some(value);
+        project.touch();
+        store.save_project(&project, true)?;
+        drop(store);
+        let _ = index_project_media(state, project_id);
+        return Ok(lock(&state.store).load_project(project_id)?);
     }
     if edit.op == "trim" {
         let duration_ms = project.sequences[index].editor.clips.iter()
@@ -2273,30 +2307,55 @@ fn layout_needs_facecam(layout: &str) -> bool {
     matches!(layout, "gaming" | "gameplay-heavy" | "balanced" | "floating")
 }
 
+const GENERIC_TOP_RIGHT_CROP: &str = "70,5,28,32";
+const WEBCAM_MISSING_MESSAGE: &str =
+    "Webcam geometry is missing. Choose Gameplay Only, or set a manual crop. Studio will not guess a top-right box.";
+
+fn is_forbidden_generic_facecam(region: &str) -> bool {
+    region.split(',').map(str::trim).collect::<Vec<_>>().join(",") == GENERIC_TOP_RIGHT_CROP
+}
+
+fn canonical_scanner_layout(layout: &str) -> Option<&'static str> {
+    match layout {
+        "full" | "horizontal-full" => Some("full"),
+        "balanced" | "balanced-split" => Some("balanced"),
+        "floating" | "floating-webcam" => Some("floating"),
+        "gameplay" | "gameplay-only" => Some("gameplay"),
+        _ => None,
+    }
+}
+
+fn director_assembly_worker(checkout: &Path) -> PathBuf {
+    checkout.join("services/tippy-vod-scanner/src/desktopAssembly.ts")
+}
+
+fn gameplay_complement(facecam: &str) -> String {
+    let Some((x, _y, width, _height)) = parse_percent_rect_str(facecam) else {
+        return String::new();
+    };
+    if x >= 0.5 {
+        return format!("0,0,{},100", (x * 100.0).round());
+    }
+    let start = ((x + width) * 100.0).round();
+    format!("{start},0,{},100", (100.0 - start).max(0.0))
+}
+
 fn resolved_facecam(settings: &AssemblyLayout) -> String {
-    let manual = settings.placement_mode.as_deref() == Some("manual");
-    if manual && !settings.facecam.trim().is_empty() {
-        return settings.facecam.trim().to_string();
+    let crop = settings.facecam.trim();
+    if crop.is_empty() || is_forbidden_generic_facecam(crop) {
+        return String::new();
     }
-    if layout_needs_facecam(&settings.layout) && !settings.facecam.trim().is_empty() {
-        return settings.facecam.trim().to_string();
-    }
-    if layout_needs_facecam(&settings.layout) {
-        return "70,5,28,32".into();
-    }
-    String::new()
+    crop.to_string()
 }
 
 fn resolved_gameplay(settings: &AssemblyLayout) -> String {
-    let manual = settings.placement_mode.as_deref() == Some("manual");
-    if manual && !settings.gameplay.trim().is_empty() {
-        return settings.gameplay.trim().to_string();
+    let gameplay = settings.gameplay.trim();
+    if !gameplay.is_empty() && gameplay != "0,0,100,70" {
+        return gameplay.to_string();
     }
-    if !settings.gameplay.trim().is_empty() {
-        return settings.gameplay.trim().to_string();
-    }
-    if layout_needs_facecam(&settings.layout) {
-        return "0,0,100,70".into();
+    let facecam = resolved_facecam(settings);
+    if layout_needs_facecam(&settings.layout) && !facecam.is_empty() {
+        return gameplay_complement(&facecam);
     }
     if settings.layout == "gameplay" {
         return "0,0,100,100".into();
@@ -2309,6 +2368,14 @@ fn to_desktop_director_layout(layout: &str) -> &str {
         "gaming" => "reaction",
         "gameplay-heavy" => "gameplay",
         other => other,
+    }
+}
+
+fn vertical_panel_shares(desktop_layout: &str) -> (Option<f64>, Option<f64>) {
+    match desktop_layout {
+        "balanced" => (Some(0.35), Some(0.65)),
+        "reaction" => (Some(0.45), Some(0.55)),
+        _ => (None, None),
     }
 }
 
@@ -2325,14 +2392,21 @@ fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value
     } else {
         settings.webcam_placement.as_deref().unwrap_or("automatic")
     };
-    let camera_shape = settings.camera_shape.as_deref().unwrap_or("rectangular");
+    let camera_shape = if settings.layout == "floating" {
+        settings.camera_shape.as_deref().unwrap_or("circular")
+    } else {
+        settings.camera_shape.as_deref().unwrap_or("circular")
+    };
+    let (webcam_share, gameplay_share) = vertical_panel_shares(desktop_layout);
     json!({
+        "contractVersion": "directorCompositionContract.v1",
         "evidenceOrigin": "creator",
         "desktopLayout": desktop_layout,
         "layout": desktop_layout,
         "placementMode": placement_mode,
         "webcamPlacement": webcam_placement,
         "cameraShape": camera_shape,
+        "maskShape": camera_shape,
         "facecam": facecam,
         "gameplay": gameplay,
         "cameraSize": settings.camera_size,
@@ -2340,10 +2414,18 @@ fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value
         "cameraY": settings.camera_y,
         "region": if has_facecam { facecam.clone() } else { "-".into() },
         "safeFallback": settings.layout == "blurred" || settings.layout == "full" || !has_facecam,
+        "horizontal": { "layout": "full" },
+        "vertical": {
+            "layout": desktop_layout,
+            "webcamPanelShare": webcam_share,
+            "gameplayPanelShare": gameplay_share,
+        },
         "webcam": {
             "hasFacecam": has_facecam,
             "confidence": if has_facecam { "high" } else { "none" },
             "crop": crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
+            "maskShape": if has_facecam { Some(camera_shape) } else { None },
+            "regionArg": if has_facecam { Some(facecam.clone()) } else { None },
         },
         "gameplayCrop": gameplay_crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
     })
@@ -2421,7 +2503,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     }
     let checkout = flags::resolved_streamerstip_react_root(&state.flags)
         .ok_or_else(|| error("Configure the local Director checkout."))?;
-    let worker = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopAssembly.ts");
+    let worker = director_assembly_worker(Path::new(&checkout));
     let (project, dir) = {
         let store = lock(&state.store);
         (store.load_project(project_id)?, store.project_dir(project_id)?.join("derived").join("director"))
@@ -2481,6 +2563,15 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     let output_dir = dir.join(&id);
     let request_path = dir.join(format!("{id}.json"));
     let composition_spec = build_export_composition_spec(&settings);
+    if layout_needs_facecam(layout) {
+        let facecam = composition_spec
+            .get("facecam")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if facecam.is_empty() || is_forbidden_generic_facecam(facecam) {
+            return Err(error(WEBCAM_MISSING_MESSAGE));
+        }
+    }
     let facecam = if layout == "full" && settings.camera_source.is_none() {
         String::new()
     } else {
@@ -2660,9 +2751,13 @@ pub fn export_scanner_encounter(
     if !state.flags.desktop_vod_intelligence {
         return Err(err("Local scanner integration is disabled"));
     }
-    if !matches!(orientation, "horizontal" | "vertical") || !matches!(layout, "full" | "balanced" | "reaction") {
+    if !matches!(orientation, "horizontal" | "vertical") {
         return Err(err("Invalid Director format or layout"));
     }
+    let requested = if orientation == "horizontal" { "full" } else { layout };
+    let Some(canonical_layout) = canonical_scanner_layout(requested) else {
+        return Err(err("Choose Floating Webcam, Balanced Split, Gameplay Only, or Horizontal Full."));
+    };
     let item = lock(&state.library).snapshot().items.into_iter()
         .find(|item| item.id == item_id && item.trashed_at.is_none())
         .ok_or_else(|| err("The active encounter is unavailable"))?;
@@ -2674,46 +2769,83 @@ pub fn export_scanner_encounter(
         return Err(err("Invalid encounter identifier"));
     }
     let crate::library::EncounterBounds { start_sec: start, end_sec: end } = encounter_range(&item, version)?;
+    let stored = item
+        .webcam_geometry
+        .as_ref()
+        .map(|geometry| geometry.crop.trim().to_string())
+        .unwrap_or_default();
+    let mut region = if region.trim().is_empty() { stored } else { region.trim().to_string() };
+    if is_forbidden_generic_facecam(&region) {
+        region.clear();
+    }
+    if layout_needs_facecam(canonical_layout) && (region.is_empty() || is_forbidden_generic_facecam(&region)) {
+        return Err(err(WEBCAM_MISSING_MESSAGE));
+    }
     let checkout = flags::resolved_streamerstip_react_root(&state.flags)
-        .ok_or_else(|| err("Configure the local scanner checkout"))?;
-    let runner = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopDirector.ts");
-    if !runner.is_file() { return Err(err("The configured checkout has no Director worker")); }
+        .ok_or_else(|| err("Configure the local Director checkout"))?;
+    let worker = director_assembly_worker(Path::new(&checkout));
+    if !worker.is_file() { return Err(err("The configured checkout has no Director assembly worker")); }
     let parent = root.join("rendered-clips").join("director").join(&row.id);
     std::fs::create_dir_all(&parent)?;
     let out = parent.join(uuid::Uuid::new_v4().simple().to_string());
-    let consent = job_dir.join("local-edit.json");
-    let transcript = job_dir.join("transcript.json");
-    let transcript_arg = if transcript.is_file() { transcript.as_os_str() } else { std::ffi::OsStr::new("-") };
-    // The scanner worker validates the local edit grant and transcript against the selected recording.
-    let mut node_cmd = std::process::Command::new("node");
-    node_cmd
-        .arg("--experimental-strip-types").arg(runner).arg(&item.source_path).arg(&out).arg(consent)
-        .arg("-").arg("ffmpeg").arg("ffprobe").arg(&row.id).arg(&row.outcome)
-        .arg(start.to_string()).arg(end.to_string()).arg(orientation)
-        .arg(if captions { "true" } else { "false" }).arg(layout)
-        .arg(if region.trim().is_empty() { "-" } else { region.trim() })
-        .arg(row.audio_track.unwrap_or(0).to_string()).arg(transcript_arg)
-        .env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1")
-        .stdin(std::process::Stdio::null());
-    crate::win_cmd::apply_create_no_window(&mut node_cmd);
-    let result = node_cmd.output()?;
-    if !result.status.success() {
-        let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
-        return Err(DesktopError::Message(format!("Director export failed: {detail}")));
-    }
-    // Canonical Director may allocate a unique sibling leaf on collision; prefer stdout path.
-    let stdout_path = String::from_utf8_lossy(&result.stdout).trim().to_string();
-    let path = {
-        let from_stdout = PathBuf::from(&stdout_path);
-        if from_stdout.is_file() {
-            from_stdout
-        } else {
-            let candidate = out.join(format!("{orientation}.mp4"));
-            if candidate.is_file() { candidate } else {
-                return Err(err("Director export did not produce a playable video"));
-            }
-        }
+    std::fs::create_dir_all(&out)?;
+    let source = Path::new(&item.source_path);
+    let probe = state.engine.probe(source).map_err(|error| DesktopError::Message(error.to_string()))?;
+    let settings = AssemblyLayout {
+        layout: canonical_layout.into(),
+        facecam: region.clone(),
+        gameplay: String::new(),
+        placement_mode: Some(if region.is_empty() { "automatic".into() } else { "manual".into() }),
+        webcam_placement: Some("automatic".into()),
+        camera_shape: Some(if canonical_layout == "floating" { "circular".into() } else { "circular".into() }),
+        camera_size: Some(35.0),
+        camera_x: Some(92.0),
+        camera_y: Some(8.0),
+        caption_font: None,
+        caption_color: None,
+        caption_position: None,
+        caption_outline: None,
+        caption_shadow: None,
+        audio_gain: None,
+        audio_muted: None,
+        fade_in_ms: None,
+        fade_out_ms: None,
+        audio_track: row.audio_track,
+        camera_source: None,
+        audio_source: None,
     };
+    let composition_spec = build_export_composition_spec(&settings);
+    let request_path = out.join("assembly-request.json");
+    crate::atomic::write_json(&request_path, &json!({
+        "source": item.source_path,
+        "ownerId": state.account.owner_id,
+        "consentId": row.id,
+        "watchDesktop": true,
+        "consentAt": now_iso(),
+        "outputDir": out,
+        "orientation": orientation,
+        "hasAudio": probe.has_audio(),
+        "captions": [],
+        "captionsEnabled": captions,
+        "overlays": [],
+        "compositionSpec": composition_spec,
+        "facecam": composition_spec.get("facecam").and_then(|value| value.as_str()).unwrap_or(""),
+        "gameplay": composition_spec.get("gameplay").and_then(|value| value.as_str()).unwrap_or(""),
+        "timeline": {
+            "continuous": { "startSec": start, "endSec": end },
+            "segments": [{
+                "startSec": start, "endSec": end,
+                "layout": canonical_layout, "dropped": false, "reason": "Scanner encounter",
+            }],
+            "rendered": false,
+        },
+    }))?;
+    let run = DirectorRun::start(state, &format!("scanner-{item_id}"))?;
+    run_director_worker(&worker, &request_path, &out, &out.join("director.log"), &run)?;
+    let path = out.join(format!("{orientation}.mp4"));
+    if !path.is_file() {
+        return Err(err("Director export did not produce a playable video"));
+    }
     let render_dir = path.parent().unwrap_or(out.as_path());
     let _ = state.engine.create_thumbnail(&path, &render_dir.join("thumbnail.jpg"), 0);
     let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
@@ -4118,8 +4250,8 @@ mod tests {
     fn balanced_export_composition_spec_carries_webcam_controls() {
         let settings = AssemblyLayout {
             layout: "balanced".into(),
-            facecam: "70,5,28,32".into(),
-            gameplay: "0,0,100,65".into(),
+            facecam: "75,0,25,25".into(),
+            gameplay: "0,0,75,100".into(),
             placement_mode: Some("manual".into()),
             webcam_placement: Some("bottom".into()),
             camera_shape: Some("circular".into()),
@@ -4140,12 +4272,58 @@ mod tests {
             audio_source: None,
         };
         let spec = build_export_composition_spec(&settings);
+        assert_eq!(spec["contractVersion"], "directorCompositionContract.v1");
         assert_eq!(spec["desktopLayout"], "balanced");
         assert_eq!(spec["webcamPlacement"], "bottom");
         assert_eq!(spec["cameraShape"], "circular");
-        assert_eq!(spec["facecam"], "70,5,28,32");
-        assert_eq!(spec["gameplay"], "0,0,100,65");
+        assert_eq!(spec["facecam"], "75,0,25,25");
+        assert_eq!(spec["gameplay"], "0,0,75,100");
+        assert_eq!(spec["vertical"]["webcamPanelShare"], 0.35);
         let plan = vertical_plan_from_composition_value(&spec);
         assert_eq!(plan.facecam_stack.as_deref(), Some("bottom"));
+    }
+
+    #[test]
+    fn automatic_facecam_does_not_invent_generic_top_right() {
+        let settings = AssemblyLayout {
+            layout: "floating".into(),
+            facecam: String::new(),
+            gameplay: String::new(),
+            placement_mode: Some("automatic".into()),
+            webcam_placement: Some("automatic".into()),
+            camera_shape: Some("circular".into()),
+            camera_size: Some(35.0),
+            camera_x: Some(92.0),
+            camera_y: Some(8.0),
+            caption_font: None,
+            caption_color: None,
+            caption_position: None,
+            caption_outline: None,
+            caption_shadow: None,
+            audio_gain: None,
+            audio_muted: None,
+            fade_in_ms: None,
+            fade_out_ms: None,
+            audio_track: None,
+            camera_source: None,
+            audio_source: None,
+        };
+        let spec = build_export_composition_spec(&settings);
+        assert_eq!(spec["facecam"], "");
+        assert_ne!(spec["facecam"], GENERIC_TOP_RIGHT_CROP);
+        assert_eq!(spec["webcam"]["hasFacecam"], false);
+    }
+
+    #[test]
+    fn scanner_export_routes_floating_through_assembly() {
+        assert_eq!(canonical_scanner_layout("floating"), Some("floating"));
+        assert_eq!(canonical_scanner_layout("gameplay-only"), Some("gameplay"));
+        assert_eq!(canonical_scanner_layout("reaction"), None);
+        assert!(is_forbidden_generic_facecam("70,5,28,32"));
+        assert!(is_forbidden_generic_facecam("70, 5, 28, 32"));
+        assert!(!is_forbidden_generic_facecam("75,0,25,25"));
+        let worker = director_assembly_worker(Path::new("/tmp/engine"));
+        assert_eq!(worker.file_name().and_then(|name| name.to_str()), Some("desktopAssembly.ts"));
+        assert_ne!(worker.file_name().and_then(|name| name.to_str()), Some("desktopDirector.ts"));
     }
 }

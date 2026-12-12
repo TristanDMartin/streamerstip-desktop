@@ -334,7 +334,7 @@ export function recordHighlightFeedback(itemId: string, action: string): Promise
 export function exportScannerEncounter(options: {
   itemId: string;
   orientation: "horizontal" | "vertical";
-  layout: "full" | "balanced" | "reaction";
+  layout: "full" | "balanced" | "floating" | "gameplay";
   region: string;
   captions: boolean;
   version: string | null;

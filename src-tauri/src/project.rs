@@ -13,6 +13,18 @@ use crate::media::ProbeInfo;
 
 pub const APP_SCHEMA_VERSION: u32 = 1;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebcamGeometry {
+    pub crop: String,
+    pub shape: String,
+    pub corner: String,
+    pub confidence: String,
+    pub source: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaAsset {
@@ -38,6 +50,8 @@ pub struct MediaAsset {
     pub scenes: Vec<crate::media::SceneSpan>,
     #[serde(default)]
     pub silences: Vec<crate::media::SilenceSpan>,
+    #[serde(default)]
+    pub webcam_geometry: Option<WebcamGeometry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

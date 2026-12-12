@@ -9,12 +9,13 @@ import {
   nextStudioLayout,
 } from "./studioLayout";
 import type { AssemblyLayout } from "../types";
+import { WEBCAM_MISSING_PROMPT } from "./webcamGeometry";
 
 const base: AssemblyLayout = {
   layout: "full",
   facecam: "",
   gameplay: "",
-  cameraSize: 31,
+  cameraSize: 35,
   cameraX: 92,
   cameraY: 8,
   captionFont: "Arial",
@@ -29,35 +30,41 @@ const base: AssemblyLayout = {
   audioTrack: 0,
   placementMode: "automatic",
   webcamPlacement: "automatic",
-  cameraShape: "rectangular",
+  cameraShape: "circular",
 };
 
 describe("studioLayout", () => {
-  it("cycles layouts", () => {
-    expect(nextStudioLayout("full")).toBe("gameplay");
-    expect(nextStudioLayout("blurred")).toBe("full");
+  it("cycles the four Generate layouts", () => {
+    expect(nextStudioLayout("full")).toBe("floating");
+    expect(nextStudioLayout("gameplay")).toBe("full");
   });
 
-  it("falls back safely without facecam evidence", () => {
-    const actual = applySafeStudioLayout(base, "gaming", false);
-    expect(actual.settings.layout).toBe("blurred");
-    expect(actual.note).toMatch(/no facecam evidence/i);
+  it("prompts Gameplay Only or manual crop without inventing a webcam box", () => {
+    const actual = applySafeStudioLayout(base, "floating", false);
+    expect(actual.settings.layout).toBe("floating");
+    expect(actual.settings.facecam).toBe("");
+    expect(actual.canGenerate).toBe(false);
+    expect(actual.note).toBe(WEBCAM_MISSING_PROMPT);
   });
 
-  it("applies facecam layouts when evidence exists", () => {
+  it("applies facecam layouts when stored crop exists", () => {
     expect(layoutNeedsFacecam("balanced")).toBe(true);
-    const actual = applySafeStudioLayout(base, "balanced", true);
+    const actual = applySafeStudioLayout(
+      { ...base, facecam: "75,0,25,25" },
+      "balanced",
+      true,
+    );
     expect(actual.settings.layout).toBe("balanced");
-    expect(actual.settings.facecam.length).toBeGreaterThan(0);
+    expect(actual.settings.facecam).toBe("75,0,25,25");
+    expect(actual.canGenerate).toBe(true);
   });
 
   it("exposes named Director presets without inventing encode", () => {
     expect(DIRECTOR_PRESETS.map((preset) => preset.label)).toEqual([
+      "Floating Webcam",
       "Balanced Split",
-      "Gameplay Focus",
-      "Reaction Focus",
       "Gameplay Only",
-      "Safe Fit",
+      "Horizontal Full",
     ]);
     expect(horizontalKeepsSource()).toBe(true);
   });

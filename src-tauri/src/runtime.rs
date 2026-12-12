@@ -1078,6 +1078,7 @@ mod tests {
             source_bytes: 120,
             scenes: Vec::new(),
             silences: Vec::new(),
+            webcam_geometry: None,
         });
         project.sequences.push(crate::project::Sequence {
             sequence_id: new_id("seq"),

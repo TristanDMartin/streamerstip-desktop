@@ -191,5 +191,12 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
       itemId: "encounter:fixture", orientation: "vertical", layout: "full", region: "", captions: true, version: "quick",
     }));
+    const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
+    expect([...layout.options].map((option) => option.text)).toEqual([
+      "Floating Webcam",
+      "Balanced Split",
+      "Gameplay Only",
+      "Horizontal Full",
+    ]);
   });
 });

@@ -1,24 +1,19 @@
 import type { AssemblyLayout } from "../types";
+import { validStoredCrop, WEBCAM_MISSING_PROMPT } from "./webcamGeometry";
 
-/** Named Director presets for R4 prep (preview/composition only — no encode). */
+/** Named Director presets for Generate — preview and render share this set. */
 export const DIRECTOR_PRESETS = [
+  {
+    id: "floating-webcam",
+    label: "Floating Webcam",
+    layout: "floating" as const,
+    note: "Circular webcam overlay on filled gameplay. Needs stored or detected geometry.",
+  },
   {
     id: "balanced-split",
     label: "Balanced Split",
     layout: "balanced" as const,
-    note: "Split facecam + gameplay when webcam localization is confident.",
-  },
-  {
-    id: "gameplay-focus",
-    label: "Gameplay Focus",
-    layout: "gameplay-heavy" as const,
-    note: "Gameplay-dominant vertical; facecam reserved when evidence exists.",
-  },
-  {
-    id: "reaction-focus",
-    label: "Reaction Focus",
-    layout: "gaming" as const,
-    note: "Speaker-forward when a full webcam region is localized (not face-only).",
+    note: "Split facecam + gameplay (~35/65) when webcam localization is confident.",
   },
   {
     id: "gameplay-only",
@@ -27,21 +22,18 @@ export const DIRECTOR_PRESETS = [
     note: "Full gameplay frame; no facecam overlay.",
   },
   {
-    id: "safe-fit",
-    label: "Safe Fit",
-    layout: "blurred" as const,
-    note: "Safe fitted full-frame fallback when webcam crop is unreliable.",
+    id: "horizontal-full",
+    label: "Horizontal Full",
+    layout: "full" as const,
+    note: "Uncropped 16:9 source. Horizontal Generate always uses this.",
   },
 ] as const;
 
 export const STUDIO_LAYOUT_CYCLE: readonly AssemblyLayout["layout"][] = [
   "full",
-  "gameplay",
-  "gaming",
-  "gameplay-heavy",
-  "balanced",
   "floating",
-  "blurred",
+  "balanced",
+  "gameplay",
 ] as const;
 
 /** Horizontal pane keeps the uncropped source; vertical follows composition. */
@@ -79,16 +71,21 @@ export function applySafeStudioLayout(
   composition: AssemblyLayout,
   nextLayout: AssemblyLayout["layout"],
   hasFacecamEvidence: boolean,
-): { settings: AssemblyLayout; note: string } {
-  if (layoutNeedsFacecam(nextLayout) && !hasFacecamEvidence) {
+): { settings: AssemblyLayout; note: string; canGenerate: boolean } {
+  const storedCrop = validStoredCrop(composition.facecam);
+  const hasCrop = Boolean(storedCrop) && hasFacecamEvidence;
+  if (layoutNeedsFacecam(nextLayout) && !hasCrop) {
     return {
       settings: {
         ...composition,
-        layout: "blurred",
+        layout: nextLayout,
         facecam: "",
-        gameplay: composition.gameplay || "0,0,100,100",
+        gameplay: composition.gameplay && composition.gameplay !== "0,0,100,70"
+          ? composition.gameplay
+          : "",
       },
-      note: `Auto Layout wanted ${nextLayout}, but no facecam evidence is available. Studio kept a safe fitted full-frame layout. Set camera crop manually if needed.`,
+      note: WEBCAM_MISSING_PROMPT,
+      canGenerate: false,
     };
   }
   if (nextLayout === "full" || nextLayout === "blurred" || nextLayout === "gameplay") {
@@ -97,22 +94,27 @@ export function applySafeStudioLayout(
         ...composition,
         layout: nextLayout,
         facecam: nextLayout === "gameplay" ? "" : composition.facecam,
-        gameplay: composition.gameplay || "0,0,100,100",
+        gameplay: nextLayout === "gameplay" ? "0,0,100,100" : composition.gameplay,
       },
-      note: `Composition layout set to ${nextLayout}. Vertical preview follows this layout; horizontal source stays uncropped.`,
+      note: `Composition layout set to ${nextLayout}. Preview and Generate share this spec.`,
+      canGenerate: true,
     };
   }
   return {
     settings: {
       ...composition,
       layout: nextLayout,
-      facecam: composition.facecam || "70,5,28,32",
-      gameplay: composition.gameplay || "0,0,100,70",
-      cameraSize: composition.cameraSize || 31,
+      facecam: storedCrop ?? "",
+      gameplay: composition.gameplay && composition.gameplay !== "0,0,100,70"
+        ? composition.gameplay
+        : "",
+      cameraSize: composition.cameraSize || 35,
       cameraX: composition.cameraX || 92,
       cameraY: composition.cameraY || 8,
+      cameraShape: nextLayout === "floating" ? "circular" : composition.cameraShape,
     },
-    note: `Composition layout set to ${nextLayout}. Vertical preview shows the live composition; horizontal stays the source view.`,
+    note: `Composition layout set to ${nextLayout}. Preview and Generate share this spec.`,
+    canGenerate: true,
   };
 }
 

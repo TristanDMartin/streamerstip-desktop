@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+
+import { defaultAssemblyLayout } from "./exportCompositionSpec";
+import {
+  DIRECTOR_ASSEMBLY_WORKER,
+  GENERATE_LAYOUTS,
+  LEGACY_SCANNER_DIRECTOR_WORKER,
+  canonicalScannerLayout,
+  prepareGenerate,
+  previewAndRenderSpec,
+  scannerExportWorker,
+} from "./generateComposition";
+import { DIRECTOR_PRESETS } from "./studioLayout";
+import { GENERIC_TOP_RIGHT_CROP, WEBCAM_MISSING_PROMPT } from "./webcamGeometry";
+
+describe("generateComposition", () => {
+  it("exposes Floating, Balanced Split, Gameplay Only, and Horizontal Full", () => {
+    expect(GENERATE_LAYOUTS.map((item) => item.label)).toEqual([
+      "Floating Webcam",
+      "Balanced Split",
+      "Gameplay Only",
+      "Horizontal Full",
+    ]);
+    expect(DIRECTOR_PRESETS.map((preset) => preset.label)).toEqual(
+      GENERATE_LAYOUTS.map((item) => item.label),
+    );
+  });
+
+  it("uses the same spec for preview and render", () => {
+    const settings = defaultAssemblyLayout({
+      layout: "floating",
+      facecam: "75,0,25,25",
+      cameraShape: "circular",
+    });
+    const preview = previewAndRenderSpec(settings);
+    const generated = prepareGenerate({ orientation: "vertical", settings });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.spec).toEqual(preview);
+    expect(generated.worker).toBe(DIRECTOR_ASSEMBLY_WORKER);
+    expect(generated.spec.layout).toBe("floating");
+    expect(generated.spec.horizontal.layout).toBe("full");
+    expect(generated.spec.contractVersion).toBe("directorCompositionContract.v1");
+  });
+
+  it("forces Horizontal Full on horizontal Generate", () => {
+    const settings = defaultAssemblyLayout({
+      layout: "floating",
+      facecam: "75,0,25,25",
+    });
+    const generated = prepareGenerate({ orientation: "horizontal", settings });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.settings.layout).toBe("full");
+    expect(generated.spec.layout).toBe("full");
+  });
+
+  it("refuses missing or generic webcam geometry instead of guessing top-right", () => {
+    const missing = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({ layout: "floating" }),
+    });
+    expect(missing).toMatchObject({
+      ok: false,
+      code: "webcam-missing",
+      prompt: WEBCAM_MISSING_PROMPT,
+      worker: DIRECTOR_ASSEMBLY_WORKER,
+    });
+    const generic = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({
+        layout: "balanced",
+        facecam: GENERIC_TOP_RIGHT_CROP,
+      }),
+    });
+    expect(generic.ok).toBe(false);
+    if (generic.ok) {
+      return;
+    }
+    expect(generic.code).toBe("webcam-generic-forbidden");
+  });
+
+  it("uses stored recording geometry for Floating Webcam", () => {
+    const generated = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({ layout: "floating" }),
+      storedGeometry: {
+        crop: "75,0,25,25",
+        shape: "circular",
+        corner: "top-right",
+        confidence: "high",
+        source: "stored",
+      },
+    });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.spec.facecam).not.toBe(GENERIC_TOP_RIGHT_CROP);
+    expect(generated.spec.webcam?.hasFacecam).toBe(true);
+    expect(generated.spec.cameraShape).toBe("circular");
+  });
+
+  it("routes scanner export through desktopAssembly, never the legacy director worker", () => {
+    expect(scannerExportWorker()).toBe(DIRECTOR_ASSEMBLY_WORKER);
+    expect(scannerExportWorker()).not.toBe(LEGACY_SCANNER_DIRECTOR_WORKER);
+    expect(canonicalScannerLayout("floating")).toBe("floating");
+    expect(canonicalScannerLayout("gameplay-only")).toBe("gameplay");
+    expect(canonicalScannerLayout("reaction")).toBeNull();
+  });
+
+  it("allows Gameplay Only without webcam geometry", () => {
+    const generated = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({ layout: "gameplay" }),
+    });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.spec.layout).toBe("gameplay");
+    expect(generated.spec.webcam?.hasFacecam).toBe(false);
+  });
+});

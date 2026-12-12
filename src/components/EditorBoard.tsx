@@ -69,10 +69,15 @@ import {
 import { timelineRulerMarks } from "../lib/timelineRuler";
 import { resolveTrimAtPlayhead } from "../lib/trimAtPlayhead";
 import {
-  buildExportCompositionSpec,
   defaultAssemblyLayout,
   resetAssemblyToAutomatic,
 } from "../lib/exportCompositionSpec";
+import { prepareGenerate } from "../lib/generateComposition";
+import {
+  resolveWebcamGeometry,
+  validStoredCrop,
+  WEBCAM_MISSING_PROMPT,
+} from "../lib/webcamGeometry";
 import {
   RECORDING_PLAYBACK_READINESS_LABEL,
   readinessAllowsAiRequest,
@@ -84,7 +89,7 @@ import {
   isV1StudioTool,
   usesRecordingSourcePlayback,
 } from "../lib/v1ClippingSurface";
-import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
+import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit, WebcamSource } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
 
@@ -222,13 +227,27 @@ export function EditorBoard({
     (sequence) => !sequence.variation && !sequence.momentId,
   );
   const [composition, setComposition] = useState<AssemblyLayout>(() => {
+    const storedCrop = validStoredCrop(media?.webcamGeometry?.crop ?? "");
     try {
       if (persistedSequence?.assemblyLayout) {
-        return { ...DEFAULT_COMPOSITION, ...persistedSequence.assemblyLayout };
+        const fromSequence = { ...DEFAULT_COMPOSITION, ...persistedSequence.assemblyLayout };
+        return {
+          ...fromSequence,
+          facecam: validStoredCrop(fromSequence.facecam) || storedCrop || "",
+        };
       }
-      return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") };
+      const fromLocal = {
+        ...DEFAULT_COMPOSITION,
+        ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}"),
+      };
+      return {
+        ...fromLocal,
+        facecam: validStoredCrop(fromLocal.facecam) || storedCrop || "",
+      };
     } catch {
-      return DEFAULT_COMPOSITION;
+      return storedCrop
+        ? { ...DEFAULT_COMPOSITION, facecam: storedCrop }
+        : DEFAULT_COMPOSITION;
     }
   });
   useEffect(() => {
@@ -620,12 +639,33 @@ export function EditorBoard({
     commitTrim(result.startMs, result.endMs);
   }
 
+  function persistWebcamGeometry(crop: string, source: WebcamSource) {
+    const geometry = resolveWebcamGeometry({
+      manualCrop: source === "manual" ? crop : undefined,
+      detectedCrop: source === "detected" ? crop : undefined,
+      stored: source === "stored" ? media?.webcamGeometry : undefined,
+      cameraShape: composition.cameraShape,
+    });
+    if (!geometry) {
+      return;
+    }
+    void onEdit({ op: "set_webcam_geometry", kind: JSON.stringify(geometry) });
+  }
+
   async function exportSequence(orientation: "horizontal" | "vertical", previewOnly = false) {
+    const prepared = prepareGenerate({
+      orientation,
+      settings: composition,
+      storedGeometry: media?.webcamGeometry,
+    });
+    if (!prepared.ok) {
+      setNote(prepared.prompt);
+      return;
+    }
     setExporting(true);
     setNote("");
     try {
-      buildExportCompositionSpec(composition);
-      await onExportAssembly(orientation, composition, previewOnly);
+      await onExportAssembly(orientation, prepared.settings, previewOnly);
     } catch (error) {
       setNote(String(error));
     } finally {
@@ -1029,9 +1069,9 @@ export function EditorBoard({
   const verticalFit = verticalObjectFit(composition);
   const verticalPosition = verticalObjectPosition(composition);
   const hasFacecamEvidence = Boolean(
-    composition.facecam.trim() ||
-      composition.cameraSource ||
-      savedProfile?.cameraBorder?.length,
+    validStoredCrop(composition.facecam) ||
+      validStoredCrop(media?.webcamGeometry?.crop ?? "") ||
+      composition.cameraSource,
   );
 
   const toolbar = (
@@ -1667,7 +1707,7 @@ export function EditorBoard({
                             const applied = applySafeStudioLayout(
                               composition,
                               preset.layout,
-                              Boolean(composition.facecam.trim()) || hasFacecamEvidence,
+                              hasFacecamEvidence,
                             );
                             setComposition(applied.settings);
                             setNote(applied.note);
@@ -1678,9 +1718,32 @@ export function EditorBoard({
                         </button>
                       ))}
                     </div>
+                    <div className="studio-field-row">
+                      <button
+                        type="button"
+                        className="primary"
+                        data-testid="generate-horizontal"
+                        disabled={exporting || primaryClips.length === 0}
+                        onClick={() => void exportSequence("horizontal")}
+                      >
+                        Generate Horizontal Full
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid="generate-vertical"
+                        disabled={exporting || primaryClips.length === 0}
+                        onClick={() => void exportSequence("vertical")}
+                      >
+                        Generate
+                      </button>
+                    </div>
+                    {!hasFacecamEvidence && (composition.layout === "floating" || composition.layout === "balanced") ? (
+                      <p className="notice" data-testid="webcam-missing-prompt">{WEBCAM_MISSING_PROMPT}</p>
+                    ) : null}
                     <p className="section-label">Webcam localization</p>
                     <p className="ai-inspector-lede">
-                      Prefer a full webcam region (YuNet / inset), not a face-only crop. Without evidence, Safe Fit stays full-frame.
+                      Prefer a full webcam region (YuNet / inset), not a face-only crop. Without stored or detected geometry, Generate stays on Gameplay Only or waits for a manual crop.
                     </p>
                     <button
                       type="button"
@@ -1696,7 +1759,7 @@ export function EditorBoard({
                           setNote(
                             found
                               ? "Possible webcam region found. Confirm it is the full webcam box before applying."
-                              : "No stable webcam region. Keep Safe Fit / full frame.",
+                              : WEBCAM_MISSING_PROMPT,
                           );
                         } catch (error) {
                           setNote(String(error));
@@ -1718,8 +1781,9 @@ export function EditorBoard({
                             facecam: insetSuggestion,
                             placementMode: "manual",
                           }));
+                          persistWebcamGeometry(insetSuggestion, "detected");
                           setInsetSuggestion(null);
-                          setNote("Webcam region applied for vertical placement. Horizontal source is unchanged.");
+                          setNote("Webcam region saved on this recording. Preview and Generate share this crop.");
                         }}
                       >
                         Use webcam region ({insetSuggestion})
@@ -1777,6 +1841,7 @@ export function EditorBoard({
                               facecam: event.target.value,
                             })
                           }
+                          onBlur={(event) => persistWebcamGeometry(event.target.value, "manual")}
                         />
                       </label>
                     ) : null}

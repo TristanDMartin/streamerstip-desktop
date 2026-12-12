@@ -851,12 +851,21 @@ function LibraryCard({
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
   const [exporting, setExporting] = useState(false);
-  const [layout, setLayout] = useState<"full" | "balanced" | "reaction">("full");
-  const [region, setRegion] = useState("");
+  const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">("full");
+  const [region, setRegion] = useState(item.webcamGeometry?.crop ?? "");
   const [captions, setCaptions] = useState(true);
   const exportAs = async (orientation: "horizontal" | "vertical") => {
     setExporting(true);
-    try { await onExport({ orientation, layout, region, captions, version: versionId && versionId !== "evidence" ? versionId : null }); }
+    try {
+      const stored = item.webcamGeometry?.crop ?? "";
+      await onExport({
+        orientation,
+        layout: orientation === "horizontal" ? "full" : layout,
+        region: region.trim() || stored,
+        captions,
+        version: versionId && versionId !== "evidence" ? versionId : null,
+      });
+    }
     finally { setExporting(false); }
   };
   const encounter = item.encounter;
@@ -1024,7 +1033,10 @@ function LibraryCard({
           {canPreview && !trashed && encounter.outcome !== "false-positive" && (
             <div>
               <label>Director layout <select value={layout} onChange={(event) => setLayout(event.target.value as typeof layout)}>
-                <option value="full">Full frame</option><option value="balanced">Balanced</option><option value="reaction">Facecam</option>
+                <option value="floating">Floating Webcam</option>
+                <option value="balanced">Balanced Split</option>
+                <option value="gameplay">Gameplay Only</option>
+                <option value="full">Horizontal Full</option>
               </select></label>
               {layout !== "full" && <label>Facecam region (%) <input value={region} placeholder="x,y,width,height"
                 onChange={(event) => setRegion(event.target.value)} /></label>}

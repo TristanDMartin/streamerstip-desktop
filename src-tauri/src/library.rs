@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic::write_json;
 use crate::error::{DesktopError, DesktopResult};
-use crate::project::{new_id, now_iso, Project, ProjectStore};
+use crate::project::{new_id, now_iso, Project, ProjectStore, WebcamGeometry};
 
 pub const LIBRARY_SCHEMA_VERSION: u32 = 2;
 pub const ASPECT_HORIZONTAL: &str = "horizontal";
@@ -71,6 +71,8 @@ pub struct LibraryItem {
     pub encounter_feedback: Option<String>,
     #[serde(default)]
     pub encounter_decision: Option<EncounterDecision>,
+    #[serde(default)]
+    pub webcam_geometry: Option<WebcamGeometry>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -430,6 +432,7 @@ impl LibraryStore {
                 thumbnail_path: row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned()), favorite: false, trashed_at: None, created_at: now_iso(),
                 missing: !Path::new(source).is_file(), aspect: ASPECT_UNKNOWN.into(),
                 encounter: Some(row), encounter_id: None, moment_id: None, encounter_bounds: None, encounter_feedback: None, encounter_decision: None,
+                webcam_geometry: None,
             });
         }
         for (encounter_id, path, probe) in assets {
@@ -534,6 +537,9 @@ impl LibraryStore {
                     .max(from_probe.unwrap_or(0));
                 if size > 0 {
                     item.size_bytes = Some(size);
+                }
+                if media.webcam_geometry.is_some() {
+                    item.webcam_geometry = media.webcam_geometry.clone();
                 }
             }
         }
@@ -701,6 +707,7 @@ impl LibraryStore {
             moment_id: None,
             encounter_bounds: None,
             encounter_feedback: None, encounter_decision: None,
+            webcam_geometry: None,
         });
     }
 
@@ -952,6 +959,7 @@ mod tests {
             source_bytes: fs::metadata(original).map(|meta| meta.len()).unwrap_or(0),
             scenes: Vec::new(),
             silences: Vec::new(),
+            webcam_geometry: None,
         });
         if let Some(export) = export {
             project.exports.push(ExportRecord {
@@ -1245,6 +1253,7 @@ mod tests {
             moment_id: None,
             encounter_bounds: None,
             encounter_feedback: None, encounter_decision: None,
+            webcam_geometry: None,
         });
         store.persist().unwrap();
         let first_id = store.catalog.items[0].id.clone();

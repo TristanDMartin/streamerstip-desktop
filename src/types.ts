@@ -1,3 +1,22 @@
+export type WebcamShape = "circular" | "rectangular" | "none";
+export type WebcamCorner =
+  | "top-right"
+  | "top-left"
+  | "bottom-right"
+  | "bottom-left"
+  | "unknown";
+export type WebcamConfidence = "high" | "medium" | "low" | "none";
+export type WebcamSource = "stored" | "detected" | "manual";
+
+export interface WebcamGeometry {
+  crop: string;
+  shape: WebcamShape;
+  corner: WebcamCorner;
+  confidence: WebcamConfidence;
+  source: WebcamSource;
+  updatedAt?: string;
+}
+
 export interface ProbeInfo {
   durationMs: number;
   width: number;
@@ -25,6 +44,8 @@ export interface MediaAsset {
   sourceBytes?: number;
   scenes: SceneSpan[];
   silences: SilenceSpan[];
+  /** Stored/detected webcam crop for this recording. Never a generic top-right guess. */
+  webcamGeometry?: WebcamGeometry | null;
 }
 
 export interface SceneSpan {
@@ -424,6 +445,7 @@ export interface LibraryItem {
     bounds: EncounterBounds;
     decidedAt: string;
   } | null;
+  webcamGeometry?: WebcamGeometry | null;
   encounter?: {
     id: string;
     startSec: number;

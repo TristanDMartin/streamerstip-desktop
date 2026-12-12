@@ -1,17 +1,27 @@
 import type { AssemblyLayout } from "../types";
 import { layoutNeedsFacecam } from "./studioLayout";
+import {
+  gameplayComplement,
+  isGenericTopRightFallback,
+  parsePercentRect,
+  validStoredCrop,
+} from "./webcamGeometry";
+
+export const DIRECTOR_COMPOSITION_CONTRACT = "directorCompositionContract.v1";
 
 export type WebcamPlacement = "automatic" | "top" | "bottom";
 export type CameraShape = "rectangular" | "circular";
 export type PlacementMode = "automatic" | "manual";
 
 export interface ExportCompositionSpec {
+  contractVersion: typeof DIRECTOR_COMPOSITION_CONTRACT;
   evidenceOrigin: "creator";
   desktopLayout: string;
   layout: string;
   placementMode: PlacementMode;
   webcamPlacement: WebcamPlacement;
   cameraShape: CameraShape;
+  maskShape: CameraShape;
   facecam: string;
   gameplay: string;
   cameraSize: number;
@@ -19,30 +29,22 @@ export interface ExportCompositionSpec {
   cameraY: number;
   region: string;
   safeFallback: boolean;
-  /** Normalized crop when facecam is percent rect `x,y,w,h`. */
+  horizontal: { layout: "full" };
+  vertical: {
+    layout: string;
+    webcamPanelShare?: number;
+    gameplayPanelShare?: number;
+  };
   webcam?: {
     hasFacecam: boolean;
     confidence: "high" | "medium" | "none";
     crop?: { x: number; y: number; width: number; height: number };
     corner?: string;
+    maskShape?: CameraShape;
+    regionArg?: string;
+    cropRatio?: { unit: "ratio"; x: number; y: number; width: number; height: number };
   };
   gameplayCrop?: { x: number; y: number; width: number; height: number };
-}
-
-const AUTOMATIC_FACE = "70,5,28,32";
-const AUTOMATIC_GAMEPLAY = "0,0,100,70";
-
-function parsePercentRect(value: string): { x: number; y: number; width: number; height: number } | null {
-  const parts = value.split(",").map((part) => Number(part.trim()));
-  if (parts.length !== 4 || parts.some((part) => !Number.isFinite(part))) {
-    return null;
-  }
-  return {
-    x: parts[0] / 100,
-    y: parts[1] / 100,
-    width: parts[2] / 100,
-    height: parts[3] / 100,
-  };
 }
 
 function toDirectorLayout(layout: AssemblyLayout["layout"]): string {
@@ -65,29 +67,32 @@ function toDirectorLayout(layout: AssemblyLayout["layout"]): string {
 }
 
 function resolvedFacecam(layout: AssemblyLayout): string {
-  if (layout.placementMode === "manual" && layout.facecam.trim()) {
-    return layout.facecam.trim();
+  const crop = validStoredCrop(layout.facecam);
+  if (!crop) {
+    return "";
   }
-  if (layoutNeedsFacecam(layout.layout) && layout.facecam.trim()) {
-    return layout.facecam.trim();
+  if (isGenericTopRightFallback(crop)) {
+    return "";
   }
-  if (layoutNeedsFacecam(layout.layout)) {
-    return AUTOMATIC_FACE;
+  if (layout.placementMode === "manual" || layoutNeedsFacecam(layout.layout)) {
+    return crop;
   }
-  return "";
+  return crop;
 }
 
-function resolvedGameplay(layout: AssemblyLayout): string {
-  if (layout.placementMode === "manual" && layout.gameplay.trim()) {
-    return layout.gameplay.trim();
+function resolvedGameplay(layout: AssemblyLayout, facecam: string): string {
+  const stored = validStoredCrop(layout.gameplay);
+  if (stored && stored !== "0,0,100,70") {
+    return stored;
   }
-  if (layout.gameplay.trim()) {
-    return layout.gameplay.trim();
+  const face = parsePercentRect(facecam);
+  if (face && layoutNeedsFacecam(layout.layout)) {
+    return gameplayComplement(face);
   }
-  if (layoutNeedsFacecam(layout.layout)) {
-    return AUTOMATIC_GAMEPLAY;
+  if (layout.layout === "gameplay") {
+    return "0,0,100,100";
   }
-  return layout.layout === "gameplay" ? "0,0,100,100" : "";
+  return "";
 }
 
 function resolveWebcamPlacement(layout: AssemblyLayout): WebcamPlacement {
@@ -97,21 +102,39 @@ function resolveWebcamPlacement(layout: AssemblyLayout): WebcamPlacement {
   return layout.webcamPlacement;
 }
 
-/** One composition spec for Director / engine — not preview-only. */
+function verticalPanelShares(directorLayout: string): {
+  webcamPanelShare?: number;
+  gameplayPanelShare?: number;
+} {
+  if (directorLayout === "balanced") {
+    return { webcamPanelShare: 0.35, gameplayPanelShare: 0.65 };
+  }
+  if (directorLayout === "reaction") {
+    return { webcamPanelShare: 0.45, gameplayPanelShare: 0.55 };
+  }
+  return {};
+}
+
+/** One composition spec for preview and Director render — not preview-only. */
 export function buildExportCompositionSpec(layout: AssemblyLayout): ExportCompositionSpec {
   const facecam = resolvedFacecam(layout);
-  const gameplay = resolvedGameplay(layout);
+  const gameplay = resolvedGameplay(layout, facecam);
   const webcamCrop = parsePercentRect(facecam);
   const gameplayCrop = parsePercentRect(gameplay);
   const hasFacecam = Boolean(webcamCrop) && layoutNeedsFacecam(layout.layout);
   const directorLayout = toDirectorLayout(layout.layout);
+  const cameraShape = layout.layout === "floating" && layout.cameraShape === "rectangular"
+    ? "circular"
+    : layout.cameraShape;
   return {
+    contractVersion: DIRECTOR_COMPOSITION_CONTRACT,
     evidenceOrigin: "creator",
     desktopLayout: directorLayout,
     layout: directorLayout,
     placementMode: layout.placementMode,
     webcamPlacement: resolveWebcamPlacement(layout),
-    cameraShape: layout.cameraShape,
+    cameraShape,
+    maskShape: cameraShape,
     facecam,
     gameplay,
     cameraSize: layout.cameraSize,
@@ -119,11 +142,25 @@ export function buildExportCompositionSpec(layout: AssemblyLayout): ExportCompos
     cameraY: layout.cameraY,
     region: hasFacecam ? facecam : "-",
     safeFallback: layout.layout === "blurred" || layout.layout === "full" || !hasFacecam,
+    horizontal: { layout: "full" },
+    vertical: {
+      layout: directorLayout,
+      ...verticalPanelShares(directorLayout),
+    },
     webcam: {
       hasFacecam,
       confidence: hasFacecam ? "high" : "none",
       crop: webcamCrop ?? undefined,
-      corner: webcamCrop && webcamCrop.x >= 0.5 ? "top-right" : "top-left",
+      corner: webcamCrop
+        ? webcamCrop.x >= 0.5
+          ? "top-right"
+          : "top-left"
+        : undefined,
+      maskShape: hasFacecam ? cameraShape : undefined,
+      regionArg: hasFacecam ? facecam : undefined,
+      cropRatio: webcamCrop
+        ? { unit: "ratio", ...webcamCrop }
+        : undefined,
     },
     gameplayCrop: gameplayCrop ?? undefined,
   };
@@ -134,7 +171,7 @@ export function defaultAssemblyLayout(overrides?: Partial<AssemblyLayout>): Asse
     layout: "full",
     facecam: "",
     gameplay: "",
-    cameraSize: 31,
+    cameraSize: 35,
     cameraX: 92,
     cameraY: 8,
     captionFont: "Arial",
@@ -149,7 +186,7 @@ export function defaultAssemblyLayout(overrides?: Partial<AssemblyLayout>): Asse
     audioTrack: 0,
     placementMode: "automatic",
     webcamPlacement: "automatic",
-    cameraShape: "rectangular",
+    cameraShape: "circular",
     ...overrides,
   };
 }
