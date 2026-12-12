@@ -156,7 +156,7 @@ describe("generateComposition", () => {
 
   it("refuses Generate when loaded engine SHA does not match expected", () => {
     const engine: EngineIdentity = {
-      expectedSha: "4500291c8ac61ecdf39273419f87c19f348775ce",
+      expectedSha: "89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d",
       actualSha: "feed6490994824ceeb92cee56e46ae5cffc30abe",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/tippy-vod-guard",

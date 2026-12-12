@@ -4330,8 +4330,9 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 4500291c"));
+        assert!(err.contains("expected: 89d3db5c"));
         assert!(!err.contains("expected: ffc04213"));
+        assert!(!err.contains("expected: 4500291c"));
     }
 
     #[test]
