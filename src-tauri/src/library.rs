@@ -887,6 +887,25 @@ fn is_original_kind(kind: &str) -> bool {
     kind == KIND_ORIGINAL
 }
 
+/// Encounter rows do not store webcam. Inherit the original recording's crop.
+pub fn inherited_webcam_geometry<'a>(
+    item: &'a LibraryItem,
+    catalog: &'a [LibraryItem],
+) -> Option<&'a WebcamGeometry> {
+    if let Some(geometry) = item.webcam_geometry.as_ref() {
+        return Some(geometry);
+    }
+    catalog.iter().find_map(|row| {
+        if !is_original_kind(&row.kind) || row.trashed_at.is_some() {
+            return None;
+        }
+        if !same_path(&row.source_path, &item.source_path) {
+            return None;
+        }
+        row.webcam_geometry.as_ref()
+    })
+}
+
 fn is_generated_kind(kind: &str) -> bool {
     kind == KIND_EXPORT || kind == KIND_GENERATED
 }
@@ -1516,5 +1535,35 @@ mod tests {
             item.kind == "encounter" && item.encounter.as_ref().is_some_and(|row| row.outcome == "recommended")
         }));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn encounter_inherits_original_webcam_crop() {
+        let original: LibraryItem = serde_json::from_value(serde_json::json!({
+            "id": "lib_original",
+            "kind": "original",
+            "title": "vod.mp4",
+            "sourcePath": "E:/vod.mp4",
+            "createdAt": "2026-12-13T00:00:00Z",
+            "webcamGeometry": {
+                "crop": "82.5,10,12.5,13.3333",
+                "shape": "circular",
+                "corner": "top-right",
+                "confidence": "medium",
+                "source": "detected"
+            }
+        })).unwrap();
+        let encounter: LibraryItem = serde_json::from_value(serde_json::json!({
+            "id": "encounter:local-gaming-57500",
+            "kind": "encounter",
+            "title": "Why is it black though?",
+            "sourcePath": "E:/vod.mp4",
+            "createdAt": "2026-12-13T00:00:00Z",
+            "webcamGeometry": null
+        })).unwrap();
+        let catalog = [original, encounter.clone()];
+        let inherited = inherited_webcam_geometry(&encounter, &catalog).unwrap();
+        assert_eq!(inherited.crop, "82.5,10,12.5,13.3333");
+        assert_eq!(inherited.shape, "circular");
     }
 }
