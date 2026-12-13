@@ -11,8 +11,14 @@ import {
 } from "../lib/mediaRestartPolicy";
 import {
   PREVIEW_WINDOW_MS,
+  type PreviewRequestToken,
+  cancelObsoletePreviewSchedule,
+  nextPreviewRequestToken,
   previewTimeSecToSourceMs,
   previewWindowCovers,
+  resolveBoundedPlaybackAction,
+  resolveBoundedSeekPlan,
+  shouldAcceptPreparedWindow,
   sourceMsToPreviewTimeSec,
 } from "../lib/previewWindow";
 import { CompatibleVideo } from "./CompatibleVideo";
@@ -162,6 +168,8 @@ export function EditorBoard({
   const previewRequestTimer = useRef<number | null>(null);
   const pendingPreviewMs = useRef<number | null>(null);
   const pendingSeekMs = useRef<number | null>(null);
+  const pendingResumePlaying = useRef(false);
+  const activePreviewRequest = useRef<PreviewRequestToken | null>(null);
   const scrubbing = useRef(false);
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
@@ -513,6 +521,16 @@ export function EditorBoard({
   const restartForbidden = stickyRestartForbidden;
   const latest = project.tippyContext.versions.at(-1);
 
+  function beginPreviewRequest(sourceMs: number): PreviewRequestToken {
+    const token = nextPreviewRequestToken(
+      activePreviewRequest.current?.generation ?? 0,
+      sourceMs,
+      sourceReviewDuration,
+    );
+    activePreviewRequest.current = token;
+    return token;
+  }
+
   async function ensurePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (!media || !onRequestPreviewWindow) {
       setNote("Preview request is unavailable in this workspace.");
@@ -524,16 +542,24 @@ export function EditorBoard({
     }
     if (previewBusy || previewPreparing) return;
     if (previewBlocked && !options?.manual) return;
+    const token = beginPreviewRequest(sourceMs);
     setPreviewBusy(true);
     setPreviewBlocked("");
     setNote("Preparing preview…");
     try {
-      await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(sourceMs)));
+      await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(token.sourceMs)));
+      if (activePreviewRequest.current?.generation !== token.generation) {
+        return;
+      }
       setNote("Preview request admitted — preparing bounded window…");
     } catch (err: unknown) {
+      if (activePreviewRequest.current?.generation !== token.generation) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setPreviewBlocked(message);
       setNote(message);
+      activePreviewRequest.current = null;
     } finally {
       setPreviewBusy(false);
     }
@@ -541,17 +567,19 @@ export function EditorBoard({
 
   function schedulePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (options?.manual) {
-      if (previewRequestTimer.current != null) {
-        window.clearTimeout(previewRequestTimer.current);
-        previewRequestTimer.current = null;
-      }
+      previewRequestTimer.current = cancelObsoletePreviewSchedule({
+        timerId: previewRequestTimer.current,
+        clearTimer: (id) => window.clearTimeout(id),
+      });
       void ensurePreviewWindow(sourceMs, options);
       return;
     }
     pendingPreviewMs.current = sourceMs;
-    if (previewRequestTimer.current != null) {
-      window.clearTimeout(previewRequestTimer.current);
-    }
+    previewRequestTimer.current = cancelObsoletePreviewSchedule({
+      timerId: previewRequestTimer.current,
+      clearTimer: (id) => window.clearTimeout(id),
+    });
+    // Generation bumps when ensurePreviewWindow runs so rapid scrub keeps the latest target.
     previewRequestTimer.current = window.setTimeout(() => {
       previewRequestTimer.current = null;
       const next = pendingPreviewMs.current;
@@ -561,10 +589,42 @@ export function EditorBoard({
   }
 
   useEffect(() => () => {
-    if (previewRequestTimer.current != null) {
-      window.clearTimeout(previewRequestTimer.current);
-    }
+    previewRequestTimer.current = cancelObsoletePreviewSchedule({
+      timerId: previewRequestTimer.current,
+      clearTimer: (id) => window.clearTimeout(id),
+    });
   }, []);
+
+  function handleBoundedElementEnded() {
+    if (!usesBoundedWindow) {
+      pausePlaybackClock();
+      return;
+    }
+    const sourceMs = previewTimeSecToSourceMs(
+      videoRef.current?.currentTime ?? PREVIEW_WINDOW_MS / 1000,
+      previewWindowStartMs,
+    );
+    const action = resolveBoundedPlaybackAction({
+      sourceMs,
+      sourceDurationMs: sourceReviewDuration,
+      windowStartMs: previewWindowStartMs,
+      elementEnded: true,
+    });
+    if (action.kind === "source_ended") {
+      pausePlaybackClock();
+      setPlayhead(sourceReviewDuration);
+      setNote("");
+      return;
+    }
+    if (action.kind === "prepare_window") {
+      pendingSeekMs.current = action.sourceMs;
+      pendingResumePlaying.current = true;
+      pausePlaybackClock();
+      setPlayhead(action.sourceMs);
+      setNote("Loading next preview window…");
+      schedulePreviewWindow(action.sourceMs);
+    }
+  }
 
   useEffect(() => {
     if (!media || !onRequestPreviewWindow) return;
@@ -593,15 +653,43 @@ export function EditorBoard({
 
   useEffect(() => {
     if (!managedPath) return;
+    if (
+      usesBoundedWindow &&
+      !shouldAcceptPreparedWindow({
+        active: activePreviewRequest.current,
+        arrivedWindowStartMs: previewWindowStartMs,
+      })
+    ) {
+      return;
+    }
+    activePreviewRequest.current = null;
     setPreviewBlocked("");
     setPreviewBusy(false);
     setNote("Preview ready — play, scrub, and seek; scrubbing outside this window loads the next segment.");
     const resumeMs = pendingSeekMs.current;
-    if (resumeMs != null) {
-      pendingSeekMs.current = null;
-      window.requestAnimationFrame(() => seek(resumeMs));
-    }
-  }, [managedPath, media?.previewPath, media?.proxyPath]);
+    const shouldResume = pendingResumePlaying.current;
+    pendingSeekMs.current = null;
+    pendingResumePlaying.current = false;
+    if (resumeMs == null) return;
+    window.requestAnimationFrame(() => {
+      seek(resumeMs, { snap: false });
+      if (!shouldResume) return;
+      const video = videoRef.current;
+      if (!video) return;
+      video.muted = composition.audioMuted || volume <= 0;
+      video.volume = volume;
+      void video
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          monitorPlayback(video);
+        })
+        .catch(() => {
+          pausePlaybackClock();
+          setNote("Video playback could not resume after the preview window loaded.");
+        });
+    });
+  }, [managedPath, media?.previewPath, media?.proxyPath, media?.previewWindowStartMs]);
 
   useEffect(() => {
     if (audio) {
@@ -865,10 +953,29 @@ export function EditorBoard({
         if (playhead >= sourceReviewDuration) {
           setPlayhead(0);
         }
-        const sec = usesBoundedWindow
-          ? sourceMsToPreviewTimeSec(startMs, previewWindowStartMs)
-          : startMs / 1000;
-        video.currentTime = Math.max(0, sec);
+        if (usesBoundedWindow) {
+          const plan = resolveBoundedSeekPlan({
+            sourceMs: startMs,
+            sourceDurationMs: sourceReviewDuration,
+            windowStartMs: previewWindowStartMs,
+            isPlaying: true,
+          });
+          if (plan.kind === "source_ended") {
+            setPlayhead(plan.sourceMs);
+            return;
+          }
+          if (plan.kind === "prepare_window") {
+            pendingSeekMs.current = plan.sourceMs;
+            pendingResumePlaying.current = true;
+            setPlayhead(plan.sourceMs);
+            setNote("Preparing preview before playback…");
+            schedulePreviewWindow(plan.sourceMs);
+            return;
+          }
+          video.currentTime = Math.max(0, plan.previewTimeSec);
+        } else {
+          video.currentTime = Math.max(0, startMs / 1000);
+        }
         video.muted = composition.audioMuted || volume <= 0;
         video.volume = volume;
         void video
@@ -1000,13 +1107,37 @@ export function EditorBoard({
       setPlayhead(next);
       if (heavySource && !managedPath) {
         pendingSeekMs.current = next;
+        pendingResumePlaying.current = isPlaying;
+        if (isPlaying) pausePlaybackClock();
         schedulePreviewWindow(next);
         return;
       }
-      const sec = usesBoundedWindow
-        ? sourceMsToPreviewTimeSec(next, previewWindowStartMs)
-        : next / 1000;
-      applySharedClock(sec, isPlaying && !(videoRef.current?.paused ?? true));
+      if (usesBoundedWindow) {
+        const plan = resolveBoundedSeekPlan({
+          sourceMs: next,
+          sourceDurationMs: sourceReviewDuration,
+          windowStartMs: previewWindowStartMs,
+          isPlaying,
+        });
+        if (plan.kind === "source_ended") {
+          pausePlaybackClock();
+          return;
+        }
+        if (plan.kind === "prepare_window") {
+          pendingSeekMs.current = plan.sourceMs;
+          pendingResumePlaying.current = plan.resumePlaying;
+          if (plan.resumePlaying) pausePlaybackClock();
+          setNote("Preparing preview for that timestamp…");
+          schedulePreviewWindow(plan.sourceMs);
+          return;
+        }
+        applySharedClock(
+          plan.previewTimeSec,
+          plan.resumePlaying && !(videoRef.current?.paused ?? true),
+        );
+        return;
+      }
+      applySharedClock(next / 1000, isPlaying && !(videoRef.current?.paused ?? true));
       return;
     }
     const snapped = shouldSnap
@@ -1361,7 +1492,13 @@ export function EditorBoard({
                 cancelAnimationFrame(playbackFrame.current);
                 setIsPlaying(false);
               }}
-              onEnded={() => pausePlaybackClock()}
+              onEnded={() => {
+                if (recordingSourcePlayback && usesBoundedWindow) {
+                  handleBoundedElementEnded();
+                  return;
+                }
+                pausePlaybackClock();
+              }}
               onSeeked={(event) => {
                 syncPlayback(event.currentTarget);
               }}

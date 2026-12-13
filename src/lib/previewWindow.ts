@@ -80,3 +80,125 @@ export function resolveBoundedPlaybackAction(input: {
   const windowStartMs = alignPreviewWindowStart(sourceMs, sourceDurationMs, windowMs);
   return { kind: "prepare_window", sourceMs, windowStartMs };
 }
+
+export type BoundedSeekPlan =
+  | { kind: "play_local"; sourceMs: number; previewTimeSec: number; resumePlaying: boolean }
+  | {
+      kind: "prepare_window";
+      sourceMs: number;
+      windowStartMs: number;
+      resumePlaying: boolean;
+    }
+  | { kind: "source_ended"; sourceMs: number; resumePlaying: false };
+
+/** Seek/scrub plan. Paused seeks keep resumePlaying false after window prep. */
+export function resolveBoundedSeekPlan(input: {
+  sourceMs: number;
+  sourceDurationMs: number;
+  windowStartMs: number;
+  windowMs?: number;
+  isPlaying: boolean;
+}): BoundedSeekPlan {
+  const action = resolveBoundedPlaybackAction(input);
+  if (action.kind === "source_ended") {
+    return {
+      kind: "source_ended",
+      sourceMs: Math.max(0, Math.floor(input.sourceDurationMs)),
+      resumePlaying: false,
+    };
+  }
+  if (action.kind === "play_local") {
+    return {
+      kind: "play_local",
+      sourceMs: Math.max(0, Math.floor(input.sourceMs)),
+      previewTimeSec: action.previewTimeSec,
+      resumePlaying: input.isPlaying,
+    };
+  }
+  return {
+    kind: "prepare_window",
+    sourceMs: action.sourceMs,
+    windowStartMs: action.windowStartMs,
+    resumePlaying: input.isPlaying,
+  };
+}
+
+export type PreviewRequestToken = {
+  generation: number;
+  expectedWindowStartMs: number;
+  sourceMs: number;
+};
+
+/** Bump generation so rapid scrub supersedes in-flight prepares. */
+export function nextPreviewRequestToken(
+  previousGeneration: number,
+  sourceMs: number,
+  sourceDurationMs: number,
+  windowMs: number = PREVIEW_WINDOW_MS,
+): PreviewRequestToken {
+  const expectedWindowStartMs = alignPreviewWindowStart(
+    sourceMs,
+    sourceDurationMs,
+    windowMs,
+  );
+  return {
+    generation: previousGeneration + 1,
+    expectedWindowStartMs,
+    sourceMs: Math.max(0, Math.floor(sourceMs)),
+  };
+}
+
+export function shouldAcceptPreparedWindow(input: {
+  active: PreviewRequestToken | null;
+  arrivedWindowStartMs: number;
+  arrivedGeneration?: number;
+}): boolean {
+  if (!input.active) return true;
+  if (
+    input.arrivedGeneration != null &&
+    input.arrivedGeneration !== input.active.generation
+  ) {
+    return false;
+  }
+  return input.arrivedWindowStartMs === input.active.expectedWindowStartMs;
+}
+
+/** Optional adjacent prefetch targets (Guard must still admit each prepare). */
+export function adjacentPrefetchSourceMs(input: {
+  windowStartMs: number;
+  sourceDurationMs: number;
+  windowMs?: number;
+  guardAllowsPrefetch: boolean;
+}): number[] {
+  if (!input.guardAllowsPrefetch) return [];
+  const windowMs = input.windowMs ?? PREVIEW_WINDOW_MS;
+  const duration = Math.max(0, Math.floor(input.sourceDurationMs));
+  const start = Math.max(0, Math.floor(input.windowStartMs));
+  const targets: number[] = [];
+  const next = start + windowMs;
+  if (next < duration) targets.push(next);
+  const prev = start - windowMs;
+  if (prev >= 0) targets.push(prev);
+  return targets;
+}
+
+export function finalPartialWindowStart(
+  sourceDurationMs: number,
+  windowMs: number = PREVIEW_WINDOW_MS,
+): number {
+  return alignPreviewWindowStart(
+    Math.max(0, sourceDurationMs - 1),
+    sourceDurationMs,
+    windowMs,
+  );
+}
+
+export function cancelObsoletePreviewSchedule(input: {
+  timerId: number | null;
+  clearTimer: (id: number) => void;
+}): null {
+  if (input.timerId != null) {
+    input.clearTimer(input.timerId);
+  }
+  return null;
+}
