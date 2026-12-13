@@ -2878,6 +2878,13 @@ pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&
     let catalog = lock(&state.library).snapshot();
     if let Some(geometry) = crate::library::inherited_webcam_geometry(&item, &catalog.items) {
         project.media[0].webcam_geometry = Some(geometry.clone());
+    } else if let Some(job_dir) = row.job_dir.as_ref() {
+        // cc304a9 fallback: use cached Find AI detection crop when original has none.
+        if let Some(geometry) = crate::library::webcam_geometry_from_detection_file(job_dir) {
+            project.media[0].webcam_geometry = Some(geometry.clone());
+            let _ = lock(&state.library)
+                .apply_detected_webcam_geometry(&item.source_path, geometry);
+        }
     }
     record_version(&mut project, "Opened scanner highlight");
     lock(&state.store).save_project(&project, true)?;
@@ -2932,8 +2939,11 @@ pub fn export_scanner_encounter(
         return Err(err("Invalid encounter identifier"));
     }
     let crate::library::EncounterBounds { start_sec: start, end_sec: end } = encounter_range(&item, version)?;
-    let stored = item
-        .webcam_geometry
+    let catalog = lock(&state.library).snapshot();
+    let inherited = crate::library::inherited_webcam_geometry(&item, &catalog.items)
+        .cloned()
+        .or_else(|| crate::library::webcam_geometry_from_detection_file(job_dir));
+    let stored = inherited
         .as_ref()
         .map(|geometry| geometry.crop.trim().to_string())
         .unwrap_or_default();
@@ -4493,7 +4503,7 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: ecc4ed10"));
+        assert!(err.contains("expected: e9f47de1"));
         assert!(!err.contains("expected: af50ef84"));
         assert!(!err.contains("expected: 5edfed96"));
         assert!(!err.contains("expected: d170b1d0"));

@@ -403,6 +403,12 @@ impl LibraryStore {
                         .unwrap_or(std::cmp::Ordering::Equal),
                 )
         });
+        // Persist YuNet crop from any job folder onto the original so V Generate inherits it.
+        if let Some(job_dir) = rows.iter().find_map(|row| row.job_dir.as_ref()) {
+            if let Some(geometry) = webcam_geometry_from_detection_file(job_dir) {
+                let _ = persist_original_webcam_geometry(&mut self.catalog, source, geometry);
+            }
+        }
         for row in rows {
             let id = format!("encounter:{}", row.id);
             if let Some(item) = self.catalog.items.iter_mut().find(|item| item.id == id) {
@@ -904,6 +910,71 @@ pub fn inherited_webcam_geometry<'a>(
         }
         row.webcam_geometry.as_ref()
     })
+}
+
+/// Cached Find AI YuNet crop from job folder (cc304a9 fallback when original has no stored crop).
+pub fn webcam_geometry_from_detection_file(job_dir: &Path) -> Option<WebcamGeometry> {
+    let path = job_dir.join("webcam-detection.json");
+    let raw = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let state = value.get("state")?.as_str()?;
+    if state != "detected" {
+        return None;
+    }
+    let crop = value.get("cropPercent")?.as_str()?.trim();
+    if crop.is_empty() || crop == "0,0,0,0" {
+        return None;
+    }
+    let shape = value
+        .get("shape")
+        .and_then(|item| item.as_str())
+        .unwrap_or("circular")
+        .to_string();
+    let corner = value
+        .get("corner")
+        .and_then(|item| item.as_str())
+        .unwrap_or("top_right")
+        .replace('_', "-");
+    Some(WebcamGeometry {
+        crop: crop.to_string(),
+        shape,
+        corner,
+        confidence: "medium".into(),
+        source: "detected".into(),
+        updated_at: Some(now_iso()),
+    })
+}
+
+/// Persist detected crop onto the original library row so Open in editor / V Generate inherit it.
+pub fn persist_original_webcam_geometry(
+    catalog: &mut LibraryCatalog,
+    source: &str,
+    geometry: WebcamGeometry,
+) -> bool {
+    let Some(item) = catalog.items.iter_mut().find(|row| {
+        is_original_kind(&row.kind) && row.trashed_at.is_none() && same_path(&row.source_path, source)
+    }) else {
+        return false;
+    };
+    if item.webcam_geometry.is_some() {
+        return false;
+    }
+    item.webcam_geometry = Some(geometry);
+    true
+}
+
+impl LibraryStore {
+    pub fn apply_detected_webcam_geometry(
+        &mut self,
+        source: &str,
+        geometry: WebcamGeometry,
+    ) -> DesktopResult<bool> {
+        if !persist_original_webcam_geometry(&mut self.catalog, source, geometry) {
+            return Ok(false);
+        }
+        self.persist()?;
+        Ok(true)
+    }
 }
 
 fn is_generated_kind(kind: &str) -> bool {
@@ -1569,5 +1640,23 @@ mod tests {
         let inherited = inherited_webcam_geometry(&encounter, &catalog).unwrap();
         assert_eq!(inherited.crop, "82.5,10,12.5,13.3333");
         assert_eq!(inherited.shape, "circular");
+    }
+
+    #[test]
+    fn detection_file_supplies_webcam_crop_for_v_generate() {
+        let dir = std::env::temp_dir().join(format!("tippy-webcam-{}", uuid::Uuid::new_v4().simple()));
+        let job = dir.join("job");
+        fs::create_dir_all(&job).unwrap();
+        fs::write(
+            job.join("webcam-detection.json"),
+            r#"{"state":"detected","corner":"top_right","shape":"circular","cropPercent":"82.5000,3.3300,15.0000,20.0000","reason":"plurality"}"#,
+        )
+        .unwrap();
+        let geometry = webcam_geometry_from_detection_file(&job).expect("crop");
+        assert_eq!(geometry.crop, "82.5000,3.3300,15.0000,20.0000");
+        assert_eq!(geometry.shape, "circular");
+        assert_eq!(geometry.corner, "top-right");
+        assert_eq!(geometry.source, "detected");
+        let _ = fs::remove_dir_all(dir);
     }
 }
