@@ -4,26 +4,36 @@ import {
   buildStreamcopySmokePlan,
   formatSmokeChecklist,
 } from "./longformSmokeHarness";
-import { resolveBoundedPlaybackAction, resolveBoundedSeekPlan } from "./previewWindow";
+import {
+  PREVIEW_WINDOW_MS,
+  resolveBoundedPlaybackAction,
+  resolveBoundedSeekPlan,
+} from "./previewWindow";
 
 describe("longformSmokeHarness", () => {
-  it("plans three 120s windows for reaction-5min", () => {
+  it("plans 30s windows covering reaction-5min", () => {
     const plan = buildReaction5minSmokePlan();
-    expect(plan.windowStartsMs).toEqual([0, 120_000, 180_476]);
+    expect(plan.windowMs).toBe(PREVIEW_WINDOW_MS);
+    expect(plan.windowStartsMs[0]).toBe(0);
+    expect(plan.windowStartsMs[1]).toBe(PREVIEW_WINDOW_MS);
+    expect(plan.windowStartsMs.at(-1)).toBe(
+      plan.sourceDurationMs - PREVIEW_WINDOW_MS,
+    );
+    expect(plan.windowStartsMs.length).toBeGreaterThan(3);
     expect(plan.steps).toHaveLength(12);
     expect(formatSmokeChecklist(plan)).toContain("Full duration shown");
   });
 
-  it("offline-verifies play-past-120 and cross-window seeks", () => {
+  it("offline-verifies play-past-window and cross-window seeks", () => {
     const plan = buildReaction5minSmokePlan();
     expect(
       resolveBoundedPlaybackAction({
-        sourceMs: 120_000,
+        sourceMs: PREVIEW_WINDOW_MS,
         sourceDurationMs: plan.sourceDurationMs,
         windowStartMs: 0,
         elementEnded: true,
       }),
-    ).toMatchObject({ kind: "prepare_window", windowStartMs: 120_000 });
+    ).toMatchObject({ kind: "prepare_window", windowStartMs: PREVIEW_WINDOW_MS });
     expect(
       resolveBoundedSeekPlan({
         sourceMs: 180_000,
@@ -34,21 +44,24 @@ describe("longformSmokeHarness", () => {
     ).toMatchObject({ kind: "prepare_window", windowStartMs: 180_000 });
     expect(
       resolveBoundedSeekPlan({
-        sourceMs: 30_000,
+        sourceMs: 15_000,
         sourceDurationMs: plan.sourceDurationMs,
         windowStartMs: 240_000,
         isPlaying: false,
       }),
     ).toMatchObject({
       kind: "prepare_window",
-      windowStartMs: 30_000,
+      windowStartMs: 15_000,
       resumePlaying: false,
     });
   });
 
-  it("stream-copy plan covers two windows only", () => {
+  it("stream-copy plan covers the ~150s fixture with 30s windows", () => {
     const plan = buildStreamcopySmokePlan();
-    expect(plan.windowStartsMs.length).toBe(2);
     expect(plan.windowStartsMs[0]).toBe(0);
+    expect(plan.windowStartsMs.length).toBeGreaterThan(2);
+    expect(plan.windowStartsMs.at(-1)).toBe(
+      plan.sourceDurationMs - PREVIEW_WINDOW_MS,
+    );
   });
 });

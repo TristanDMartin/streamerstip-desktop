@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "./clipPlayback";
+import {
+  canDirectH264LoopbackPlayback,
+  isHeavyLibraryPreviewSource,
+  resolveClipPlayback,
+} from "./clipPlayback";
 import type { LibraryItem } from "../types";
 
 function base(partial: Partial<LibraryItem> & Pick<LibraryItem, "id" | "kind" | "title">): LibraryItem {
@@ -130,5 +134,45 @@ describe("isHeavyLibraryPreviewSource", () => {
         sizeBytes: null,
       }),
     ).toBe(true);
+  });
+});
+
+describe("canDirectH264LoopbackPlayback", () => {
+  it("allows reaction-5min class H.264/AAC under heavy thresholds", () => {
+    expect(
+      canDirectH264LoopbackPlayback({
+        videoCodec: "h264",
+        audioCodec: "aac",
+        durationMs: 300_476,
+        sizeBytes: 1_300_000_000,
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects non-H.264 and oversize/long sources", () => {
+    expect(
+      canDirectH264LoopbackPlayback({
+        videoCodec: "hevc",
+        audioCodec: "aac",
+        durationMs: 60_000,
+        sizeBytes: 100_000_000,
+      }),
+    ).toBe(false);
+    expect(
+      canDirectH264LoopbackPlayback({
+        videoCodec: "h264",
+        audioCodec: "aac",
+        durationMs: 31 * 60 * 1000,
+        sizeBytes: 100_000_000,
+      }),
+    ).toBe(false);
+    expect(
+      canDirectH264LoopbackPlayback({
+        videoCodec: "h264",
+        audioCodec: "aac",
+        durationMs: 60_000,
+        sizeBytes: 8_000_000_000,
+      }),
+    ).toBe(false);
   });
 });

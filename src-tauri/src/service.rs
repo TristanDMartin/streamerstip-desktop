@@ -581,13 +581,14 @@ mod preview_window_align_tests {
 
     #[test]
     fn short_media_aligns_to_zero() {
-        assert_eq!(align_preview_window_start(5_000, 60_000), 0);
+        assert_eq!(align_preview_window_start(5_000, 20_000), 0);
+        assert_eq!(align_preview_window_start(5_000, PREVIEW_WINDOW_MS), 0);
     }
 
     #[test]
     fn long_media_clamps_near_end() {
         let duration = 7_609_115;
-        let start = align_preview_window_start(7_500_000, duration);
+        let start = align_preview_window_start(7_600_000, duration);
         assert_eq!(start, duration - PREVIEW_WINDOW_MS);
     }
 

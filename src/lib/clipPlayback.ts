@@ -38,6 +38,31 @@ export function isHeavyProjectMedia(input: {
   return durationMs > HEAVY_PREVIEW_DURATION_MS || sizeHeavy;
 }
 
+const DIRECT_H264_AUDIO = new Set(["", "aac", "mp3", "opus", "vorbis"]);
+
+/**
+ * Browser-compatible H.264 sources can play via loopback `/v/` without a
+ * re-encoded preview window (DF-87). Still refuse multi-hour / ≥8GB giants.
+ */
+export function canDirectH264LoopbackPlayback(input: {
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+  durationMs?: number | null;
+  sizeBytes?: number | null;
+}): boolean {
+  const video = (input.videoCodec ?? "").trim().toLowerCase();
+  if (video !== "h264" && video !== "avc1") return false;
+  const audio = (input.audioCodec ?? "").trim().toLowerCase();
+  if (!DIRECT_H264_AUDIO.has(audio)) return false;
+  const durationMs = input.durationMs ?? 0;
+  if (durationMs <= 0 || durationMs > HEAVY_PREVIEW_DURATION_MS) return false;
+  const sizeBytes = input.sizeBytes;
+  if (sizeBytes != null && Number.isFinite(sizeBytes) && sizeBytes >= HEAVY_MEDIA_BYTES) {
+    return false;
+  }
+  return true;
+}
+
 export interface ClipRange {
   startSec: number;
   endSec: number;

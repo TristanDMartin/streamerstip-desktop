@@ -99,7 +99,9 @@ pub fn plan_import_canonical() -> Vec<TaskNode> {
 }
 
 /// Bounded preview window (not full-length proxy). Default window length is applied in the job handler.
-pub const PREVIEW_WINDOW_MS: u64 = 120_000;
+/// On-demand bounded preview length. Kept short so stream-copy prepares stay
+/// in the low-second range (DF-87); was 120_000 when every window re-encoded.
+pub const PREVIEW_WINDOW_MS: u64 = 30_000;
 
 pub fn plan_preview_window_on_demand() -> Vec<TaskNode> {
     plan_preview_window_on_demand_at(0)
