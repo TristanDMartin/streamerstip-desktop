@@ -4,6 +4,7 @@ import {
   alignPreviewWindowStart,
   previewTimeSecToSourceMs,
   previewWindowCovers,
+  resolveBoundedPlaybackAction,
   sourceMsToPreviewTimeSec,
 } from "./previewWindow";
 
@@ -33,5 +34,59 @@ describe("preview window time mapping", () => {
   it("reports coverage gaps for scrub outside the window", () => {
     expect(previewWindowCovers(10_000, 0)).toBe(true);
     expect(previewWindowCovers(200_000, 0)).toBe(false);
+  });
+});
+
+describe("resolveBoundedPlaybackAction", () => {
+  const sourceDurationMs = 7_609_115;
+
+  it("plays inside the prepared window on the local element clock", () => {
+    expect(
+      resolveBoundedPlaybackAction({
+        sourceMs: 45_000,
+        sourceDurationMs,
+        windowStartMs: 0,
+      }),
+    ).toEqual({ kind: "play_local", previewTimeSec: 45 });
+  });
+
+  it("does not treat element end as source end — requests the next window", () => {
+    expect(
+      resolveBoundedPlaybackAction({
+        sourceMs: 120_000,
+        sourceDurationMs,
+        windowStartMs: 0,
+        elementEnded: true,
+      }),
+    ).toEqual({
+      kind: "prepare_window",
+      sourceMs: 120_000,
+      windowStartMs: 120_000,
+    });
+  });
+
+  it("maps a mid-file scrub outside the current window to a new prepare", () => {
+    expect(
+      resolveBoundedPlaybackAction({
+        sourceMs: 3_600_000,
+        sourceDurationMs,
+        windowStartMs: 0,
+      }),
+    ).toEqual({
+      kind: "prepare_window",
+      sourceMs: 3_600_000,
+      windowStartMs: 3_600_000,
+    });
+  });
+
+  it("ends only when the source timeline is exhausted", () => {
+    expect(
+      resolveBoundedPlaybackAction({
+        sourceMs: sourceDurationMs,
+        sourceDurationMs,
+        windowStartMs: sourceDurationMs - PREVIEW_WINDOW_MS,
+        elementEnded: true,
+      }),
+    ).toEqual({ kind: "source_ended" });
   });
 });
