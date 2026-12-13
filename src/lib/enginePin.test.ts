@@ -18,7 +18,7 @@ const enginePinMarkdown = readFileSync(
 describe("enginePin", () => {
   it("pins ENGINE_PIN.md to engine unified candidate tip (112+113)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("7fac084de540815a3336110732c7c661c176db98");
+    expect(actual).toBe("a42249d6862ede906d98774557c40380ccdc4447");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );
@@ -59,7 +59,7 @@ describe("enginePin", () => {
   });
 
   it("treats a stale junction SHA as a mismatch", () => {
-    const pin = "7fac084de540815a3336110732c7c661c176db98";
+    const pin = "a42249d6862ede906d98774557c40380ccdc4447";
     expect(
       engineShaMatches(
         "feed6490994824ceeb92cee56e46ae5cffc30abe",
@@ -78,12 +78,12 @@ describe("enginePin", () => {
     expect(engineShaMatches("c8128e51", pin)).toBe(false);
     expect(engineShaMatches("454d5c41", pin)).toBe(false);
     expect(engineShaMatches("29cffe26", pin)).toBe(false);
-    expect(engineShaMatches("7fac084d", pin)).toBe(true);
+    expect(engineShaMatches("a42249d6", pin)).toBe(true);
   });
 
   it("formats expected vs actual for Generate refuse", () => {
     const identity: EngineIdentity = {
-      expectedSha: "7fac084de540815a3336110732c7c661c176db98",
+      expectedSha: "a42249d6862ede906d98774557c40380ccdc4447",
       actualSha: "5edfed96807c4230176f1137a7f286d5fef3020b",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/streamerstipReact-longform-analysis",
@@ -92,7 +92,7 @@ describe("enginePin", () => {
       refuseMessage: "",
     };
     const prompt = engineMismatchPrompt(identity);
-    expect(prompt).toContain("expected: 7fac084d");
+    expect(prompt).toContain("expected: a42249d6");
     expect(prompt).toContain("actual:   5edfed96");
     expect(prompt).toContain("canonical: E:/streamerstipReact-longform-analysis");
     expect(prompt).toContain("source: packaged");
