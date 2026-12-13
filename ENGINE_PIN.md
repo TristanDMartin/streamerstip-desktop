@@ -4,9 +4,9 @@
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
 
-## Long-form desktop wiring (this branch)
+## Unified development candidate (this branch)
 
-Use this checkout for offline Find AI long-form window wiring (progress, cancel/resume, Guard admission UX). Track A / PR 31 tip stay untouched — this branch only.
+Phase 4 consolidation: desktop PR 31 (`88cbbe6` clipping + captions), PR 32 (`862bd3e` long-form playback), PR 33 (Find AI long-form wiring). Offline candidate only — no merge/deploy.
 
 | Field | Value |
 | --- | --- |
