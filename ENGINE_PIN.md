@@ -10,12 +10,12 @@ Phase 4 consolidation: desktop PR 31 (`88cbbe6` clipping + captions), PR 32 (`86
 
 | Field | Value |
 | --- | --- |
-| Branch | `cursor/engine-df86d-cancel-resume-a428` (PR 118; on DF-86c `84cb09b5`) |
-| **Commit SHA** | `a42249d6862ede906d98774557c40380ccdc4447` |
-| Parent ancestry | DF-86d `29cffe26031e799177f1e2a06101c0e74e5c1423` ← DF-86c `84cb09b5bd0e27b5f0ff7cc6e0a4f8c4f451fd3e` ← unified merge `af50ef84047fe8920fa5968ee1539abed86f71c2` (PR 112 `d19f4ca5` + PR 113 `c8128e51`) on PR 111 `5edfed96807c4230176f1137a7f286d5fef3020b` / PR 110 `9d0b6b6180882fc799edd2215e4610f3d6e129ca`. Generate **refuses** those SHAs as stale on this branch. |
-| Includes | DF-86e complete offline: per-window Qwen `temporal/lf-wN/` ledgers; duration-normalized analysis cache keys + sibling resolve on resume; 7-window cancel→resume provider call-count contract. Nested cancel patches `scanner-work/` **and** `jobs/<hash>/` markers + checkpoints (shared `resolveIntensiveArtifactDirs`); Find AI fails fast on ENGINE_PIN drift; worktree `commondir` SHA read; cross-boundary admission contract. DF-86d: cancel `exitReason` vs crash recovery; longform Qwen in-memory evidence; checkpoint cancelled on interrupt. Webcam overlay fuse helper (unused by Find AI until PR 120 GO). DF-86c uncertain YuNet; admission/pipeline; longform windows; `providerBatch.ts`; Dynamic captions `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1`, chrome `5e2bb462573a7ce6adbca2c7fbcb39cbf0158e6f`, goldens `89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d`, consume `4500291c8ac61ecdf39273419f87c19f348775ce`, captions `ffc04213a24c96c4f35b73e5896e3ae2950f25da`, webcam `7fd167f391c22340c2c723fb88ce8a5eb07f9694`, T3 artifact `feed6490994824ceeb92cee56e46ae5cffc30abe`. |
+| Branch | `cursor/longform-stage-resume-cc9c` (PR 122; stacked on PR 118 `a42249d6`) |
+| **Commit SHA** | `591521d7147a9df44635483945788e166734f7a6` |
+| Parent ancestry | PR 122 stage-resume `c649be83` ← DF-86e complete `a42249d6` ← DF-86d `29cffe26` ← DF-86c `84cb09b5` ← unified merge `af50ef84`. Generate **refuses** those older SHAs as stale on this branch. |
+| Includes | DF-86e accel offline B/C/D: checkpoint-trusted window skip + recover; Qwen outcome merge into longform candidates/ranking (no threshold weaken); stage-resume ranking→library→finalize→generate_ready without providers. Prior DF-86e: per-window Qwen `temporal/lf-wN/` ledgers; duration-normalized cache keys; nested cancel markers; admission contract. Webcam overlay fuse helper unused by Find AI until PR 120 GO. |
 
-**Do not pin only `29cffe26`, `84cb09b5`, `e9f47de1`, `ecc4ed10`, `af50ef84`, `5edfed96`, `9d0b6b61`, `d170b1d0`, `d19f4ca5`, `c8128e51`, `3328e2e1`, `ef6d8bc4`, `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is the DF-86e tip above (`a42249d6…`).
+**Do not pin only `29cffe26`, `84cb09b5`, `e9f47de1`, `ecc4ed10`, `af50ef84`, `5edfed96`, `9d0b6b61`, `d170b1d0`, `d19f4ca5`, `c8128e51`, `3328e2e1`, `ef6d8bc4`, `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is the DF-86e stage-resume tip above (`591521d7…`). Frozen accel acceptance remains on `a42249d6` / exe `CCF41402…` — do not overwrite that freeze.
 
 **Pin worktree:** keep a **detached** checkout at this SHA (e.g. `E:\streamerstipReact-df86e-pin` via `scripts/windows/ensure-engine-pin-worktree.ps1`). Do not point runners at an attached branch worktree — set `TIPPY_STREAMERSTIP_REACT_ROOT` to the detached pin path.
 
@@ -35,11 +35,11 @@ Paired desktop minimum: PR [#25](https://github.com/TristanDMartin/streamerstip-
 
 ## Local checkout
 
-Prefer detached pin worktree `E:\streamerstipReact-df86e-pin` at `a42249d6…`. `E:\streamerstipReact-unified-pin` may track the PR branch for development — runners must not use a drifted attached HEAD. Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
+Prefer detached pin worktree at `591521d7…` for this stack (e.g. retarget after freeze clear). Frozen `E:\streamerstipReact-df86e-pin` stays `a42249d6` until founder GO. `E:\streamerstipReact-unified-pin` may track the PR branch for development — runners must not use a drifted attached HEAD. Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
 
-`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`a42249d6…`).
+`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`591521d7…`).
 
-`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `a42249d6862ede906d98774557c40380ccdc4447` when staging this unified candidate.
+`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `591521d7147a9df44635483945788e166734f7a6` when staging this unified candidate.
 
 ## Remaining local-file dependencies (documented packaging gap)
 
