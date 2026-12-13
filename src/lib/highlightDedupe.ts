@@ -15,6 +15,12 @@ function normalizeTitle(title: string | null | undefined): string {
   return (title ?? "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 }
 
+function largelyContained(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  const shared = overlap(aStart, aEnd, bStart, bEnd);
+  const smaller = Math.min(aEnd - aStart, bEnd - bStart);
+  return smaller > 0 && shared / smaller >= 0.65;
+}
+
 function sameMoment(left: LibraryItem, right: LibraryItem): boolean {
   const a = left.encounter;
   const b = right.encounter;
@@ -22,8 +28,17 @@ function sameMoment(left: LibraryItem, right: LibraryItem): boolean {
   if (left.sourcePath.replace(/\\/g, "/").toLowerCase() !== right.sourcePath.replace(/\\/g, "/").toLowerCase()) {
     return false;
   }
-  const temporal = iou(a.startSec, a.endSec, b.startSec, b.endSec) >= 0.28
-    || overlap(a.startSec, a.endSec, b.startSec, b.endSec) / Math.min(a.endSec - a.startSec, b.endSec - b.startSec) >= 0.55;
+  const shared = overlap(a.startSec, a.endSec, b.startSec, b.endSec);
+  const smaller = Math.min(a.endSec - a.startSec, b.endSec - b.startSec);
+  const contained = largelyContained(a.startSec, a.endSec, b.startSec, b.endSec);
+  const bothNeedsReview = a.outcome === "needs-review" && b.outcome === "needs-review";
+  // DF-86c review UI: nested SigLIP/speech cards and light adjacent needs-review overlaps.
+  const temporal = contained
+    || iou(a.startSec, a.endSec, b.startSec, b.endSec) >= 0.28
+    || (smaller > 0 && shared / smaller >= 0.55)
+    || (bothNeedsReview && smaller > 0 && shared / smaller >= 0.4)
+    || (bothNeedsReview && iou(a.startSec, a.endSec, b.startSec, b.endSec) >= 0.2)
+    || (bothNeedsReview && shared >= 4);
   if (!temporal) return false;
   // Near-identical windows are the same moment even when titles differ (e.g. generated fallback titles).
   if (Math.abs(a.startSec - b.startSec) <= 0.35 && Math.abs(a.endSec - b.endSec) <= 0.35) return true;
@@ -32,12 +47,27 @@ function sameMoment(left: LibraryItem, right: LibraryItem): boolean {
   const generated = /^encounter at /.test(leftTitle) || /^encounter at /.test(rightTitle);
   if (!leftTitle || !rightTitle || generated) return true;
   if (leftTitle === rightTitle) return true;
+  // Nested needs-review extras (SigLIP inside speech) collapse; distinct recommended titles stay.
+  if (bothNeedsReview && (contained || shared / Math.max(smaller, 1e-6) >= 0.45)) return true;
   const leftTokens = new Set(leftTitle.split(" ").filter((token) => token.length > 2));
   const rightTokens = new Set(rightTitle.split(" ").filter((token) => token.length > 2));
-  let shared = 0;
-  for (const token of leftTokens) if (rightTokens.has(token)) shared += 1;
-  const denom = leftTokens.size + rightTokens.size - shared;
-  return denom > 0 ? shared / denom >= 0.34 : false;
+  let sharedTokens = 0;
+  for (const token of leftTokens) if (rightTokens.has(token)) sharedTokens += 1;
+  const denom = leftTokens.size + rightTokens.size - sharedTokens;
+  if (denom > 0 && sharedTokens / denom >= 0.34) return true;
+  // DF-86c adjacent speech: one card's title is quoted in the other's description
+  // (e.g. "Wasn't that a door?" inside the black/wait window). Do not use full
+  // description Jaccard — flashlight lore text wrongly matches the prior speech card.
+  if (bothNeedsReview && shared >= 4) {
+    const leftDesc = normalizeTitle(a.description);
+    const rightDesc = normalizeTitle(b.description);
+    const titleInOther = (title: string, otherTitle: string, otherDesc: string): boolean =>
+      title.length >= 8 && (otherTitle.includes(title) || otherDesc.includes(title));
+    if (titleInOther(leftTitle, rightTitle, rightDesc) || titleInOther(rightTitle, leftTitle, leftDesc)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function rank(item: LibraryItem): number {

@@ -200,4 +200,113 @@ describe("LibraryView", () => {
       "Horizontal Full",
     ]);
   });
+
+  it("DF-86c: needs-review with stale top-highlight tier shows Needs Review and collapses overlaps", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:black-wait",
+          kind: "encounter",
+          title: "Why is it black though?",
+          sourcePath: "/tmp/df86c.mp4",
+          projectId: null,
+          mediaId: null,
+          width: null,
+          height: null,
+          durationMs: 20_000,
+          sizeBytes: 50_000_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-13T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "black-wait",
+            startSec: 58.5,
+            endSec: 78.5,
+            outcome: "needs-review",
+            reason: "Speech alone does not establish a gameplay highlight.",
+            description: "Why is it black though? Wait, what just happened? Wasn't that a door?",
+            confidence: 0.55,
+            editorial: { tier: "needs-review", explanation: "Available observations do not establish a sustained reaction with nearby context." },
+          },
+        },
+        {
+          id: "encounter:door-speech",
+          kind: "encounter",
+          title: "Wasn't that a door?",
+          sourcePath: "/tmp/df86c.mp4",
+          projectId: null,
+          mediaId: null,
+          width: null,
+          height: null,
+          durationMs: 20_000,
+          sizeBytes: 50_000_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-13T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "door-speech",
+            startSec: 73.5,
+            endSec: 93.5,
+            outcome: "needs-review",
+            reason: "Speech alone does not establish a gameplay highlight.",
+            description:
+              "Wait, what just happened? Wasn't that a door? Yo, the good old days, with the legend of Zelda, we've been all rolling into these shits and throwing them around.",
+            confidence: 0.5,
+            editorial: { tier: "needs-review" },
+          },
+        },
+        {
+          id: "encounter:flashlight",
+          kind: "encounter",
+          title: "Open that door over there.",
+          sourcePath: "/tmp/df86c.mp4",
+          projectId: null,
+          mediaId: null,
+          width: null,
+          height: null,
+          durationMs: 20_000,
+          sizeBytes: 50_000_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-13T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "flashlight",
+            startSec: 86.5,
+            endSec: 106.5,
+            outcome: "needs-review",
+            reason: "Ordinary locomotion visual change without a distinctive reveal. Kept for review.",
+            whyWorthClipping: "Unexpected visual change lines up with a spoken reaction, so the beat is clip-worthy.",
+            confidence: 0.76,
+            editorial: {
+              tier: "top-highlight",
+              explanation: "Existing recommendation policy determines this outcome.",
+            },
+          },
+        },
+      ],
+    });
+    render(<LibraryView highlights />);
+    expect(await screen.findByTestId("library-item-encounter:flashlight")).toBeTruthy();
+    expect(screen.getByTestId("library-item-encounter:black-wait")).toBeTruthy();
+    expect(screen.queryByTestId("library-item-encounter:door-speech")).toBeNull();
+    const flashlightClass = screen.getAllByTestId("highlight-classification")
+      .find((node) => node.textContent?.includes("86.50"));
+    expect(flashlightClass?.textContent).toMatch(/Needs Review/);
+    expect(flashlightClass?.textContent).not.toMatch(/Historical Highlight|Top Highlight/);
+    expect(screen.queryByText(/clip-worthy/i)).toBeNull();
+    expect(screen.queryByText(/Existing recommendation policy/i)).toBeNull();
+    const classification = screen.getByLabelText("Classification") as HTMLSelectElement;
+    expect([...classification.options].map((option) => option.text)).toEqual([
+      "All classifications",
+      "Top Highlight",
+      "Potential Highlight",
+      "Needs Review",
+      "Rejected",
+    ]);
+  });
 });

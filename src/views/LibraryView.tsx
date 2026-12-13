@@ -1,6 +1,12 @@
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
+  highlightClassification,
+  HIGHLIGHT_CLASSIFICATION_FILTERS,
+  isBoilerplateEditorialExplanation,
+  shouldShowWhyWorthClipping,
+} from "../lib/highlightClassification";
+import {
   applyCanonicalMediaContract,
   reportDuplicateHighlightOrigins,
 } from "../lib/highlightDedupe";
@@ -424,7 +430,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
             Classification
             <select value={classificationFilter} onChange={(event) => setClassificationFilter(event.target.value)}>
               <option value="">All classifications</option>
-              {["Top Highlight", "Historical Highlight", "Potential Highlight", "Needs Review", "Rejected"].map((label) => (
+              {HIGHLIGHT_CLASSIFICATION_FILTERS.map((label) => (
                 <option key={label}>{label}</option>
               ))}
             </select>
@@ -801,12 +807,6 @@ function FolderNode({
   );
 }
 
-function highlightClassification(encounter: NonNullable<LibraryItem["encounter"]>): string {
-  if (encounter.outcome === "recommended") return encounter.editorialPolicyVersion === 2 ? "Top Highlight" : "Historical Highlight";
-  if (encounter.outcome === "false-positive") return "Rejected";
-  return encounter.editorial?.tier === "potential-highlight" ? "Potential Highlight" : "Needs Review";
-}
-
 function LibraryCard({
   onExport,
   item,
@@ -959,15 +959,27 @@ function LibraryCard({
       </div>
       {encounter && (
         <div onClick={(event) => event.stopPropagation()}>
-          <p><strong>{highlightClassification(encounter)}</strong> · {(range ?? encounter).startSec.toFixed(2)}–{(range ?? encounter).endSec.toFixed(2)} s
-            {" "}({formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))})</p>
+          <p data-testid="highlight-classification">
+            <strong>{highlightClassification(encounter)}</strong>
+            {" · "}
+            {(range ?? encounter).startSec.toFixed(2)}–{(range ?? encounter).endSec.toFixed(2)} s
+            {" "}({formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))})
+          </p>
           <p>{encounter.reason}</p>
-          {encounter.editorial?.explanation && encounter.editorial.explanation !== encounter.reason && (
+          {shouldShowWhyWorthClipping(encounter) ? (
+            <p className="notice">{encounter.whyWorthClipping}</p>
+          ) : null}
+          {encounter.editorial?.explanation
+            && encounter.editorial.explanation !== encounter.reason
+            && !isBoilerplateEditorialExplanation(encounter.editorial.explanation) ? (
             <p className="notice">{encounter.editorial.explanation}</p>
-          )}
-          {encounter.historicalReason && <p>Original recommendation: {encounter.historicalReason}</p>}
-          {highlightClassification(encounter) === "Historical Highlight" && <p>Saved recommendation from an earlier editorial policy.</p>}
-          {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
+          ) : null}
+          {encounter.outcome === "recommended" && encounter.historicalReason ? (
+            <p>Original recommendation: {encounter.historicalReason}</p>
+          ) : null}
+          {highlightClassification(encounter) === "Historical Highlight" ? (
+            <p>Saved recommendation from an earlier editorial policy.</p>
+          ) : null}
           {onOpenEditor && canPreview && !trashed && (
             <button type="button" className="secondary" onClick={() => void onOpenEditor(versionId && versionId !== "evidence" ? versionId : null)}>Open in editor</button>
           )}
