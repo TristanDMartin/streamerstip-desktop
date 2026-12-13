@@ -1007,6 +1007,7 @@ mod tests {
             thumbnail_path: None,
             preview_path: None,
             preview_window_start_ms: 0,
+            preview_windows: Vec::new(),
             waveform: Vec::new(),
             probe: None,
             imported_at: now_iso(),
