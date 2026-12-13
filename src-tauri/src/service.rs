@@ -11,7 +11,7 @@ use crate::account::{self, LocalAccount};
 use crate::editor::TimelineEdit;
 use crate::error::{DesktopError, DesktopResult};
 use crate::flags::{self, FeatureFlags};
-use crate::jobs::JobState;
+use crate::jobs::{Job, JobState};
 use crate::library::{LibrarySnapshot, LibraryStore};
 use crate::log::log_line;
 use crate::media::{waveform_peaks, EngineStatus, MediaEngine, ProbeInfo};
@@ -475,42 +475,93 @@ pub fn request_preview_window(
     let target_ms = start_ms.unwrap_or(0);
     let aligned = align_preview_window_start(target_ms, duration_ms);
     let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(duration_ms.max(1_000));
+    let now = crate::preview_window_cache::now_ms();
+    let keep_subject = crate::preview_window_cache::subject_id_for_start(aligned);
     {
         let media = project
             .media
             .iter_mut()
             .find(|media| media.media_id == media_id)
             .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
-        let covers = media
-            .preview_path
-            .as_ref()
-            .is_some_and(|path| Path::new(path).is_file())
-            && target_ms >= media.preview_window_start_ms
-            && target_ms < media.preview_window_start_ms.saturating_add(window_ms);
-        if covers {
+        if let Some(hit_start) = crate::preview_window_cache::lookup_cached_window(
+            media,
+            target_ms,
+            window_ms,
+        )
+        .map(|entry| entry.window_start_ms)
+        {
+            let _ = crate::preview_window_cache::activate_cached_window(media, hit_start, now);
+            store.save_project(&project, true)?;
             return Ok(project);
         }
-        if let Some(path) = media.preview_path.as_ref() {
-            let _ = std::fs::remove_file(path);
+        if crate::preview_window_cache::legacy_preview_covers(media, target_ms, window_ms) {
+            return Ok(project);
         }
+        // Keep other cached windows on disk; clear only the active slot until the new window lands.
         media.preview_path = None;
         media.preview_window_start_ms = aligned;
+    }
+    let obsolete_running =
+        mark_obsolete_preview_jobs(&mut project, media_id, &keep_subject);
+    for job_id in obsolete_running {
+        if let Some(flag) = lock(&state.cancels).get(&job_id) {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
     let already = project.jobs.iter().any(|job| {
         job.media_id == media_id
             && job.job_type == "create_preview_window"
             && !job.state.is_terminal()
+            && preview_job_targets_start(job, aligned)
     });
     if !already {
         Orchestrator.enqueue(
             &mut project,
             media_id,
-            &crate::runtime::plan_preview_window_on_demand(),
+            &crate::runtime::plan_preview_window_on_demand_at(aligned),
         );
     }
     record_version(&mut project, "Requested preview window");
     store.save_project(&project, true)?;
     Ok(project)
+}
+
+fn preview_job_targets_start(job: &Job, start_ms: u64) -> bool {
+    match crate::preview_window_cache::parse_preview_subject_id(&job.subject_id) {
+        Some(subject) => subject == start_ms,
+        None => start_ms == 0 && job.subject_id.is_empty(),
+    }
+}
+
+/// Cancel queued/waiting obsolete prepares; return running job ids that need cancel flags.
+fn mark_obsolete_preview_jobs(
+    project: &mut Project,
+    media_id: &str,
+    keep_subject: &str,
+) -> Vec<String> {
+    let mut running_to_cancel = Vec::new();
+    for job in project.jobs.iter_mut() {
+        if job.media_id != media_id || job.job_type != "create_preview_window" {
+            continue;
+        }
+        if job.state.is_terminal() {
+            continue;
+        }
+        if job.subject_id == keep_subject
+            || (job.subject_id.is_empty() && keep_subject == "0")
+        {
+            continue;
+        }
+        if job.state == JobState::Running {
+            job.message = "Superseded by newer preview window".into();
+            running_to_cancel.push(job.job_id.clone());
+            continue;
+        }
+        job.state = JobState::Cancelled;
+        job.message = "Superseded by newer preview window".into();
+        job.completed_at = Some(now_iso());
+    }
+    running_to_cancel
 }
 
 fn align_preview_window_start(target_ms: u64, duration_ms: u64) -> u64 {
@@ -523,7 +574,9 @@ fn align_preview_window_start(target_ms: u64, duration_ms: u64) -> u64 {
 
 #[cfg(test)]
 mod preview_window_align_tests {
-    use super::align_preview_window_start;
+    use super::{align_preview_window_start, preview_job_targets_start};
+    use crate::jobs::{Job, JobState};
+    use crate::project::{now_iso, Project};
     use crate::runtime::PREVIEW_WINDOW_MS;
 
     #[test]
@@ -536,6 +589,55 @@ mod preview_window_align_tests {
         let duration = 7_609_115;
         let start = align_preview_window_start(7_500_000, duration);
         assert_eq!(start, duration - PREVIEW_WINDOW_MS);
+    }
+
+    fn queued_preview(project: &Project, subject: &str) -> Job {
+        Job {
+            job_id: format!("job_{subject}"),
+            project_id: project.project_id.clone(),
+            job_type: "create_preview_window".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Queued,
+            progress: 0.0,
+            dependencies: Vec::new(),
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+            media_id: "media_1".into(),
+            message: String::new(),
+            subject_id: subject.into(),
+            explanation: String::new(),
+        }
+    }
+
+    #[test]
+    fn preview_job_subject_matches_aligned_start() {
+        let project = Project::create("Preview", "owner_1");
+        let job = queued_preview(&project, "120000");
+        assert!(preview_job_targets_start(&job, 120_000));
+        assert!(!preview_job_targets_start(&job, 0));
+        let legacy = queued_preview(&project, "");
+        assert!(preview_job_targets_start(&legacy, 0));
+        assert!(!preview_job_targets_start(&legacy, 120_000));
+    }
+
+    #[test]
+    fn cancel_obsolete_marks_queued_other_windows() {
+        let mut project = Project::create("Preview", "owner_1");
+        project.jobs.push(queued_preview(&project, "0"));
+        project.jobs.push(queued_preview(&project, "120000"));
+        let mut running = queued_preview(&project, "240000");
+        running.job_id = "job_running".into();
+        running.state = JobState::Running;
+        project.jobs.push(running);
+        let running_ids =
+            super::mark_obsolete_preview_jobs(&mut project, "media_1", "120000");
+        assert_eq!(project.jobs[0].state, JobState::Cancelled);
+        assert!(project.jobs[0].message.contains("Superseded"));
+        assert_eq!(project.jobs[1].state, JobState::Queued);
+        assert_eq!(project.jobs[2].state, JobState::Running);
+        assert_eq!(running_ids, vec!["job_running".to_string()]);
     }
 }
 
@@ -606,6 +708,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         thumbnail_path: None,
         preview_path: None,
         preview_window_start_ms: 0,
+        preview_windows: Vec::new(),
         waveform: Vec::new(),
         probe: None,
         imported_at: now_iso(),
@@ -1258,8 +1361,9 @@ fn execute(
             Ok(Execution::Proxy(output))
         }
         "create_preview_window" => {
-            let output = folder.join("preview_window.mp4");
-            let start_ms = lock(&state.store)
+            let subject_start =
+                crate::preview_window_cache::parse_preview_subject_id(&claimed.subject_id);
+            let fallback_start = lock(&state.store)
                 .load_project(project_id)
                 .ok()
                 .and_then(|project| {
@@ -1270,10 +1374,18 @@ fn execute(
                         .map(|media| media.preview_window_start_ms)
                 })
                 .unwrap_or(0);
+            let start_ms = align_preview_window_start(
+                subject_start.unwrap_or(fallback_start),
+                claimed.duration_ms,
+            );
             let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(claimed.duration_ms.max(1_000));
-            let start_ms = align_preview_window_start(start_ms, claimed.duration_ms);
+            let output = crate::preview_window_cache::preview_window_output_path(
+                &folder,
+                start_ms,
+                claimed.duration_ms,
+            );
             if output.is_file() {
-                // Stale file from a different offset — rebuild.
+                // Rebuild this offset (stale or partial).
                 let _ = std::fs::remove_file(&output);
             }
             state
@@ -1287,7 +1399,10 @@ fn execute(
                     &mut report,
                 )
                 .map_err(|err| err.to_string())?;
-            Ok(Execution::PreviewWindow(output))
+            Ok(Execution::PreviewWindow {
+                path: output,
+                start_ms,
+            })
         }
         "extract_audio" => {
             if !claimed.has_audio {
@@ -1522,7 +1637,7 @@ fn execute(
 enum Execution {
     Probe(ProbeInfo),
     Proxy(PathBuf),
-    PreviewWindow(PathBuf),
+    PreviewWindow { path: PathBuf, start_ms: u64 },
     Audio { path: Option<PathBuf>, peaks: Vec<f32> },
     Thumbnail(PathBuf),
     Scenes(Vec<crate::media::SceneSpan>),
@@ -1808,14 +1923,22 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 media.proxy_path = Some(path.display().to_string());
             }
         }
-        Execution::PreviewWindow(path) => {
+        Execution::PreviewWindow { path, start_ms } => {
             if let Some(media) = project
                 .media
                 .iter_mut()
                 .find(|item| item.media_id == media_id)
             {
-                media.preview_path = Some(path.display().to_string());
-                // preview_window_start_ms was set when the window was requested.
+                let activate = media.preview_window_start_ms == start_ms
+                    || media.preview_path.is_none();
+                let _ = crate::preview_window_cache::install_preview_window(
+                    media,
+                    path,
+                    start_ms,
+                    crate::preview_window_cache::now_ms(),
+                    activate,
+                    crate::preview_window_cache::PREVIEW_WINDOW_CACHE_CAP,
+                );
             }
         }
         Execution::Audio { path, peaks } => {
