@@ -4,22 +4,22 @@
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
 
-## Mac + R4 vertical acceptance (consolidated)
+## Long-form desktop wiring (this branch)
 
-Use this checkout for **one canonical clipping-first acceptance build** with desktop PR [#31](https://github.com/TristanDMartin/streamerstip-desktop/pull/31) tip (stacks #30 → #28 → R4/R3) and R4 Balanced Split / Floating assembly.
+Use this checkout for offline Find AI long-form window wiring (progress, cancel/resume, Guard admission UX). Track A / PR 31 tip stay untouched — this branch only.
 
 | Field | Value |
 | --- | --- |
-| Branch | `cursor/r4-webcam-recording-profile-6f96` (engine PR [#110](https://github.com/TristanDMartin/streamerstipReact/pull/110), stacked on PR [#107](https://github.com/TristanDMartin/streamerstipReact/pull/107)) |
-| **Commit SHA** | `d170b1d05b0fdf1087abb0fdbea86a1c228acda0` |
-| Parent | `3328e2e1b1ab4a0e66fa6a8d8736dbefa105ac76` — Find AI honesty. Generate **refuses** this SHA as stale. |
-| Includes | PR **110** YuNet detection states and analysis cache identity `d170b1d0` on honesty `3328e2e1` + Dynamic captions `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1` + previous goldens `89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d` + flush-tangent webcam edge `5e2bb462` + compositionSpec consume `4500291c8ac61ecdf39273419f87c19f348775ce` **and** caption ingest `ffc04213a24c96c4f35b73e5896e3ae2950f25da`. Webcam ancestry `7fd167f3`. T3 motion lock `feed6490` is an artifact, **not** a silent runtime override. |
+| Branch | `cursor/longform-analysis-windows-a428` (engine PR [#111](https://github.com/TristanDMartin/streamerstipReact/pull/111), stacked on PR [#110](https://github.com/TristanDMartin/streamerstipReact/pull/110)) |
+| **Commit SHA** | `5edfed96807c4230176f1137a7f286d5fef3020b` |
+| Parent | `9d0b6b6180882fc799edd2215e4610f3d6e129ca` — PR 110 nomination fixes. Generate **refuses** this SHA as stale on this branch. |
+| Includes | Long-form `runLongformAnalysis` + desktop Find AI hook (`desktopLongformFindAi.ts`) on PR 110 `9d0b6b61` ancestry: Dynamic captions `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1`, chrome `5e2bb462573a7ce6adbca2c7fbcb39cbf0158e6f`, goldens `89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d`, consume `4500291c8ac61ecdf39273419f87c19f348775ce`, captions `ffc04213a24c96c4f35b73e5896e3ae2950f25da`, webcam `7fd167f391c22340c2c723fb88ce8a5eb07f9694`, T3 artifact `feed6490994824ceeb92cee56e46ae5cffc30abe`. |
 
-**Do not pin only `3328e2e1`, `ef6d8bc4`, `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is PR 110 HEAD above (`git merge-base --is-ancestor 3328e2e1 HEAD`, `--is-ancestor ef6d8bc4 HEAD`, `--is-ancestor 89d3db5c HEAD`, `--is-ancestor ffc04213 HEAD`, and `--is-ancestor 4500291c HEAD` on that checkout).
+**Do not pin only `9d0b6b61`, `d170b1d0`, `3328e2e1`, `ef6d8bc4`, `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is PR 111 HEAD above (`5edfed96…`).
 
-**Do not merge** PR 104, PR 107, or PR 110 into `main`. Pin checkout only.
+**Do not merge** PR 104, PR 107, PR 110, or PR 111 into `main`. Pin checkout only.
 
-Generate **refuses** when the loaded engine SHA (after junction canonicalize) is not this pin. Last-session miss: debug `tippy-runtime/engine` → `E:\tippy-vod-guard` HEAD `feed6490994824ceeb92cee56e46ae5cffc30abe`.
+Generate **refuses** when the loaded engine SHA (after junction canonicalize) is not this pin.
 
 ## R3 Find AI persist only (minimum engine)
 
@@ -33,16 +33,16 @@ Paired desktop minimum: PR [#25](https://github.com/TristanDMartin/streamerstip-
 
 ## Local checkout
 
-`E:\streamerstipReact` at the pin above. Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
+`E:\streamerstipReact-longform-analysis` at the pin above (or `E:\streamerstipReact` when that worktree matches). Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
 
-`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`d170b1d0…`).
+`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`5edfed96…`).
 
-`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `d170b1d05b0fdf1087abb0fdbea86a1c228acda0` when staging clipping-first acceptance.
+`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `5edfed96807c4230176f1137a7f286d5fef3020b` when staging this wiring branch.
 
 ## Remaining local-file dependencies (documented packaging gap)
 
 - `E:\tippy-vod-tools` speech/ocr/vision venvs (junctions)
 - Host HF hub cache under `%USERPROFILE%\.cache\huggingface\hub`
 - Host `ffmpeg` / `node` when not already under `tippy-runtime\bin`
-- Optional YuNet face weights (`services/tippy-vod-scanner/face/yunet.onnx` or `TIPPY_YUNET_MODEL`): provisioned at engine `face/yunet.onnx` (SHA256 `8F2383E4DD3CFBB4553EA8718107FC0423210DC964F9F4280604804ED2552FA4`) with `opencv-contrib-python==4.10.0.84` in the tippy-vod-tools vision venv. Set `TIPPY_PYTHON` to vision `Scripts\python.exe` for the probe. Absence still falls back to motion + frame-overlay.
+- Optional YuNet face weights (`services/tippy-vod-scanner/face/yunet.onnx` or `TIPPY_YUNET_MODEL`)
 - Not a customer package; developer tippy-runtime junctions only

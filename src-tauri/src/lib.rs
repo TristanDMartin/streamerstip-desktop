@@ -16,6 +16,7 @@ mod jobs;
 mod keychain;
 mod library;
 mod log;
+mod longform_progress;
 mod media;
 mod obs_local;
 mod preview;
