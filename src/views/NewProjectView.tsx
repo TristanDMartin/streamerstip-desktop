@@ -20,6 +20,7 @@ import {
   jobForbidsRestart,
   projectMediaForbidsRestart,
 } from "../lib/mediaRestartPolicy";
+import { formatFindAiGuardRefusal } from "../lib/longformAnalysisProgress";
 import type { TippyGuardSnapshot } from "../lib/tippyGuard";
 import type { JobListItem, Project } from "../types";
 
@@ -284,7 +285,8 @@ export function NewProjectView({
                 setLocalError(null);
                 void onFindAiHighlights()
                   .catch((err: unknown) => {
-                    setLocalError(err instanceof Error ? err.message : String(err));
+                    const message = err instanceof Error ? err.message : String(err);
+                    setLocalError(formatFindAiGuardRefusal(message) ?? message);
                   })
                   .finally(() => setFindAiBusy(false));
               }}

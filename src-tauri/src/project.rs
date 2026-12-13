@@ -25,6 +25,16 @@ pub struct WebcamGeometry {
     pub updated_at: Option<String>,
 }
 
+/// One prepared bounded preview window on disk (LRU-tracked).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewWindowEntry {
+    pub window_start_ms: u64,
+    pub path: String,
+    #[serde(default)]
+    pub last_used_at_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaAsset {
@@ -34,12 +44,15 @@ pub struct MediaAsset {
     pub proxy_path: Option<String>,
     pub audio_path: Option<String>,
     pub thumbnail_path: Option<String>,
-    /// Bounded preview window (not full-length); scrub-safe for heavy sources.
+    /// Active bounded preview window (not full-length); scrub-safe for heavy sources.
     #[serde(default)]
     pub preview_path: Option<String>,
     /// Source timeline offset (ms) covered by `preview_path`.
     #[serde(default)]
     pub preview_window_start_ms: u64,
+    /// On-disk LRU of prepared windows (cap 3 for long recordings).
+    #[serde(default)]
+    pub preview_windows: Vec<PreviewWindowEntry>,
     pub waveform: Vec<f32>,
     pub probe: Option<ProbeInfo>,
     pub imported_at: String,

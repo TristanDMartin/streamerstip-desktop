@@ -7,6 +7,11 @@ import {
   isHeavyLibraryPreviewSource,
   resolveClipPlayback,
 } from "../lib/clipPlayback";
+import {
+  highlightClassification,
+  isBoilerplateEditorialExplanation,
+  shouldShowWhyWorthClipping,
+} from "../lib/highlightClassification";
 import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
 import type { LibraryCatalog, LibraryItem } from "../types";
 
@@ -150,11 +155,19 @@ function ApprovalCard({ item, busy, onDecision, onEdit }: {
         <span data-testid="approval-clip-duration">{formatClipDurationLabel(playback.durationSec)}</span>
       </div>
       <h4>Why Tippy selected this</h4>
+      <p data-testid="approval-classification">
+        <strong>{highlightClassification(encounter)}</strong>
+      </p>
       <p>{encounter.reason}</p>
-      {encounter.editorial?.explanation && encounter.editorial.explanation !== encounter.reason && <p>{encounter.editorial.explanation}</p>}
-      {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
-      {encounter.editorial?.dimensions?.payoff && <p>Editorial payoff: {encounter.editorial.dimensions.payoff}</p>}
-      {encounter.outcome === "recommended" && encounter.editorialPolicyVersion !== 2 && <p>Historical recommendation from an earlier editorial policy.</p>}
+      {shouldShowWhyWorthClipping(encounter) ? <p>{encounter.whyWorthClipping}</p> : null}
+      {encounter.editorial?.explanation
+        && encounter.editorial.explanation !== encounter.reason
+        && !isBoilerplateEditorialExplanation(encounter.editorial.explanation) ? (
+        <p>{encounter.editorial.explanation}</p>
+      ) : null}
+      {highlightClassification(encounter) === "Historical Highlight" ? (
+        <p>Historical recommendation from an earlier editorial policy.</p>
+      ) : null}
       {!saved && <div className="approval-swipe" tabIndex={0} aria-label="Swipe or use arrow keys to decide"
         onKeyDown={event => {
           if (event.repeat || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;

@@ -138,9 +138,29 @@ mod tests {
     use std::process::Command;
     use std::time::Duration;
 
+    fn spawn_short_sleeper() -> std::process::Child {
+        #[cfg(windows)]
+        {
+            // Windows has no `sleep` binary; ping keeps a child alive for RSS sampling.
+            Command::new("ping")
+                .args(["-n", "3", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn windows sleeper")
+        }
+        #[cfg(not(windows))]
+        {
+            Command::new("sleep")
+                .arg("2")
+                .spawn()
+                .expect("spawn sleep")
+        }
+    }
+
     #[test]
     fn traces_sleep_worker_without_stress() {
-        let mut child = Command::new("sleep").arg("2").spawn().expect("spawn sleep");
+        let mut child = spawn_short_sleeper();
         let pid = child.id();
         let mut polls = 0;
         let trace = trace_worker_memory(pid, Duration::from_millis(120), || {

@@ -4,17 +4,45 @@ import {
   videoPlaybackSrc,
 } from "../lib/mediaPlaybackUrl";
 import { resolveHasSourcePlaybackMount } from "../lib/recordingReviewRegression";
-import { isHeavyProjectMedia } from "../lib/clipPlayback";
+import {
+  canDirectH264LoopbackPlayback,
+  isHeavyProjectMedia,
+} from "../lib/clipPlayback";
 import {
   mediaForbidsProcessingRestart,
   projectMediaForbidsRestart,
 } from "../lib/mediaRestartPolicy";
 import {
   PREVIEW_WINDOW_MS,
+  type PreviewRequestToken,
+  adjacentPrefetchSourceMs,
+  cancelObsoletePreviewSchedule,
+  nextPreviewRequestToken,
   previewTimeSecToSourceMs,
   previewWindowCovers,
+  resolveBoundedPlaybackAction,
+  resolveBoundedSeekPlan,
+  shouldAcceptPreparedWindow,
   sourceMsToPreviewTimeSec,
 } from "../lib/previewWindow";
+import {
+  createPreviewWindowCache,
+  lookupPreviewWindowCache,
+  touchPreviewWindowCache,
+  type PreviewWindowCache,
+} from "../lib/previewWindowCache";
+import {
+  createPreviewPrepareQueue,
+  enqueuePreviewPrepare,
+  finishPreviewPrepare,
+  type PreviewPrepareQueue,
+} from "../lib/previewPrepareQueue";
+import {
+  buildLongformPlaybackSession,
+  readLongformPlaybackSession,
+  reconcileLongformSessionOnReopen,
+  writeLongformPlaybackSession,
+} from "../lib/longformPlaybackSession";
 import { CompatibleVideo } from "./CompatibleVideo";
 import { CompositionCanvas } from "./CompositionCanvas";
 import { TippyMascot } from "./TippyMascot";
@@ -33,10 +61,16 @@ import {
 
 import {
   cancelDirectorRender,
+  guardGetSnapshot,
   pickVideo,
   revealLibraryAsset,
   sampleSourceLayout,
 } from "../api";
+import {
+  formatFindAiGuardRefusal,
+  formatLongformProgressLabel,
+  shouldUseLongformFindAi,
+} from "../lib/longformAnalysisProgress";
 import { formatDuration } from "../lib/format";
 import {
   IMPORT_PROBE_INCOMPLETE,
@@ -162,7 +196,12 @@ export function EditorBoard({
   const previewRequestTimer = useRef<number | null>(null);
   const pendingPreviewMs = useRef<number | null>(null);
   const pendingSeekMs = useRef<number | null>(null);
+  const pendingResumePlaying = useRef(false);
+  const activePreviewRequest = useRef<PreviewRequestToken | null>(null);
+  const previewWindowCache = useRef<PreviewWindowCache>(createPreviewWindowCache());
+  const previewPrepareQueue = useRef<PreviewPrepareQueue>(createPreviewPrepareQueue());
   const scrubbing = useRef(false);
+  const longformSessionHydrated = useRef("");
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
   useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
@@ -230,6 +269,7 @@ export function EditorBoard({
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
   const [findAiBusy, setFindAiBusy] = useState(false);
+  const [longformProgressLabel, setLongformProgressLabel] = useState("");
   const [playbackVerified, setPlaybackVerified] = useState(false);
   const [playbackElementFailed, setPlaybackElementFailed] = useState(false);
   const handleSourcePlaybackVerified = useCallback((verified: boolean) => {
@@ -238,7 +278,51 @@ export function EditorBoard({
       setPlaybackElementFailed(false);
     }
   }, []);
+  const mediaDurationSec = (media?.probe?.durationMs ?? 0) / 1000;
+  const usesLongformFindAi = shouldUseLongformFindAi(mediaDurationSec);
+  useEffect(() => {
+    if (!findAiBusy || !usesLongformFindAi) {
+      setLongformProgressLabel("");
+      return;
+    }
+    let cancelled = false;
+    const startedAt = Date.now();
+    const tick = async () => {
+      const snap = await guardGetSnapshot();
+      if (cancelled || !snap) return;
+      const stageBit = snap.processingStage ?? "Long-form analysis running";
+      const admissionDenied = /guard refused|admission denied/i.test(stageBit);
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const elapsedLabel =
+        elapsedSec >= 60
+          ? `${Math.floor(elapsedSec / 60)}m ${(elapsedSec % 60).toString().padStart(2, "0")}s`
+          : `${elapsedSec}s`;
+      const label = formatLongformProgressLabel({
+        windowIndex:
+          snap.analysisWindowsCompleted != null ? snap.analysisWindowsCompleted : null,
+        windowTotal: snap.analysisWindowsTotal ?? null,
+        provider: snap.activeAiProvider ?? null,
+        providerState: null,
+        stage: stageBit,
+        checkpointLabel: snap.lastVerifiedCheckpoint ?? null,
+        admissionDenied,
+        admissionMessage: admissionDenied ? stageBit : null,
+        cancelled: false,
+        complete: false,
+        elapsedLabel,
+      });
+      setLongformProgressLabel(label);
+      if (admissionDenied) setNote(stageBit);
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [findAiBusy, usesLongformFindAi]);
   const autoPreviewKey = useRef("");
+  const lastPrefetchWindowStart = useRef<number | null>(null);
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const persistedSequence = project.sequences.find(
     (sequence) => !sequence.variation && !sequence.momentId,
@@ -365,21 +449,33 @@ export function EditorBoard({
     sizeBytes: media?.probe?.sizeBytes,
     sourceBytes: media?.sourceBytes,
   });
+  const prefersDirectH264 = canDirectH264LoopbackPlayback({
+    videoCodec: media?.probe?.videoCodec,
+    audioCodec: media?.probe?.audioCodec,
+    durationMs: media?.probe?.durationMs,
+    sizeBytes: media?.probe?.sizeBytes ?? media?.sourceBytes,
+  });
   const hasProxy = Boolean(media?.proxyPath);
   const hasPreviewWindow = Boolean(media?.previewPath);
-  const usesBoundedWindow = Boolean(hasPreviewWindow && !hasProxy);
+  /** Bounded windows only when we cannot stream the H.264 original via `/v/`. */
+  const needsBoundedPreview = heavySource && !prefersDirectH264 && !hasProxy;
+  const usesBoundedWindow = Boolean(
+    hasPreviewWindow && !hasProxy && !prefersDirectH264,
+  );
   const previewWindowStartMs = usesBoundedWindow ? (media?.previewWindowStartMs ?? 0) : 0;
   const managedPath = media
     ? hasProxy
       ? media.proxyPath!
-      : hasPreviewWindow
-        ? media.previewPath!
-        : null
+      : prefersDirectH264
+        ? null
+        : hasPreviewWindow
+          ? media.previewPath!
+          : null
     : null;
   const preview = media
     ? managedPath
       ? videoPlaybackSrc(previewOrigin, managedPath)
-      : heavySource
+      : needsBoundedPreview
         ? ""
         : needsLoopbackPlaybackPrep(previewOrigin, dataDir, media.originalPath)
           ? ""
@@ -415,7 +511,7 @@ export function EditorBoard({
       (importPreparing ||
         probeIncomplete ||
         failedImportJob ||
-        (heavySource && !managedPath)),
+        needsBoundedPreview),
   );
   const awaitingLoopbackPrep =
     Boolean(media) &&
@@ -455,7 +551,7 @@ export function EditorBoard({
     probeComplete: Boolean(media?.probe) && !probeIncomplete,
     importPreparing,
     previewPreparing: previewPreparing || previewBusy,
-    heavyOffline: Boolean(heavySource && !managedPath),
+    heavyOffline: needsBoundedPreview,
     compatibleState: playbackElementFailed
       ? "failed"
       : playbackVerified
@@ -513,6 +609,16 @@ export function EditorBoard({
   const restartForbidden = stickyRestartForbidden;
   const latest = project.tippyContext.versions.at(-1);
 
+  function beginPreviewRequest(sourceMs: number): PreviewRequestToken {
+    const token = nextPreviewRequestToken(
+      activePreviewRequest.current?.generation ?? 0,
+      sourceMs,
+      sourceReviewDuration,
+    );
+    activePreviewRequest.current = token;
+    return token;
+  }
+
   async function ensurePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (!media || !onRequestPreviewWindow) {
       setNote("Preview request is unavailable in this workspace.");
@@ -522,36 +628,71 @@ export function EditorBoard({
       setNote("This recording stays offline. Tippy will not reopen or process it.");
       return;
     }
-    if (previewBusy || previewPreparing) return;
     if (previewBlocked && !options?.manual) return;
+    const cached = lookupPreviewWindowCache(previewWindowCache.current, sourceMs);
+    if (
+      cached &&
+      media.previewPath === cached.path &&
+      previewWindowStartMs === cached.windowStartMs
+    ) {
+      pendingSeekMs.current = sourceMs;
+      return;
+    }
+    const token = beginPreviewRequest(sourceMs);
+    previewPrepareQueue.current = enqueuePreviewPrepare(
+      previewPrepareQueue.current,
+      token,
+    );
+    if (previewBusy || previewPreparing) {
+      // Latest seek wins — in-flight prepare is superseded by generation/queue.
+      setNote("Updating preview target…");
+      return;
+    }
     setPreviewBusy(true);
     setPreviewBlocked("");
     setNote("Preparing preview…");
     try {
-      await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(sourceMs)));
+      await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(token.sourceMs)));
+      if (activePreviewRequest.current?.generation !== token.generation) {
+        return;
+      }
       setNote("Preview request admitted — preparing bounded window…");
     } catch (err: unknown) {
+      if (activePreviewRequest.current?.generation !== token.generation) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setPreviewBlocked(message);
       setNote(message);
+      activePreviewRequest.current = null;
     } finally {
       setPreviewBusy(false);
+      const finished = finishPreviewPrepare(
+        previewPrepareQueue.current,
+        token.generation,
+      );
+      previewPrepareQueue.current = finished.queue;
+      if (finished.nextSourceMs != null) {
+        void ensurePreviewWindow(finished.nextSourceMs, options);
+      }
     }
   }
 
   function schedulePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (options?.manual) {
-      if (previewRequestTimer.current != null) {
-        window.clearTimeout(previewRequestTimer.current);
-        previewRequestTimer.current = null;
-      }
+      previewRequestTimer.current = cancelObsoletePreviewSchedule({
+        timerId: previewRequestTimer.current,
+        clearTimer: (id) => window.clearTimeout(id),
+      });
       void ensurePreviewWindow(sourceMs, options);
       return;
     }
     pendingPreviewMs.current = sourceMs;
-    if (previewRequestTimer.current != null) {
-      window.clearTimeout(previewRequestTimer.current);
-    }
+    previewRequestTimer.current = cancelObsoletePreviewSchedule({
+      timerId: previewRequestTimer.current,
+      clearTimer: (id) => window.clearTimeout(id),
+    });
+    // Generation bumps when ensurePreviewWindow runs so rapid scrub keeps the latest target.
     previewRequestTimer.current = window.setTimeout(() => {
       previewRequestTimer.current = null;
       const next = pendingPreviewMs.current;
@@ -561,15 +702,47 @@ export function EditorBoard({
   }
 
   useEffect(() => () => {
-    if (previewRequestTimer.current != null) {
-      window.clearTimeout(previewRequestTimer.current);
-    }
+    previewRequestTimer.current = cancelObsoletePreviewSchedule({
+      timerId: previewRequestTimer.current,
+      clearTimer: (id) => window.clearTimeout(id),
+    });
   }, []);
+
+  function handleBoundedElementEnded() {
+    if (!usesBoundedWindow) {
+      pausePlaybackClock();
+      return;
+    }
+    const sourceMs = previewTimeSecToSourceMs(
+      videoRef.current?.currentTime ?? PREVIEW_WINDOW_MS / 1000,
+      previewWindowStartMs,
+    );
+    const action = resolveBoundedPlaybackAction({
+      sourceMs,
+      sourceDurationMs: sourceReviewDuration,
+      windowStartMs: previewWindowStartMs,
+      elementEnded: true,
+    });
+    if (action.kind === "source_ended") {
+      pausePlaybackClock();
+      setPlayhead(sourceReviewDuration);
+      setNote("");
+      return;
+    }
+    if (action.kind === "prepare_window") {
+      pendingSeekMs.current = action.sourceMs;
+      pendingResumePlaying.current = true;
+      pausePlaybackClock();
+      setPlayhead(action.sourceMs);
+      setNote("Loading next preview window…");
+      schedulePreviewWindow(action.sourceMs);
+    }
+  }
 
   useEffect(() => {
     if (!media || !onRequestPreviewWindow) return;
     if (importPreparing) return;
-    if (!heavySource || managedPath || previewPreparing || previewBusy) return;
+    if (!needsBoundedPreview || managedPath || previewPreparing || previewBusy) return;
     if (previewBlocked) return;
     const key = `${project.projectId}:${media.mediaId}`;
     if (autoPreviewKey.current === key) return;
@@ -582,7 +755,7 @@ export function EditorBoard({
   }, [
     media?.mediaId,
     project.projectId,
-    heavySource,
+    needsBoundedPreview,
     managedPath,
     importPreparing,
     previewPreparing,
@@ -593,15 +766,112 @@ export function EditorBoard({
 
   useEffect(() => {
     if (!managedPath) return;
+    if (
+      usesBoundedWindow &&
+      !shouldAcceptPreparedWindow({
+        active: activePreviewRequest.current,
+        arrivedWindowStartMs: previewWindowStartMs,
+      })
+    ) {
+      return;
+    }
+    if (usesBoundedWindow && media?.previewPath) {
+      previewWindowCache.current = touchPreviewWindowCache(
+        previewWindowCache.current,
+        previewWindowStartMs,
+        media.previewPath,
+        activePreviewRequest.current?.generation ?? 0,
+      );
+    }
+    activePreviewRequest.current = null;
     setPreviewBlocked("");
     setPreviewBusy(false);
     setNote("Preview ready — play, scrub, and seek; scrubbing outside this window loads the next segment.");
-    const resumeMs = pendingSeekMs.current;
-    if (resumeMs != null) {
-      pendingSeekMs.current = null;
-      window.requestAnimationFrame(() => seek(resumeMs));
+    if (
+      usesBoundedWindow &&
+      onRequestPreviewWindow &&
+      lastPrefetchWindowStart.current !== previewWindowStartMs
+    ) {
+      lastPrefetchWindowStart.current = previewWindowStartMs;
+      const neighbors = adjacentPrefetchSourceMs({
+        windowStartMs: previewWindowStartMs,
+        sourceDurationMs: sourceReviewDuration,
+        guardAllowsPrefetch: !previewBlocked && !restartForbidden,
+      });
+      const neighbor = neighbors[0];
+      if (
+        neighbor != null &&
+        !lookupPreviewWindowCache(previewWindowCache.current, neighbor)
+      ) {
+        window.setTimeout(() => {
+          void ensurePreviewWindow(neighbor);
+        }, 0);
+      }
     }
-  }, [managedPath, media?.previewPath, media?.proxyPath]);
+    const resumeMs = pendingSeekMs.current;
+    const shouldResume = pendingResumePlaying.current;
+    pendingSeekMs.current = null;
+    pendingResumePlaying.current = false;
+    if (resumeMs == null) return;
+    window.requestAnimationFrame(() => {
+      seek(resumeMs, { snap: false });
+      if (!shouldResume) return;
+      const video = videoRef.current;
+      if (!video) return;
+      video.muted = composition.audioMuted || volume <= 0;
+      video.volume = volume;
+      void video
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          monitorPlayback(video);
+        })
+        .catch(() => {
+          pausePlaybackClock();
+          setNote("Video playback could not resume after the preview window loaded.");
+        });
+    });
+  }, [managedPath, media?.previewPath, media?.proxyPath, media?.previewWindowStartMs]);
+
+  useEffect(() => {
+    if (!media || !recordingSourcePlayback) return;
+    const key = `${project.projectId}:${media.mediaId}`;
+    if (longformSessionHydrated.current === key) return;
+    longformSessionHydrated.current = key;
+    const stored = readLongformPlaybackSession(
+      window.localStorage,
+      project.projectId,
+      media.mediaId,
+    );
+    const reconciled = reconcileLongformSessionOnReopen({
+      session: stored,
+      sourceDurationMs: sourceReviewDuration,
+    });
+    if (reconciled.playheadMs > 0) {
+      setPlayhead(reconciled.playheadMs);
+      pendingSeekMs.current = reconciled.playheadMs;
+    }
+  }, [media?.mediaId, project.projectId, recordingSourcePlayback, sourceReviewDuration]);
+
+  useEffect(() => {
+    if (!media || !recordingSourcePlayback) return;
+    if (sourceReviewDuration <= 0) return;
+    writeLongformPlaybackSession(
+      window.localStorage,
+      buildLongformPlaybackSession({
+        projectId: project.projectId,
+        mediaId: media.mediaId,
+        sourceDurationMs: sourceReviewDuration,
+        sourcePlayheadMs: playhead,
+      }),
+    );
+  }, [
+    media?.mediaId,
+    playhead,
+    project.projectId,
+    recordingSourcePlayback,
+    sourceReviewDuration,
+  ]);
 
   useEffect(() => {
     if (audio) {
@@ -865,10 +1135,29 @@ export function EditorBoard({
         if (playhead >= sourceReviewDuration) {
           setPlayhead(0);
         }
-        const sec = usesBoundedWindow
-          ? sourceMsToPreviewTimeSec(startMs, previewWindowStartMs)
-          : startMs / 1000;
-        video.currentTime = Math.max(0, sec);
+        if (usesBoundedWindow) {
+          const plan = resolveBoundedSeekPlan({
+            sourceMs: startMs,
+            sourceDurationMs: sourceReviewDuration,
+            windowStartMs: previewWindowStartMs,
+            isPlaying: true,
+          });
+          if (plan.kind === "source_ended") {
+            setPlayhead(plan.sourceMs);
+            return;
+          }
+          if (plan.kind === "prepare_window") {
+            pendingSeekMs.current = plan.sourceMs;
+            pendingResumePlaying.current = true;
+            setPlayhead(plan.sourceMs);
+            setNote("Preparing preview before playback…");
+            schedulePreviewWindow(plan.sourceMs);
+            return;
+          }
+          video.currentTime = Math.max(0, plan.previewTimeSec);
+        } else {
+          video.currentTime = Math.max(0, startMs / 1000);
+        }
         video.muted = composition.audioMuted || volume <= 0;
         video.volume = volume;
         void video
@@ -891,7 +1180,7 @@ export function EditorBoard({
       return;
     }
     if (!video) {
-      if (heavySource && !managedPath && media) {
+      if (needsBoundedPreview && media) {
         const segment = resolveCompositionAt(clips, playhead);
         const sourceMs =
           segment.kind === "video" || segment.kind === "audio"
@@ -899,7 +1188,7 @@ export function EditorBoard({
             : playhead;
         schedulePreviewWindow(sourceMs);
       }
-      setNote(heavySource && !managedPath ? "Preparing preview before playback…" : "Preview is not ready yet.");
+      setNote(needsBoundedPreview ? "Preparing preview before playback…" : "Preview is not ready yet.");
       return;
     }
     if (video.paused || !isPlaying) {
@@ -998,15 +1287,39 @@ export function EditorBoard({
         : ms;
       const next = Math.max(0, Math.min(sourceReviewDuration, snapped));
       setPlayhead(next);
-      if (heavySource && !managedPath) {
+      if (needsBoundedPreview) {
         pendingSeekMs.current = next;
+        pendingResumePlaying.current = isPlaying;
+        if (isPlaying) pausePlaybackClock();
         schedulePreviewWindow(next);
         return;
       }
-      const sec = usesBoundedWindow
-        ? sourceMsToPreviewTimeSec(next, previewWindowStartMs)
-        : next / 1000;
-      applySharedClock(sec, isPlaying && !(videoRef.current?.paused ?? true));
+      if (usesBoundedWindow) {
+        const plan = resolveBoundedSeekPlan({
+          sourceMs: next,
+          sourceDurationMs: sourceReviewDuration,
+          windowStartMs: previewWindowStartMs,
+          isPlaying,
+        });
+        if (plan.kind === "source_ended") {
+          pausePlaybackClock();
+          return;
+        }
+        if (plan.kind === "prepare_window") {
+          pendingSeekMs.current = plan.sourceMs;
+          pendingResumePlaying.current = plan.resumePlaying;
+          if (plan.resumePlaying) pausePlaybackClock();
+          setNote("Preparing preview for that timestamp…");
+          schedulePreviewWindow(plan.sourceMs);
+          return;
+        }
+        applySharedClock(
+          plan.previewTimeSec,
+          plan.resumePlaying && !(videoRef.current?.paused ?? true),
+        );
+        return;
+      }
+      applySharedClock(next / 1000, isPlaying && !(videoRef.current?.paused ?? true));
       return;
     }
     const snapped = shouldSnap
@@ -1020,7 +1333,7 @@ export function EditorBoard({
       return;
     }
     const sourceMs = segment.sourceMs;
-    if (heavySource && !hasProxy) {
+    if (needsBoundedPreview || usesBoundedWindow) {
       if (!managedPath || (usesBoundedWindow && !previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS))) {
         pendingSeekMs.current = next;
         schedulePreviewWindow(sourceMs);
@@ -1350,7 +1663,7 @@ export function EditorBoard({
               poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
               preload="metadata"
               playsInline
-              deferRepair={heavySource && !managedPath}
+              deferRepair={needsBoundedPreview}
               onPlaybackVerified={handleSourcePlaybackVerified}
               onLoadedMetadata={() => seek(playhead)}
               onPlay={(event) => {
@@ -1361,7 +1674,13 @@ export function EditorBoard({
                 cancelAnimationFrame(playbackFrame.current);
                 setIsPlaying(false);
               }}
-              onEnded={() => pausePlaybackClock()}
+              onEnded={() => {
+                if (recordingSourcePlayback && usesBoundedWindow) {
+                  handleBoundedElementEnded();
+                  return;
+                }
+                pausePlaybackClock();
+              }}
               onSeeked={(event) => {
                 syncPlayback(event.currentTarget);
               }}
@@ -1634,17 +1953,33 @@ export function EditorBoard({
                           onClick={() => {
                             if (findAiBusy) return;
                             setFindAiBusy(true);
-                            setNote("Starting Tippy VOD Intelligence when Guard allows…");
+                            setNote(
+                              usesLongformFindAi
+                                ? "Starting long-form windowed analysis when Guard allows…"
+                                : "Starting Tippy VOD Intelligence when Guard allows…",
+                            );
                             void onFindAiHighlights()
                               .catch((err: unknown) => {
                                 const message = err instanceof Error ? err.message : String(err);
-                                setNote(message);
+                                setNote(formatFindAiGuardRefusal(message) ?? message);
                               })
                               .finally(() => setFindAiBusy(false));
                           }}
                         >
-                          <strong>{findAiBusy ? "Starting…" : "Find AI Highlights"}</strong>
-                          <span>Canonical when ready — Scout is not the silent default.</span>
+                          <strong>
+                            {findAiBusy
+                              ? usesLongformFindAi
+                                ? "Analyzing…"
+                                : "Starting…"
+                              : "Find AI Highlights"}
+                          </strong>
+                          <span>
+                            {findAiBusy && longformProgressLabel
+                              ? longformProgressLabel
+                              : usesLongformFindAi
+                                ? "Long recordings use sequential windows with checkpoint resume."
+                                : "Canonical when ready — Scout is not the silent default."}
+                          </span>
                         </button>
                       ) : null}
                       {SHOW_ADVANCED_EDITOR ? (
@@ -2419,16 +2754,22 @@ export function EditorBoard({
                     onClick={() => {
                       if (findAiBusy) return;
                       setFindAiBusy(true);
-                      setNote("Starting Tippy VOD Intelligence when Guard allows…");
+                      setNote(
+                        usesLongformFindAi
+                          ? "Starting long-form windowed analysis when Guard allows…"
+                          : "Starting Tippy VOD Intelligence when Guard allows…",
+                      );
                       void onFindAiHighlights()
                         .catch((err: unknown) => {
                           const message = err instanceof Error ? err.message : String(err);
-                          setNote(message);
+                          setNote(formatFindAiGuardRefusal(message) ?? message);
                         })
                         .finally(() => setFindAiBusy(false));
                     }}
                   >
-                    {findAiBusy ? "Starting…" : "Find AI Highlights"}
+                    {findAiBusy
+                      ? longformProgressLabel || (usesLongformFindAi ? "Analyzing…" : "Starting…")
+                      : "Find AI Highlights"}
                   </button>
                 ) : null}
               </div>
