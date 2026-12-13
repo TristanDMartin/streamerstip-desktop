@@ -2730,6 +2730,30 @@ pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&
         clip.source_out_ms = end;
     }
     sequence.captions.clear();
+    if let Some(source_id) = item.project_id.as_deref() {
+        if let Ok(source) = lock(&state.store).load_project(source_id) {
+            if source
+                .transcript
+                .segments
+                .iter()
+                .any(|segment| !segment.words.is_empty())
+            {
+                project.transcript.segments = source.transcript.segments;
+                project.transcript.media_id = media_id.clone();
+            }
+        }
+    }
+    if project.transcript.segments.is_empty() {
+        if let Some(job_dir) = row.job_dir.as_ref() {
+            if let Some(segments) = crate::canonical::transcript_from_job_dir(job_dir) {
+                project.transcript.media_id = media_id.clone();
+                project.transcript.segments = segments;
+            }
+        }
+    }
+    if let Some(geometry) = item.webcam_geometry.clone() {
+        project.media[0].webcam_geometry = Some(geometry);
+    }
     record_version(&mut project, "Opened scanner highlight");
     lock(&state.store).save_project(&project, true)?;
     index_project_media(state, &project.project_id)?;

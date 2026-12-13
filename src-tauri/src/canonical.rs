@@ -556,14 +556,17 @@ pub fn source_words_json(
     words
 }
 
+pub fn transcript_from_job_dir(job_dir: &Path) -> Option<Vec<crate::project::TranscriptSegment>> {
+    transcript_segments_from_scanner_work(job_dir).or_else(|| {
+        job_dir
+            .parent()
+            .and_then(Path::parent)
+            .and_then(transcript_segments_from_scanner_work)
+    })
+}
+
 pub fn source_words_from_job_dir(job_dir: &Path) -> Vec<serde_json::Value> {
-    transcript_segments_from_scanner_work(job_dir)
-        .or_else(|| {
-            job_dir
-                .parent()
-                .and_then(Path::parent)
-                .and_then(transcript_segments_from_scanner_work)
-        })
+    transcript_from_job_dir(job_dir)
         .map(|segments| source_words_json(&segments))
         .unwrap_or_default()
 }
@@ -770,6 +773,8 @@ mod tests {
         assert_eq!(words[0]["word"], "Ain't");
         assert_eq!(words[0]["startSec"], 6.18);
         assert_eq!(source_words_json(&[]).len(), 0);
+        let from_job = transcript_from_job_dir(&job).expect("job-dir transcript");
+        assert_eq!(from_job[0].words.len(), 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 
