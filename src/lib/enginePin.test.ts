@@ -18,7 +18,7 @@ const enginePinMarkdown = readFileSync(
 describe("enginePin", () => {
   it("pins ENGINE_PIN.md to engine unified candidate tip (112+113)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("29cffe26031e799177f1e2a06101c0e74e5c1423");
+    expect(actual).toBe("7fac084de540815a3336110732c7c661c176db98");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );
@@ -55,10 +55,11 @@ describe("enginePin", () => {
     expect(actual).not.toBe("89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d");
     expect(actual).not.toBe("ffc04213a24c96c4f35b73e5896e3ae2950f25da");
     expect(actual).not.toBe("4500291c8ac61ecdf39273419f87c19f348775ce");
+    expect(actual).not.toBe("29cffe26031e799177f1e2a06101c0e74e5c1423");
   });
 
   it("treats a stale junction SHA as a mismatch", () => {
-    const pin = "29cffe26031e799177f1e2a06101c0e74e5c1423";
+    const pin = "7fac084de540815a3336110732c7c661c176db98";
     expect(
       engineShaMatches(
         "feed6490994824ceeb92cee56e46ae5cffc30abe",
@@ -76,12 +77,13 @@ describe("enginePin", () => {
     expect(engineShaMatches("d19f4ca5", pin)).toBe(false);
     expect(engineShaMatches("c8128e51", pin)).toBe(false);
     expect(engineShaMatches("454d5c41", pin)).toBe(false);
-    expect(engineShaMatches("29cffe26", pin)).toBe(true);
+    expect(engineShaMatches("29cffe26", pin)).toBe(false);
+    expect(engineShaMatches("7fac084d", pin)).toBe(true);
   });
 
   it("formats expected vs actual for Generate refuse", () => {
     const identity: EngineIdentity = {
-      expectedSha: "29cffe26031e799177f1e2a06101c0e74e5c1423",
+      expectedSha: "7fac084de540815a3336110732c7c661c176db98",
       actualSha: "5edfed96807c4230176f1137a7f286d5fef3020b",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/streamerstipReact-longform-analysis",
@@ -90,7 +92,7 @@ describe("enginePin", () => {
       refuseMessage: "",
     };
     const prompt = engineMismatchPrompt(identity);
-    expect(prompt).toContain("expected: 29cffe26");
+    expect(prompt).toContain("expected: 7fac084d");
     expect(prompt).toContain("actual:   5edfed96");
     expect(prompt).toContain("canonical: E:/streamerstipReact-longform-analysis");
     expect(prompt).toContain("source: packaged");

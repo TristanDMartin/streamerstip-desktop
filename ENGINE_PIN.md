@@ -11,11 +11,13 @@ Phase 4 consolidation: desktop PR 31 (`88cbbe6` clipping + captions), PR 32 (`86
 | Field | Value |
 | --- | --- |
 | Branch | `cursor/engine-df86d-cancel-resume-a428` (PR 118; on DF-86c `84cb09b5`) |
-| **Commit SHA** | `29cffe26031e799177f1e2a06101c0e74e5c1423` |
-| Parent ancestry | DF-86c `84cb09b5bd0e27b5f0ff7cc6e0a4f8c4f451fd3e` ← unified merge `af50ef84047fe8920fa5968ee1539abed86f71c2` (PR 112 `d19f4ca5` + PR 113 `c8128e51`) on PR 111 `5edfed96807c4230176f1137a7f286d5fef3020b` / PR 110 `9d0b6b6180882fc799edd2215e4610f3d6e129ca`. Generate **refuses** those SHAs as stale on this branch. |
-| Includes | DF-86d: cancel `exitReason` vs crash recovery; longform Qwen in-memory evidence (no empty cache ENOENT); checkpoint status cancelled on interrupt; offline longform lifecycle harness. DF-86c uncertain YuNet; ordinary visual demote; admission/pipeline; short ≤180s Track A; longform windows + checkpoint; `providerBatch.ts`; `runLongformAnalysis` / `desktopLongformFindAi`; Dynamic captions `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1`, chrome `5e2bb462573a7ce6adbca2c7fbcb39cbf0158e6f`, goldens `89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d`, consume `4500291c8ac61ecdf39273419f87c19f348775ce`, captions `ffc04213a24c96c4f35b73e5896e3ae2950f25da`, webcam `7fd167f391c22340c2c723fb88ce8a5eb07f9694`, T3 artifact `feed6490994824ceeb92cee56e46ae5cffc30abe`. |
+| **Commit SHA** | `7fac084de540815a3336110732c7c661c176db98` |
+| Parent ancestry | DF-86d `29cffe26031e799177f1e2a06101c0e74e5c1423` ← DF-86c `84cb09b5bd0e27b5f0ff7cc6e0a4f8c4f451fd3e` ← unified merge `af50ef84047fe8920fa5968ee1539abed86f71c2` (PR 112 `d19f4ca5` + PR 113 `c8128e51`) on PR 111 `5edfed96807c4230176f1137a7f286d5fef3020b` / PR 110 `9d0b6b6180882fc799edd2215e4610f3d6e129ca`. Generate **refuses** those SHAs as stale on this branch. |
+| Includes | DF-86e: cancel patches `scanner-work/` **and** `jobs/<hash>/` markers + checkpoints (shared `resolveIntensiveArtifactDirs`); Find AI fails fast on ENGINE_PIN drift; worktree `commondir` SHA read; cross-boundary admission contract. DF-86d: cancel `exitReason` vs crash recovery; longform Qwen in-memory evidence; checkpoint cancelled on interrupt. Webcam overlay fuse helper (unused by Find AI until GO). DF-86c uncertain YuNet; admission/pipeline; longform windows; `providerBatch.ts`; Dynamic captions `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1`, chrome `5e2bb462573a7ce6adbca2c7fbcb39cbf0158e6f`, goldens `89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d`, consume `4500291c8ac61ecdf39273419f87c19f348775ce`, captions `ffc04213a24c96c4f35b73e5896e3ae2950f25da`, webcam `7fd167f391c22340c2c723fb88ce8a5eb07f9694`, T3 artifact `feed6490994824ceeb92cee56e46ae5cffc30abe`. |
 
-**Do not pin only `84cb09b5`, `e9f47de1`, `ecc4ed10`, `af50ef84`, `5edfed96`, `9d0b6b61`, `d170b1d0`, `d19f4ca5`, `c8128e51`, `3328e2e1`, `ef6d8bc4`, `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is the DF-86d tip above (`29cffe26…`).
+**Do not pin only `29cffe26`, `84cb09b5`, `e9f47de1`, `ecc4ed10`, `af50ef84`, `5edfed96`, `9d0b6b61`, `d170b1d0`, `d19f4ca5`, `c8128e51`, `3328e2e1`, `ef6d8bc4`, `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is the DF-86e tip above (`7fac084d…`).
+
+**Pin worktree:** keep a **detached** checkout at this SHA (e.g. `E:\streamerstipReact-df86e-pin` via `scripts/windows/ensure-engine-pin-worktree.ps1`). Do not point runners at an attached branch worktree — set `TIPPY_STREAMERSTIP_REACT_ROOT` to the detached pin path.
 
 **Do not merge** PR 104, PR 107, PR 110, PR 111, PR 112, or PR 113 into `main`. Pin checkout only.
 
@@ -33,11 +35,11 @@ Paired desktop minimum: PR [#25](https://github.com/TristanDMartin/streamerstip-
 
 ## Local checkout
 
-`E:\streamerstipReact-unified-pin` at the pin above (branch `cursor/engine-df86d-cancel-resume-a428`). Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
+Prefer detached pin worktree `E:\streamerstipReact-df86e-pin` at `7fac084d…`. `E:\streamerstipReact-unified-pin` may track the PR branch for development — runners must not use a drifted attached HEAD. Do **not** let Preview `tippy-runtime/engine` (junction `E:\tippy-vod-guard`) override it.
 
-`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`29cffe26…`).
+`scripts/windows/verify-preview-identity.ps1` reads the **first** 40-char SHA in the table above (`7fac084d…`).
 
-`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `29cffe26031e799177f1e2a06101c0e74e5c1423` when staging this unified candidate.
+`scripts/windows/provision-canonical-runtime.ps1` still defaults to incident `8ed05a12` unless `-ExpectedEngineSha` is passed — pass `7fac084de540815a3336110732c7c661c176db98` when staging this unified candidate.
 
 ## Remaining local-file dependencies (documented packaging gap)
 

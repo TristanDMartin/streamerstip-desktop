@@ -2155,6 +2155,8 @@ fn run_canonical_vod_job(
             ready.reasons.join("; ")
         ));
     }
+    // Fail fast when the loaded engine worktree HEAD ≠ ENGINE_PIN (DF-86e pin drift).
+    let _engine = crate::engine_pin::require_expected_engine(&state.flags)?;
     let cli = ready
         .scanner_cli
         .clone()
@@ -4505,7 +4507,8 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 29cffe26"));
+        assert!(err.contains("expected: 7fac084d"));
+        assert!(!err.contains("expected: 29cffe26"));
         assert!(!err.contains("expected: af50ef84"));
         assert!(!err.contains("expected: 5edfed96"));
         assert!(!err.contains("expected: d170b1d0"));
