@@ -344,6 +344,21 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     let update = Arc::clone(&progress);
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(event) = crate::longform_progress::parse_longform_progress_line(&line) {
+                let vis = crate::longform_progress::visibility_from_longform_event(&event);
+                if let Ok(mut current) = update.lock() {
+                    *current = vis.stage.clone().or_else(|| Some(line.chars().take(500).collect()));
+                }
+                crate::guard::update_processing_visibility(
+                    vis.provider,
+                    vis.stage,
+                    vis.windows_completed,
+                    vis.windows_total,
+                    vis.checkpoint,
+                    None,
+                );
+                continue;
+            }
             if let Some(stage) = line.strip_prefix("progress ") {
                 let trimmed: String = stage.chars().take(500).collect();
                 if let Ok(mut current) = update.lock() {

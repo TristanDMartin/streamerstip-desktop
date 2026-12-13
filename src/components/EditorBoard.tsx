@@ -33,10 +33,16 @@ import {
 
 import {
   cancelDirectorRender,
+  guardGetSnapshot,
   pickVideo,
   revealLibraryAsset,
   sampleSourceLayout,
 } from "../api";
+import {
+  formatFindAiGuardRefusal,
+  formatLongformProgressLabel,
+  shouldUseLongformFindAi,
+} from "../lib/longformAnalysisProgress";
 import { formatDuration } from "../lib/format";
 import {
   IMPORT_PROBE_INCOMPLETE,
@@ -230,6 +236,7 @@ export function EditorBoard({
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
   const [findAiBusy, setFindAiBusy] = useState(false);
+  const [longformProgressLabel, setLongformProgressLabel] = useState("");
   const [playbackVerified, setPlaybackVerified] = useState(false);
   const [playbackElementFailed, setPlaybackElementFailed] = useState(false);
   const handleSourcePlaybackVerified = useCallback((verified: boolean) => {
@@ -238,6 +245,49 @@ export function EditorBoard({
       setPlaybackElementFailed(false);
     }
   }, []);
+  const mediaDurationSec = (media?.probe?.durationMs ?? 0) / 1000;
+  const usesLongformFindAi = shouldUseLongformFindAi(mediaDurationSec);
+  useEffect(() => {
+    if (!findAiBusy || !usesLongformFindAi) {
+      setLongformProgressLabel("");
+      return;
+    }
+    let cancelled = false;
+    const startedAt = Date.now();
+    const tick = async () => {
+      const snap = await guardGetSnapshot();
+      if (cancelled || !snap) return;
+      const stageBit = snap.processingStage ?? "Long-form analysis running";
+      const admissionDenied = /guard refused|admission denied/i.test(stageBit);
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const elapsedLabel =
+        elapsedSec >= 60
+          ? `${Math.floor(elapsedSec / 60)}m ${(elapsedSec % 60).toString().padStart(2, "0")}s`
+          : `${elapsedSec}s`;
+      const label = formatLongformProgressLabel({
+        windowIndex:
+          snap.analysisWindowsCompleted != null ? snap.analysisWindowsCompleted : null,
+        windowTotal: snap.analysisWindowsTotal ?? null,
+        provider: snap.activeAiProvider ?? null,
+        providerState: null,
+        stage: stageBit,
+        checkpointLabel: snap.lastVerifiedCheckpoint ?? null,
+        admissionDenied,
+        admissionMessage: admissionDenied ? stageBit : null,
+        cancelled: false,
+        complete: false,
+        elapsedLabel,
+      });
+      setLongformProgressLabel(label);
+      if (admissionDenied) setNote(stageBit);
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [findAiBusy, usesLongformFindAi]);
   const autoPreviewKey = useRef("");
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const persistedSequence = project.sequences.find(
@@ -1634,17 +1684,33 @@ export function EditorBoard({
                           onClick={() => {
                             if (findAiBusy) return;
                             setFindAiBusy(true);
-                            setNote("Starting Tippy VOD Intelligence when Guard allows…");
+                            setNote(
+                              usesLongformFindAi
+                                ? "Starting long-form windowed analysis when Guard allows…"
+                                : "Starting Tippy VOD Intelligence when Guard allows…",
+                            );
                             void onFindAiHighlights()
                               .catch((err: unknown) => {
                                 const message = err instanceof Error ? err.message : String(err);
-                                setNote(message);
+                                setNote(formatFindAiGuardRefusal(message) ?? message);
                               })
                               .finally(() => setFindAiBusy(false));
                           }}
                         >
-                          <strong>{findAiBusy ? "Starting…" : "Find AI Highlights"}</strong>
-                          <span>Canonical when ready — Scout is not the silent default.</span>
+                          <strong>
+                            {findAiBusy
+                              ? usesLongformFindAi
+                                ? "Analyzing…"
+                                : "Starting…"
+                              : "Find AI Highlights"}
+                          </strong>
+                          <span>
+                            {findAiBusy && longformProgressLabel
+                              ? longformProgressLabel
+                              : usesLongformFindAi
+                                ? "Long recordings use sequential windows with checkpoint resume."
+                                : "Canonical when ready — Scout is not the silent default."}
+                          </span>
                         </button>
                       ) : null}
                       {SHOW_ADVANCED_EDITOR ? (
@@ -2419,16 +2485,22 @@ export function EditorBoard({
                     onClick={() => {
                       if (findAiBusy) return;
                       setFindAiBusy(true);
-                      setNote("Starting Tippy VOD Intelligence when Guard allows…");
+                      setNote(
+                        usesLongformFindAi
+                          ? "Starting long-form windowed analysis when Guard allows…"
+                          : "Starting Tippy VOD Intelligence when Guard allows…",
+                      );
                       void onFindAiHighlights()
                         .catch((err: unknown) => {
                           const message = err instanceof Error ? err.message : String(err);
-                          setNote(message);
+                          setNote(formatFindAiGuardRefusal(message) ?? message);
                         })
                         .finally(() => setFindAiBusy(false));
                     }}
                   >
-                    {findAiBusy ? "Starting…" : "Find AI Highlights"}
+                    {findAiBusy
+                      ? longformProgressLabel || (usesLongformFindAi ? "Analyzing…" : "Starting…")
+                      : "Find AI Highlights"}
                   </button>
                 ) : null}
               </div>
