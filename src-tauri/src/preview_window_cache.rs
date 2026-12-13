@@ -193,11 +193,11 @@ mod tests {
     #[test]
     fn short_recording_uses_single_file_name() {
         assert_eq!(
-            preview_window_file_name(0, 60_000),
+            preview_window_file_name(0, PREVIEW_WINDOW_MS),
             "preview_window.mp4"
         );
         assert_eq!(
-            preview_window_file_name(0, PREVIEW_WINDOW_MS),
+            preview_window_file_name(0, PREVIEW_WINDOW_MS.saturating_sub(1)),
             "preview_window.mp4"
         );
     }
@@ -208,17 +208,27 @@ mod tests {
             preview_window_file_name(120_000, 300_476),
             "preview_window_120000.mp4"
         );
+        assert_eq!(
+            preview_window_file_name(0, 60_000),
+            "preview_window_0.mp4"
+        );
     }
 
     #[test]
-    fn reaction_five_min_plans_three_windows() {
+    fn reaction_five_min_plans_30s_windows() {
         let starts = plan_multi_window_smoke(300_476, PREVIEW_WINDOW_MS);
-        assert_eq!(starts, vec![0, 120_000, 180_476]);
+        assert_eq!(starts.first().copied(), Some(0));
+        assert_eq!(starts.get(1).copied(), Some(PREVIEW_WINDOW_MS));
+        assert_eq!(
+            starts.last().copied(),
+            Some(300_476 - PREVIEW_WINDOW_MS)
+        );
+        assert!(starts.len() > 3);
     }
 
     #[test]
     fn short_duration_plans_single_window() {
-        assert_eq!(plan_multi_window_smoke(90_000, PREVIEW_WINDOW_MS), vec![0]);
+        assert_eq!(plan_multi_window_smoke(20_000, PREVIEW_WINDOW_MS), vec![0]);
     }
 
     #[test]

@@ -21,12 +21,15 @@ describe("previewWindowCache", () => {
     expect(lookupPreviewWindowCache(cache, 130_000)?.path).toBe("b.mp4");
   });
 
-  it("plans three windows for reaction-5min", () => {
+  it("plans 30s windows covering reaction-5min (cache still caps at 3)", () => {
     const starts = planMultiWindowSmoke({
       sourceDurationMs: REACTION_5MIN_DURATION_MS,
     });
-    expect(starts).toEqual([0, 120_000, 180_476]);
-    expect(starts.length).toBeLessThanOrEqual(PREVIEW_WINDOW_CACHE_CAP);
+    expect(starts[0]).toBe(0);
+    expect(starts[1]).toBe(30_000);
+    expect(starts.at(-1)).toBe(REACTION_5MIN_DURATION_MS - 30_000);
+    expect(starts.length).toBeGreaterThan(PREVIEW_WINDOW_CACHE_CAP);
+    expect(PREVIEW_WINDOW_CACHE_CAP).toBe(3);
   });
 
   it("can evict all but keep list", () => {
