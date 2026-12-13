@@ -434,7 +434,7 @@ impl LibraryStore {
                     .unwrap_or("");
                 if outcome_rank(&row.outcome) > outcome_rank(existing_outcome) {
                     let item = &mut self.catalog.items[index];
-                    item.id = format!("encounter:{}", row.id);
+                    // Keep stable library item id so prior Export links / UI selection survive.
                     item.title = row.title.clone().filter(|value| !value.trim().is_empty())
                         .unwrap_or_else(|| format!("Encounter at {:.1}s", row.start_sec));
                     item.duration_ms = Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64);
@@ -1799,7 +1799,9 @@ mod tests {
             .filter(|item| item.kind == "encounter")
             .collect();
         assert_eq!(encounters.len(), 1, "overlap must merge, not duplicate");
-        let row = encounters[0].encounter.as_ref().unwrap();
+        let item = &encounters[0];
+        assert_eq!(item.id, "encounter:job-hash-lf-visual-196000");
+        let row = item.encounter.as_ref().unwrap();
         assert_eq!(row.outcome, "recommended");
         assert_eq!(row.id, "lf-visual-191000");
         assert!((row.start_sec - 187.0).abs() < f64::EPSILON);
