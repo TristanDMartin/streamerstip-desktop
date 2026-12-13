@@ -2842,7 +2842,7 @@ pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&
     project.origin_encounter_id = Some(row.id.clone());
     let media_id = append_video(&mut project, source);
     project.media[0].probe = Some(probe);
-    project.media[0].thumbnail_path = item.thumbnail_path;
+    project.media[0].thumbnail_path = item.thumbnail_path.clone();
     let sequence = &mut project.sequences[0];
     sequence.clips[0].start_ms = start;
     sequence.clips[0].end_ms = end;
