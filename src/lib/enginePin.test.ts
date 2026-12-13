@@ -16,9 +16,9 @@ const enginePinMarkdown = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to engine PR 122 visual-parity tip (3bb5a0eb)", () => {
+  it("pins ENGINE_PIN.md to engine PR 122 visual-parity tip (ae7a5172)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("3bb5a0ebc3ddcea409c4dd08e037542b16d93714");
+    expect(actual).toBe("ae7a5172044b4c33293e6b3275827903700413f4");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );
@@ -59,7 +59,7 @@ describe("enginePin", () => {
   });
 
   it("treats a stale junction SHA as a mismatch", () => {
-    const pin = "3bb5a0ebc3ddcea409c4dd08e037542b16d93714";
+    const pin = "ae7a5172044b4c33293e6b3275827903700413f4";
     expect(
       engineShaMatches(
         "feed6490994824ceeb92cee56e46ae5cffc30abe",
@@ -79,12 +79,12 @@ describe("enginePin", () => {
     expect(engineShaMatches("454d5c41", pin)).toBe(false);
     expect(engineShaMatches("29cffe26", pin)).toBe(false);
     expect(engineShaMatches("a42249d6", pin)).toBe(false);
-    expect(engineShaMatches("3bb5a0eb", pin)).toBe(true);
+    expect(engineShaMatches("ae7a5172", pin)).toBe(true);
   });
 
   it("formats expected vs actual for Generate refuse", () => {
     const identity: EngineIdentity = {
-      expectedSha: "3bb5a0ebc3ddcea409c4dd08e037542b16d93714",
+      expectedSha: "ae7a5172044b4c33293e6b3275827903700413f4",
       actualSha: "5edfed96807c4230176f1137a7f286d5fef3020b",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/streamerstipReact-longform-analysis",
@@ -93,7 +93,7 @@ describe("enginePin", () => {
       refuseMessage: "",
     };
     const prompt = engineMismatchPrompt(identity);
-    expect(prompt).toContain("expected: 3bb5a0eb");
+    expect(prompt).toContain("expected: ae7a5172");
     expect(prompt).toContain("actual:   5edfed96");
     expect(prompt).toContain("canonical: E:/streamerstipReact-longform-analysis");
     expect(prompt).toContain("source: packaged");

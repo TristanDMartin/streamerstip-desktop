@@ -3030,6 +3030,16 @@ pub fn export_scanner_encounter(
     }
     let render_dir = path.parent().unwrap_or(out.as_path());
     let _ = state.engine.create_thumbnail(&path, &render_dir.join("thumbnail.jpg"), 0);
+    // Sidecar required for later director_assets re-ingest / Open Folder registration.
+    let orientation_name = format!("{orientation}.mp4");
+    let trim_path = path.with_file_name(format!("{orientation_name}.trim.json"));
+    let _ = crate::atomic::write_json(&trim_path, &json!({
+        "encounterId": row.id,
+        "orientation": orientation,
+        "sourcePath": item.source_path,
+        "startSec": start,
+        "endSec": end,
+    }));
     let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
     lock(&state.library).ingest_scanner(&item.source_path, Vec::new(),
         vec![(row.id.clone(), path.to_string_lossy().into_owned(), probe)])
@@ -4507,7 +4517,7 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 3bb5a0eb"));
+        assert!(err.contains("expected: ae7a5172"));
         assert!(!err.contains("expected: 29cffe26"));
         assert!(!err.contains("expected: af50ef84"));
         assert!(!err.contains("expected: 5edfed96"));
