@@ -307,37 +307,92 @@ impl MediaEngine for FfmpegMediaEngine {
         has_audio: bool,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(), MediaError> {
+        let existing_is_valid = |path: &Path| {
+            self.probe(path).is_ok_and(|probe| {
+                probe.video_codec == "h264"
+                    && probe.width > 0
+                    && probe.height > 0
+                    && (!has_audio || probe.has_audio())
+                    && probe.duration_ms.abs_diff(duration_ms) <= 250
+            })
+        };
+        if output.is_file() && existing_is_valid(output) {
+            progress(1.0);
+            return Ok(());
+        }
+        ensure_parent(output)?;
+        let temporary =
+            output.with_extension(format!("{}.partial.mp4", uuid::Uuid::new_v4().simple()));
+        // DF-87: already-H.264 sources must not take a full-length re-encode just to enter /v/.
+        let source = self.probe(input).ok();
+        if source
+            .as_ref()
+            .is_some_and(|probe| can_stream_copy_preview_window(probe))
+        {
+            let args = playback_stream_copy_args(input, &temporary);
+            let copied = run_ffmpeg(&args, duration_ms, progress).and_then(|()| {
+                if !existing_is_valid(&temporary) {
+                    return Err(MediaError::Message(
+                        "The stream-copy playback file failed video or timing validation.".into(),
+                    ));
+                }
+                fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
+            });
+            if copied.is_ok() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(&temporary);
+        }
         if !cfg!(windows) {
             let mut args = base_args(input);
             args.extend(["-vf".into(), "scale=w='min(iw,960)':h=-2".into()]);
             args.extend(encode_args(has_audio, 6));
-            args.extend(["-movflags".into(), "+faststart".into(), output.display().to_string()]);
-            ensure_parent(output)?;
-            return run_ffmpeg(&args, duration_ms, progress);
+            args.extend([
+                "-movflags".into(),
+                "+faststart".into(),
+                temporary.display().to_string(),
+            ]);
+            let result = run_ffmpeg(&args, duration_ms, progress).and_then(|()| {
+                fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
+            });
+            if result.is_err() {
+                let _ = fs::remove_file(&temporary);
+            }
+            return result;
         }
-        let existing_is_valid = |path: &Path| {
-            self.probe(path).is_ok_and(|probe| probe.video_codec == "h264" && probe.width > 0 &&
-                probe.height > 0 && (!has_audio || probe.has_audio()) &&
-                probe.duration_ms.abs_diff(duration_ms) <= 250)
-        };
-        if output.is_file() && existing_is_valid(output) { return Ok(()); }
-        ensure_parent(output)?;
-        let temporary = output.with_extension(format!("{}.partial.mp4", uuid::Uuid::new_v4().simple()));
         let mut args = base_args(input);
         args.extend([
-            "-map".into(), "0:v:0".into(), "-map".into(), "0:a?".into(),
-            "-vf".into(), "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2".into(),
-            "-c:v".into(), "h264_mf".into(), "-b:v".into(), "3000k".into(),
-            "-pix_fmt".into(), "yuv420p".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "128k".into(),
-            "-movflags".into(), "+faststart".into(), temporary.display().to_string(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "0:a?".into(),
+            "-vf".into(),
+            "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2".into(),
+            "-c:v".into(),
+            "h264_mf".into(),
+            "-b:v".into(),
+            "3000k".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            temporary.display().to_string(),
         ]);
         let result = run_ffmpeg(&args, duration_ms, progress).and_then(|()| {
             if !existing_is_valid(&temporary) {
-                return Err(MediaError::Message("The playback copy failed video or timing validation.".into()));
+                return Err(MediaError::Message(
+                    "The playback copy failed video or timing validation.".into(),
+                ));
             }
             fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
         });
-        if result.is_err() { let _ = fs::remove_file(&temporary); }
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
         result
     }
 
@@ -947,6 +1002,24 @@ fn preview_window_stream_copy_args(
         "copy".into(),
         "-avoid_negative_ts".into(),
         "make_zero".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        temporary.display().to_string(),
+    ]
+}
+
+/// Full-file stream copy into dataDir playback cache (external H.264 → `/v/`).
+fn playback_stream_copy_args(input: &Path, temporary: &Path) -> Vec<String> {
+    vec![
+        "-y".into(),
+        "-i".into(),
+        input.display().to_string(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a?".into(),
+        "-c".into(),
+        "copy".into(),
         "-movflags".into(),
         "+faststart".into(),
         temporary.display().to_string(),
