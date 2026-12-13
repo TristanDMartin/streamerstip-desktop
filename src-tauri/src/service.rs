@@ -2874,8 +2874,9 @@ pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&
             }
         }
     }
-    if let Some(geometry) = item.webcam_geometry.clone() {
-        project.media[0].webcam_geometry = Some(geometry);
+    let catalog = lock(&state.library).snapshot();
+    if let Some(geometry) = crate::library::inherited_webcam_geometry(&item, &catalog.items) {
+        project.media[0].webcam_geometry = Some(geometry.clone());
     }
     record_version(&mut project, "Opened scanner highlight");
     lock(&state.store).save_project(&project, true)?;
