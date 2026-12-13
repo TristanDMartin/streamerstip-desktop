@@ -1,5 +1,5 @@
-/** Match Rust `runtime::PREVIEW_WINDOW_MS`. */
-export const PREVIEW_WINDOW_MS = 120_000;
+/** Match Rust `runtime::PREVIEW_WINDOW_MS` (DF-87: shorter on-demand windows). */
+export const PREVIEW_WINDOW_MS = 30_000;
 
 export function alignPreviewWindowStart(
   targetMs: number,

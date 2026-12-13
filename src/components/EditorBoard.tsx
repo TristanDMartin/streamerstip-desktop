@@ -4,7 +4,10 @@ import {
   videoPlaybackSrc,
 } from "../lib/mediaPlaybackUrl";
 import { resolveHasSourcePlaybackMount } from "../lib/recordingReviewRegression";
-import { isHeavyProjectMedia } from "../lib/clipPlayback";
+import {
+  canDirectH264LoopbackPlayback,
+  isHeavyProjectMedia,
+} from "../lib/clipPlayback";
 import {
   mediaForbidsProcessingRestart,
   projectMediaForbidsRestart,
@@ -12,6 +15,7 @@ import {
 import {
   PREVIEW_WINDOW_MS,
   type PreviewRequestToken,
+  adjacentPrefetchSourceMs,
   cancelObsoletePreviewSchedule,
   nextPreviewRequestToken,
   previewTimeSecToSourceMs,
@@ -318,6 +322,7 @@ export function EditorBoard({
     };
   }, [findAiBusy, usesLongformFindAi]);
   const autoPreviewKey = useRef("");
+  const lastPrefetchWindowStart = useRef<number | null>(null);
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const persistedSequence = project.sequences.find(
     (sequence) => !sequence.variation && !sequence.momentId,
@@ -444,21 +449,33 @@ export function EditorBoard({
     sizeBytes: media?.probe?.sizeBytes,
     sourceBytes: media?.sourceBytes,
   });
+  const prefersDirectH264 = canDirectH264LoopbackPlayback({
+    videoCodec: media?.probe?.videoCodec,
+    audioCodec: media?.probe?.audioCodec,
+    durationMs: media?.probe?.durationMs,
+    sizeBytes: media?.probe?.sizeBytes ?? media?.sourceBytes,
+  });
   const hasProxy = Boolean(media?.proxyPath);
   const hasPreviewWindow = Boolean(media?.previewPath);
-  const usesBoundedWindow = Boolean(hasPreviewWindow && !hasProxy);
+  /** Bounded windows only when we cannot stream the H.264 original via `/v/`. */
+  const needsBoundedPreview = heavySource && !prefersDirectH264 && !hasProxy;
+  const usesBoundedWindow = Boolean(
+    hasPreviewWindow && !hasProxy && !prefersDirectH264,
+  );
   const previewWindowStartMs = usesBoundedWindow ? (media?.previewWindowStartMs ?? 0) : 0;
   const managedPath = media
     ? hasProxy
       ? media.proxyPath!
-      : hasPreviewWindow
-        ? media.previewPath!
-        : null
+      : prefersDirectH264
+        ? null
+        : hasPreviewWindow
+          ? media.previewPath!
+          : null
     : null;
   const preview = media
     ? managedPath
       ? videoPlaybackSrc(previewOrigin, managedPath)
-      : heavySource
+      : needsBoundedPreview
         ? ""
         : needsLoopbackPlaybackPrep(previewOrigin, dataDir, media.originalPath)
           ? ""
@@ -494,7 +511,7 @@ export function EditorBoard({
       (importPreparing ||
         probeIncomplete ||
         failedImportJob ||
-        (heavySource && !managedPath)),
+        needsBoundedPreview),
   );
   const awaitingLoopbackPrep =
     Boolean(media) &&
@@ -534,7 +551,7 @@ export function EditorBoard({
     probeComplete: Boolean(media?.probe) && !probeIncomplete,
     importPreparing,
     previewPreparing: previewPreparing || previewBusy,
-    heavyOffline: Boolean(heavySource && !managedPath),
+    heavyOffline: needsBoundedPreview,
     compatibleState: playbackElementFailed
       ? "failed"
       : playbackVerified
@@ -725,7 +742,7 @@ export function EditorBoard({
   useEffect(() => {
     if (!media || !onRequestPreviewWindow) return;
     if (importPreparing) return;
-    if (!heavySource || managedPath || previewPreparing || previewBusy) return;
+    if (!needsBoundedPreview || managedPath || previewPreparing || previewBusy) return;
     if (previewBlocked) return;
     const key = `${project.projectId}:${media.mediaId}`;
     if (autoPreviewKey.current === key) return;
@@ -738,7 +755,7 @@ export function EditorBoard({
   }, [
     media?.mediaId,
     project.projectId,
-    heavySource,
+    needsBoundedPreview,
     managedPath,
     importPreparing,
     previewPreparing,
@@ -770,6 +787,27 @@ export function EditorBoard({
     setPreviewBlocked("");
     setPreviewBusy(false);
     setNote("Preview ready — play, scrub, and seek; scrubbing outside this window loads the next segment.");
+    if (
+      usesBoundedWindow &&
+      onRequestPreviewWindow &&
+      lastPrefetchWindowStart.current !== previewWindowStartMs
+    ) {
+      lastPrefetchWindowStart.current = previewWindowStartMs;
+      const neighbors = adjacentPrefetchSourceMs({
+        windowStartMs: previewWindowStartMs,
+        sourceDurationMs: sourceReviewDuration,
+        guardAllowsPrefetch: !previewBlocked && !restartForbidden,
+      });
+      const neighbor = neighbors[0];
+      if (
+        neighbor != null &&
+        !lookupPreviewWindowCache(previewWindowCache.current, neighbor)
+      ) {
+        window.setTimeout(() => {
+          void ensurePreviewWindow(neighbor);
+        }, 0);
+      }
+    }
     const resumeMs = pendingSeekMs.current;
     const shouldResume = pendingResumePlaying.current;
     pendingSeekMs.current = null;
@@ -1142,7 +1180,7 @@ export function EditorBoard({
       return;
     }
     if (!video) {
-      if (heavySource && !managedPath && media) {
+      if (needsBoundedPreview && media) {
         const segment = resolveCompositionAt(clips, playhead);
         const sourceMs =
           segment.kind === "video" || segment.kind === "audio"
@@ -1150,7 +1188,7 @@ export function EditorBoard({
             : playhead;
         schedulePreviewWindow(sourceMs);
       }
-      setNote(heavySource && !managedPath ? "Preparing preview before playback…" : "Preview is not ready yet.");
+      setNote(needsBoundedPreview ? "Preparing preview before playback…" : "Preview is not ready yet.");
       return;
     }
     if (video.paused || !isPlaying) {
@@ -1249,7 +1287,7 @@ export function EditorBoard({
         : ms;
       const next = Math.max(0, Math.min(sourceReviewDuration, snapped));
       setPlayhead(next);
-      if (heavySource && !managedPath) {
+      if (needsBoundedPreview) {
         pendingSeekMs.current = next;
         pendingResumePlaying.current = isPlaying;
         if (isPlaying) pausePlaybackClock();
@@ -1295,7 +1333,7 @@ export function EditorBoard({
       return;
     }
     const sourceMs = segment.sourceMs;
-    if (heavySource && !hasProxy) {
+    if (needsBoundedPreview || usesBoundedWindow) {
       if (!managedPath || (usesBoundedWindow && !previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS))) {
         pendingSeekMs.current = next;
         schedulePreviewWindow(sourceMs);
@@ -1625,7 +1663,7 @@ export function EditorBoard({
               poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
               preload="metadata"
               playsInline
-              deferRepair={heavySource && !managedPath}
+              deferRepair={needsBoundedPreview}
               onPlaybackVerified={handleSourcePlaybackVerified}
               onLoadedMetadata={() => seek(playhead)}
               onPlay={(event) => {

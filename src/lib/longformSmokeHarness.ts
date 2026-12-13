@@ -49,7 +49,7 @@ export function buildReaction5minSmokePlan(): LongformSmokePlan {
     windowMs: PREVIEW_WINDOW_MS,
   });
   return {
-    fixtureLabel: "reaction-5min (3 windows @ 120s)",
+    fixtureLabel: `reaction-5min (${windowStartsMs.length} windows @ ${PREVIEW_WINDOW_MS / 1000}s)`,
     sourcePath: REACTION_5MIN_PATH,
     sourceDurationMs: REACTION_5MIN_DURATION_MS,
     windowMs: PREVIEW_WINDOW_MS,
@@ -58,20 +58,20 @@ export function buildReaction5minSmokePlan(): LongformSmokePlan {
       {
         id: "full_duration",
         title: "Full duration shown",
-        expected: `Scrubber max ≈ ${REACTION_5MIN_DURATION_MS} ms (probe), not 120000`,
+        expected: `Scrubber max ≈ ${REACTION_5MIN_DURATION_MS} ms (probe), not ${PREVIEW_WINDOW_MS}`,
         offlineVerifiable: true,
       },
       {
         id: "play_past_120s",
         title: "Playback past first window",
-        expected: "Play crosses 120000 without silent stop",
-        sourceMs: 120_000,
+        expected: `Play crosses ${PREVIEW_WINDOW_MS} without silent stop`,
+        sourceMs: PREVIEW_WINDOW_MS,
         offlineVerifiable: true,
       },
       {
         id: "auto_window_transition",
         title: "Auto window transition",
-        expected: `Element end at window 0 prepares start ${windowStartsMs[1] ?? 120_000}`,
+        expected: `Element end at window 0 prepares start ${windowStartsMs[1] ?? PREVIEW_WINDOW_MS}`,
         sourceMs: windowStartsMs[1],
         offlineVerifiable: true,
       },
@@ -85,8 +85,8 @@ export function buildReaction5minSmokePlan(): LongformSmokePlan {
       {
         id: "seek_back_cross_window",
         title: "Backward cross-window seek",
-        expected: "From 240000 seek to 30000 → prepare 30000",
-        sourceMs: 30_000,
+        expected: "From mid-source seek to 15000 → prepare 15000",
+        sourceMs: 15_000,
         offlineVerifiable: true,
       },
       {
@@ -144,7 +144,7 @@ export function buildStreamcopySmokePlan(): LongformSmokePlan {
     windowMs: PREVIEW_WINDOW_MS,
   });
   return {
-    fixtureLabel: "reaction-5min-60to210-streamcopy (~150s, 2 windows)",
+    fixtureLabel: `reaction-5min-60to210-streamcopy (~150s, ${windowStartsMs.length} windows)`,
     sourcePath: REACTION_5MIN_STREAMCOPY_PATH,
     sourceDurationMs: REACTION_STREAMCOPY_DURATION_MS,
     windowMs: PREVIEW_WINDOW_MS,

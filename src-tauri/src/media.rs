@@ -356,7 +356,7 @@ impl MediaEngine for FfmpegMediaEngine {
                 if probe.video_codec == "h264"
                     && probe.width > 0
                     && probe.duration_ms > 0
-                    && probe.duration_ms <= window_ms.saturating_add(1_000)
+                    && probe.duration_ms <= window_ms.saturating_add(2_500)
                 {
                     progress(1.0);
                     return Ok(());
@@ -366,44 +366,23 @@ impl MediaEngine for FfmpegMediaEngine {
         ensure_parent(output)?;
         let temporary =
             output.with_extension(format!("{}.partial.mp4", uuid::Uuid::new_v4().simple()));
-        let start_sec = format!("{:.3}", start_ms as f64 / 1000.0);
-        let dur_sec = format!("{:.3}", window_ms as f64 / 1000.0);
-        let mut args = vec![
-            "-y".into(),
-            "-ss".into(),
-            start_sec,
-            "-i".into(),
-            input.display().to_string(),
-            "-t".into(),
-            dur_sec,
-            "-map".into(),
-            "0:v:0".into(),
-            "-map".into(),
-            "0:a?".into(),
-            "-vf".into(),
-            "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2".into(),
-        ];
-        if cfg!(windows) {
-            args.extend([
-                "-c:v".into(),
-                "h264_mf".into(),
-                "-b:v".into(),
-                "2500k".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-                "-c:a".into(),
-                "aac".into(),
-                "-b:a".into(),
-                "128k".into(),
-            ]);
-        } else {
-            args.extend(encode_args(has_audio, 6));
+        let source = self.probe(input).ok();
+        let prefer_copy = source
+            .as_ref()
+            .is_some_and(|probe| can_stream_copy_preview_window(probe));
+        if prefer_copy {
+            let args = preview_window_stream_copy_args(input, &temporary, start_ms, window_ms);
+            let copied = run_ffmpeg(&args, window_ms, progress).and_then(|()| {
+                fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
+            });
+            if copied.is_ok() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(&temporary);
+            // Fall through to bounded re-encode when copy fails (odd containers).
         }
-        args.extend([
-            "-movflags".into(),
-            "+faststart".into(),
-            temporary.display().to_string(),
-        ]);
+        let args =
+            preview_window_transcode_args(input, &temporary, start_ms, window_ms, has_audio);
         let result = run_ffmpeg(&args, window_ms, progress).and_then(|()| {
             fs::rename(&temporary, output).map_err(|err| MediaError::Message(err.to_string()))
         });
@@ -929,6 +908,94 @@ fn encode_args(has_audio: bool, quality: u8) -> Vec<String> {
     } else {
         args.push("-an".into());
     }
+    args
+}
+
+/// H.264 + AAC (or silent) sources can be windowed with stream-copy (DF-87).
+fn can_stream_copy_preview_window(probe: &ProbeInfo) -> bool {
+    let video = probe.video_codec.to_ascii_lowercase();
+    if video != "h264" && video != "avc1" {
+        return false;
+    }
+    if !probe.has_audio() {
+        return true;
+    }
+    let audio = probe.audio_codec.to_ascii_lowercase();
+    audio == "aac" || audio == "mp3"
+}
+
+/// Keyframe-aware copy: `-ss` before `-i`, then `-c copy` (no re-encode).
+fn preview_window_stream_copy_args(
+    input: &Path,
+    temporary: &Path,
+    start_ms: u64,
+    window_ms: u64,
+) -> Vec<String> {
+    vec![
+        "-y".into(),
+        "-ss".into(),
+        ms_to_seconds(start_ms),
+        "-i".into(),
+        input.display().to_string(),
+        "-t".into(),
+        ms_to_seconds(window_ms),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a?".into(),
+        "-c".into(),
+        "copy".into(),
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        temporary.display().to_string(),
+    ]
+}
+
+fn preview_window_transcode_args(
+    input: &Path,
+    temporary: &Path,
+    start_ms: u64,
+    window_ms: u64,
+    has_audio: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "-y".into(),
+        "-ss".into(),
+        ms_to_seconds(start_ms),
+        "-i".into(),
+        input.display().to_string(),
+        "-t".into(),
+        ms_to_seconds(window_ms),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a?".into(),
+        "-vf".into(),
+        "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2".into(),
+    ];
+    if cfg!(windows) {
+        args.extend([
+            "-c:v".into(),
+            "h264_mf".into(),
+            "-b:v".into(),
+            "2500k".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "128k".into(),
+        ]);
+    } else {
+        args.extend(encode_args(has_audio, 6));
+    }
+    args.extend([
+        "-movflags".into(),
+        "+faststart".into(),
+        temporary.display().to_string(),
+    ]);
     args
 }
 
@@ -2056,5 +2123,35 @@ mod tests {
         );
         assert_eq!(silences[0].start_ms, 500);
         assert_eq!(silences[0].end_ms, 1_250);
+    }
+
+    #[test]
+    fn stream_copy_preview_window_prefers_h264_aac() {
+        let ok = ProbeInfo {
+            duration_ms: 300_476,
+            width: 1920,
+            height: 1080,
+            frame_rate: 60.0,
+            video_codec: "h264".into(),
+            audio_codec: "aac".into(),
+            size_bytes: 1_300_000_000,
+        };
+        assert!(can_stream_copy_preview_window(&ok));
+        let hevc = ProbeInfo {
+            video_codec: "hevc".into(),
+            ..ok.clone()
+        };
+        assert!(!can_stream_copy_preview_window(&hevc));
+        let args = preview_window_stream_copy_args(
+            Path::new(r"E:\media\in.mp4"),
+            Path::new(r"E:\media\out.partial.mp4"),
+            90_000,
+            30_000,
+        );
+        assert!(args.windows(2).any(|w| w[0] == "-ss" && w[1] == "90.000"));
+        assert!(args.windows(2).any(|w| w[0] == "-c" && w[1] == "copy"));
+        let ss_at = args.iter().position(|a| a == "-ss").unwrap();
+        let input_at = args.iter().position(|a| a == "-i").unwrap();
+        assert!(ss_at < input_at, "-ss must precede -i for keyframe seek");
     }
 }
