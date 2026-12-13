@@ -34,10 +34,16 @@ export interface MediaAsset {
   proxyPath: string | null;
   audioPath: string | null;
   thumbnailPath: string | null;
-  /** Bounded preview window path (not full-length). */
+  /** Active bounded preview window path (not full-length). */
   previewPath?: string | null;
   /** Source timeline offset (ms) covered by previewPath. */
   previewWindowStartMs?: number;
+  /** On-disk LRU of prepared windows (cap 3; mirrors Rust MediaAsset.previewWindows). */
+  previewWindows?: Array<{
+    windowStartMs: number;
+    path: string;
+    lastUsedAtMs?: number;
+  }>;
   waveform: number[];
   probe: ProbeInfo | null;
   importedAt: string;

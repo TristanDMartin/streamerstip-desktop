@@ -102,12 +102,18 @@ pub fn plan_import_canonical() -> Vec<TaskNode> {
 pub const PREVIEW_WINDOW_MS: u64 = 120_000;
 
 pub fn plan_preview_window_on_demand() -> Vec<TaskNode> {
-    vec![node(
-        "preview_window",
-        "create_preview_window",
-        "media_analyst",
-        vec![],
-    )]
+    plan_preview_window_on_demand_at(0)
+}
+
+/// On-demand bounded preview; `subject_id` carries the aligned window start (ms).
+pub fn plan_preview_window_on_demand_at(start_ms: u64) -> Vec<TaskNode> {
+    vec![TaskNode {
+        key: "preview_window".into(),
+        action_id: "create_preview_window".into(),
+        agent: "media_analyst".into(),
+        depends_on: Vec::new(),
+        subject_id: crate::preview_window_cache::subject_id_for_start(start_ms),
+    }]
 }
 
 pub fn plan_has_scout(plan: &[TaskNode]) -> bool {
@@ -1008,6 +1014,24 @@ mod tests {
         assert_ne!(job.state, JobState::Failed);
         assert!(job.error.as_deref().unwrap_or("").is_empty());
         assert_eq!(job.state, JobState::Queued);
+        assert_eq!(job.subject_id, "0");
+    }
+
+    #[test]
+    fn enqueue_preview_window_at_carries_start_subject() {
+        let mut project = Project::create("Preview", "owner_1");
+        Orchestrator.enqueue(
+            &mut project,
+            "media_1",
+            &plan_preview_window_on_demand_at(180_476),
+        );
+        let job = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "create_preview_window")
+            .expect("preview window job");
+        assert_eq!(job.subject_id, "180476");
+        assert_eq!(job.state, JobState::Queued);
     }
 
     #[test]
@@ -1072,6 +1096,7 @@ mod tests {
             thumbnail_path: None,
             preview_path: None,
             preview_window_start_ms: 0,
+            preview_windows: Vec::new(),
             waveform: Vec::new(),
             probe: None,
             imported_at: now_iso(),

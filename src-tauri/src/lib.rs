@@ -19,6 +19,7 @@ mod log;
 mod media;
 mod obs_local;
 mod preview;
+mod preview_window_cache;
 mod project;
 mod runtime;
 mod resources;
