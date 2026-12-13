@@ -245,16 +245,24 @@ describe("generateComposition", () => {
     expect(recommendedGenerateLayoutForDetection({
       detection: "none",
       orientation: "vertical",
-    })).toEqual({ layout: "gameplay-only", fallbackNotice: null });
-    expect(recommendedGenerateLayoutForDetection({
+    })).toEqual({
+      layout: "gameplay-only",
+      fallbackNotice: null,
+      recognitionSucceeded: false,
+      verticalGenerationAllowed: true,
+    });
+    const detected = recommendedGenerateLayoutForDetection({
       detection: "detected",
       orientation: "vertical",
-    }).layout).toBe("floating-webcam");
+    });
+    expect(detected.layout).toBe("floating-webcam");
+    expect(detected.recognitionSucceeded).toBe(true);
     const unavailable = recommendedGenerateLayoutForDetection({
       detection: "unavailable",
       orientation: "vertical",
     });
     expect(unavailable.layout).toBe("gameplay-only");
+    expect(unavailable.recognitionSucceeded).toBe(false);
     expect(unavailable.fallbackNotice).toMatch(/not ruled out/);
   });
 });

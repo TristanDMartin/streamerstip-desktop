@@ -87,15 +87,36 @@ export function recommendedGenerateLayout(input: {
 export function recommendedGenerateLayoutForDetection(input: {
   detection: "detected" | "none" | "unavailable" | "uncertain";
   orientation: "horizontal" | "vertical";
-}): { layout: GenerateLayoutId; fallbackNotice: string | null } {
+}): {
+  layout: GenerateLayoutId;
+  fallbackNotice: string | null;
+  /** True only for successful webcam recognition — never for Gameplay Only fallback. */
+  recognitionSucceeded: boolean;
+  verticalGenerationAllowed: boolean;
+} {
   if (input.orientation === "horizontal") {
-    return { layout: "horizontal-full", fallbackNotice: null };
+    return {
+      layout: "horizontal-full",
+      fallbackNotice: null,
+      recognitionSucceeded: false,
+      verticalGenerationAllowed: true,
+    };
   }
   if (input.detection === "detected") {
-    return { layout: "floating-webcam", fallbackNotice: null };
+    return {
+      layout: "floating-webcam",
+      fallbackNotice: null,
+      recognitionSucceeded: true,
+      verticalGenerationAllowed: true,
+    };
   }
   if (input.detection === "none") {
-    return { layout: "gameplay-only", fallbackNotice: null };
+    return {
+      layout: "gameplay-only",
+      fallbackNotice: null,
+      recognitionSucceeded: false,
+      verticalGenerationAllowed: true,
+    };
   }
   return {
     layout: "gameplay-only",
@@ -103,7 +124,27 @@ export function recommendedGenerateLayoutForDetection(input: {
       input.detection === "unavailable"
         ? "Detection unavailable. Gameplay Only is a fallback; webcam was not ruled out."
         : "Detection uncertain. Gameplay Only is a fallback; webcam was not ruled out.",
+    recognitionSucceeded: false,
+    verticalGenerationAllowed: true,
   };
+}
+
+/** Desktop reads engine webcam-detection.json recognition fields (DF-86f contract). */
+export function recognitionFromWebcamDetectionArtifact(raw: {
+  state?: string;
+  recognitionSucceeded?: boolean;
+  recognitionStatus?: string;
+}): { recognitionSucceeded: boolean; verticalGenerationAllowed: boolean } {
+  if (typeof raw.recognitionSucceeded === "boolean") {
+    return {
+      recognitionSucceeded: raw.recognitionSucceeded,
+      verticalGenerationAllowed: true,
+    };
+  }
+  if (raw.recognitionStatus === "recognized" || raw.state === "detected") {
+    return { recognitionSucceeded: true, verticalGenerationAllowed: true };
+  }
+  return { recognitionSucceeded: false, verticalGenerationAllowed: true };
 }
 
 export function canonicalScannerLayout(
