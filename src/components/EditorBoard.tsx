@@ -21,6 +21,24 @@ import {
   shouldAcceptPreparedWindow,
   sourceMsToPreviewTimeSec,
 } from "../lib/previewWindow";
+import {
+  createPreviewWindowCache,
+  lookupPreviewWindowCache,
+  touchPreviewWindowCache,
+  type PreviewWindowCache,
+} from "../lib/previewWindowCache";
+import {
+  createPreviewPrepareQueue,
+  enqueuePreviewPrepare,
+  finishPreviewPrepare,
+  type PreviewPrepareQueue,
+} from "../lib/previewPrepareQueue";
+import {
+  buildLongformPlaybackSession,
+  readLongformPlaybackSession,
+  reconcileLongformSessionOnReopen,
+  writeLongformPlaybackSession,
+} from "../lib/longformPlaybackSession";
 import { CompatibleVideo } from "./CompatibleVideo";
 import { CompositionCanvas } from "./CompositionCanvas";
 import { TippyMascot } from "./TippyMascot";
@@ -170,7 +188,10 @@ export function EditorBoard({
   const pendingSeekMs = useRef<number | null>(null);
   const pendingResumePlaying = useRef(false);
   const activePreviewRequest = useRef<PreviewRequestToken | null>(null);
+  const previewWindowCache = useRef<PreviewWindowCache>(createPreviewWindowCache());
+  const previewPrepareQueue = useRef<PreviewPrepareQueue>(createPreviewPrepareQueue());
   const scrubbing = useRef(false);
+  const longformSessionHydrated = useRef("");
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
   useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
@@ -540,9 +561,26 @@ export function EditorBoard({
       setNote("This recording stays offline. Tippy will not reopen or process it.");
       return;
     }
-    if (previewBusy || previewPreparing) return;
     if (previewBlocked && !options?.manual) return;
+    const cached = lookupPreviewWindowCache(previewWindowCache.current, sourceMs);
+    if (
+      cached &&
+      media.previewPath === cached.path &&
+      previewWindowStartMs === cached.windowStartMs
+    ) {
+      pendingSeekMs.current = sourceMs;
+      return;
+    }
     const token = beginPreviewRequest(sourceMs);
+    previewPrepareQueue.current = enqueuePreviewPrepare(
+      previewPrepareQueue.current,
+      token,
+    );
+    if (previewBusy || previewPreparing) {
+      // Latest seek wins — in-flight prepare is superseded by generation/queue.
+      setNote("Updating preview target…");
+      return;
+    }
     setPreviewBusy(true);
     setPreviewBlocked("");
     setNote("Preparing preview…");
@@ -562,6 +600,14 @@ export function EditorBoard({
       activePreviewRequest.current = null;
     } finally {
       setPreviewBusy(false);
+      const finished = finishPreviewPrepare(
+        previewPrepareQueue.current,
+        token.generation,
+      );
+      previewPrepareQueue.current = finished.queue;
+      if (finished.nextSourceMs != null) {
+        void ensurePreviewWindow(finished.nextSourceMs, options);
+      }
     }
   }
 
@@ -662,6 +708,14 @@ export function EditorBoard({
     ) {
       return;
     }
+    if (usesBoundedWindow && media?.previewPath) {
+      previewWindowCache.current = touchPreviewWindowCache(
+        previewWindowCache.current,
+        previewWindowStartMs,
+        media.previewPath,
+        activePreviewRequest.current?.generation ?? 0,
+      );
+    }
     activePreviewRequest.current = null;
     setPreviewBlocked("");
     setPreviewBusy(false);
@@ -690,6 +744,46 @@ export function EditorBoard({
         });
     });
   }, [managedPath, media?.previewPath, media?.proxyPath, media?.previewWindowStartMs]);
+
+  useEffect(() => {
+    if (!media || !recordingSourcePlayback) return;
+    const key = `${project.projectId}:${media.mediaId}`;
+    if (longformSessionHydrated.current === key) return;
+    longformSessionHydrated.current = key;
+    const stored = readLongformPlaybackSession(
+      window.localStorage,
+      project.projectId,
+      media.mediaId,
+    );
+    const reconciled = reconcileLongformSessionOnReopen({
+      session: stored,
+      sourceDurationMs: sourceReviewDuration,
+    });
+    if (reconciled.playheadMs > 0) {
+      setPlayhead(reconciled.playheadMs);
+      pendingSeekMs.current = reconciled.playheadMs;
+    }
+  }, [media?.mediaId, project.projectId, recordingSourcePlayback, sourceReviewDuration]);
+
+  useEffect(() => {
+    if (!media || !recordingSourcePlayback) return;
+    if (sourceReviewDuration <= 0) return;
+    writeLongformPlaybackSession(
+      window.localStorage,
+      buildLongformPlaybackSession({
+        projectId: project.projectId,
+        mediaId: media.mediaId,
+        sourceDurationMs: sourceReviewDuration,
+        sourcePlayheadMs: playhead,
+      }),
+    );
+  }, [
+    media?.mediaId,
+    playhead,
+    project.projectId,
+    recordingSourcePlayback,
+    sourceReviewDuration,
+  ]);
 
   useEffect(() => {
     if (audio) {
