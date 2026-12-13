@@ -16,14 +16,15 @@ import {
 
 describe("alignPreviewWindowStart", () => {
   it("keeps short media at zero", () => {
-    expect(alignPreviewWindowStart(5_000, 60_000)).toBe(0);
+    expect(alignPreviewWindowStart(5_000, 20_000)).toBe(0);
+    expect(alignPreviewWindowStart(5_000, PREVIEW_WINDOW_MS)).toBe(0);
   });
 
   it("clamps near the end of a long recording", () => {
     const duration = 7_609_115;
-    const start = alignPreviewWindowStart(7_500_000, duration);
+    const start = alignPreviewWindowStart(7_600_000, duration);
     expect(start).toBe(duration - PREVIEW_WINDOW_MS);
-    expect(previewWindowCovers(7_500_000, start)).toBe(true);
+    expect(previewWindowCovers(7_600_000, start)).toBe(true);
   });
 
   it("starts at the seek target when room remains", () => {
@@ -49,17 +50,17 @@ describe("resolveBoundedPlaybackAction", () => {
   it("plays inside the prepared window on the local element clock", () => {
     expect(
       resolveBoundedPlaybackAction({
-        sourceMs: 45_000,
+        sourceMs: 15_000,
         sourceDurationMs,
         windowStartMs: 0,
       }),
-    ).toEqual({ kind: "play_local", previewTimeSec: 45 });
+    ).toEqual({ kind: "play_local", previewTimeSec: 15 });
   });
 
   it("seek within window stays local", () => {
     expect(
       resolveBoundedPlaybackAction({
-        sourceMs: 90_000,
+        sourceMs: 20_000,
         sourceDurationMs,
         windowStartMs: 0,
       }).kind,
@@ -97,15 +98,15 @@ describe("resolveBoundedPlaybackAction", () => {
   it("does not treat element end as source end — requests the next window", () => {
     expect(
       resolveBoundedPlaybackAction({
-        sourceMs: 120_000,
+        sourceMs: PREVIEW_WINDOW_MS,
         sourceDurationMs,
         windowStartMs: 0,
         elementEnded: true,
       }),
     ).toEqual({
       kind: "prepare_window",
-      sourceMs: 120_000,
-      windowStartMs: 120_000,
+      sourceMs: PREVIEW_WINDOW_MS,
+      windowStartMs: PREVIEW_WINDOW_MS,
     });
   });
 
@@ -255,7 +256,7 @@ describe("adjacent prefetch", () => {
         sourceDurationMs: 600_000,
         guardAllowsPrefetch: true,
       }),
-    ).toEqual([240_000, 0]);
+    ).toEqual([150_000, 90_000]);
   });
 });
 
