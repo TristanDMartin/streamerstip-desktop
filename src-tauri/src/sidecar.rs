@@ -727,6 +727,15 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
 #[cfg(test)]
 mod tests {
     use super::{parse_job_options, validate};
+    use std::sync::{Mutex, OnceLock};
+
+    /// Process-global kill tests share JOBS; serialize so parallel runners do not steal dummies.
+    fn kill_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
 
     #[test]
     fn refuses_a_shell_a_relative_cli_and_a_remote_argument() {
@@ -746,17 +755,28 @@ mod tests {
 
     #[test]
     fn harmless_dummy_is_terminated_by_emergency_stop_all() {
+        let _guard = kill_test_lock();
+        let _ = super::emergency_stop_all();
         let (id, pid) = super::spawn_harmless_dummy().expect("dummy");
         assert!(
             super::process_is_alive(pid),
             "dummy should start alive pid={pid}"
         );
-        assert!(super::any_worker_alive());
+        assert!(
+            super::any_worker_alive(),
+            "dummy should register in the sidecar job map before kill pid={pid}"
+        );
         let kills = super::emergency_stop_all();
         assert!(
             kills.iter().any(|kill| kill.pid == pid && kill.verified_dead),
             "expected verified kill for {id} pid={pid}, got {kills:?}"
         );
+        for _ in 0..20 {
+            if !super::any_worker_alive() && !super::process_is_alive(pid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         assert!(!super::any_worker_alive());
         assert!(!super::process_is_alive(pid));
     }
@@ -764,7 +784,7 @@ mod tests {
     #[test]
     fn shutdown_path_kills_spawned_job_with_no_leftover_workers() {
         // M1: close/quit uses the same kill path as Guard emergency_stop_all.
-        // Serialize with the other dummy kill test via a process-global stop first.
+        let _guard = kill_test_lock();
         let _ = super::emergency_stop_all();
         let (_id, pid) = super::spawn_harmless_dummy().expect("dummy");
         assert!(super::process_is_alive(pid));
