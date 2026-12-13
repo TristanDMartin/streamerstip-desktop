@@ -353,7 +353,7 @@ mod tests {
             identity.actual_sha.as_deref(),
             Some("feed6490994824ceeb92cee56e46ae5cffc30abe")
         );
-        assert!(identity.refuse_message.contains("expected: a42249d6"));
+        assert!(identity.refuse_message.contains("expected: 3bb5a0eb"));
         assert!(identity.refuse_message.contains("actual:   feed6490"));
         assert!(!identity.refuse_message.contains("expected: ef6d8bc4"));
         assert!(!identity.refuse_message.contains("expected: 89d3db5c"));
@@ -387,6 +387,10 @@ mod tests {
     #[test]
     fn short_sha_matches_full_pin() {
         assert!(engine_sha_matches(
+            "3bb5a0eb",
+            "3bb5a0ebc3ddcea409c4dd08e037542b16d93714"
+        ));
+        assert!(!engine_sha_matches(
             "a42249d6",
             "3bb5a0ebc3ddcea409c4dd08e037542b16d93714"
         ));

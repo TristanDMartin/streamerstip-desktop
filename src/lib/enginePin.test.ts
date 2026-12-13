@@ -78,7 +78,8 @@ describe("enginePin", () => {
     expect(engineShaMatches("c8128e51", pin)).toBe(false);
     expect(engineShaMatches("454d5c41", pin)).toBe(false);
     expect(engineShaMatches("29cffe26", pin)).toBe(false);
-    expect(engineShaMatches("a42249d6", pin)).toBe(true);
+    expect(engineShaMatches("a42249d6", pin)).toBe(false);
+    expect(engineShaMatches("3bb5a0eb", pin)).toBe(true);
   });
 
   it("formats expected vs actual for Generate refuse", () => {
@@ -92,7 +93,7 @@ describe("enginePin", () => {
       refuseMessage: "",
     };
     const prompt = engineMismatchPrompt(identity);
-    expect(prompt).toContain("expected: a42249d6");
+    expect(prompt).toContain("expected: 3bb5a0eb");
     expect(prompt).toContain("actual:   5edfed96");
     expect(prompt).toContain("canonical: E:/streamerstipReact-longform-analysis");
     expect(prompt).toContain("source: packaged");
