@@ -913,6 +913,7 @@ pub fn inherited_webcam_geometry<'a>(
 }
 
 /// Cached Find AI YuNet crop from job folder (cc304a9 fallback when original has no stored crop).
+/// DF-86c: never promote uncertain / plurality / multi-corner detections to confirmed geometry.
 pub fn webcam_geometry_from_detection_file(job_dir: &Path) -> Option<WebcamGeometry> {
     let path = job_dir.join("webcam-detection.json");
     let raw = fs::read_to_string(path).ok()?;
@@ -920,6 +921,21 @@ pub fn webcam_geometry_from_detection_file(job_dir: &Path) -> Option<WebcamGeome
     let state = value.get("state")?.as_str()?;
     if state != "detected" {
         return None;
+    }
+    let reason = value.get("reason").and_then(|item| item.as_str()).unwrap_or("");
+    if reason.to_ascii_lowercase().contains("plurality") {
+        return None;
+    }
+    if let Some(boxes) = value.get("boxes").and_then(|item| item.as_array()) {
+        let mut corners = std::collections::BTreeSet::new();
+        for box_value in boxes {
+            if let Some(corner) = box_value.get("corner").and_then(|item| item.as_str()) {
+                corners.insert(corner.to_ascii_lowercase());
+            }
+        }
+        if corners.len() > 1 {
+            return None;
+        }
     }
     let crop = value.get("cropPercent")?.as_str()?.trim();
     if crop.is_empty() || crop == "0,0,0,0" {
@@ -1649,7 +1665,7 @@ mod tests {
         fs::create_dir_all(&job).unwrap();
         fs::write(
             job.join("webcam-detection.json"),
-            r#"{"state":"detected","corner":"top_right","shape":"circular","cropPercent":"82.5000,3.3300,15.0000,20.0000","reason":"plurality"}"#,
+            r#"{"state":"detected","corner":"top_right","shape":"circular","cropPercent":"82.5000,3.3300,15.0000,20.0000","reason":"Webcam detected at top-right (circular).","boxes":[{"corner":"top_right"},{"corner":"top_right"}]}"#,
         )
         .unwrap();
         let geometry = webcam_geometry_from_detection_file(&job).expect("crop");
@@ -1657,6 +1673,27 @@ mod tests {
         assert_eq!(geometry.shape, "circular");
         assert_eq!(geometry.corner, "top-right");
         assert_eq!(geometry.source, "detected");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn df86c_plurality_detection_is_not_persisted_as_confirmed_geometry() {
+        let dir = std::env::temp_dir().join(format!("tippy-webcam-df86c-{}", uuid::Uuid::new_v4().simple()));
+        let job = dir.join("job");
+        fs::create_dir_all(&job).unwrap();
+        // Exact DF-86c crop + plurality reason that must not become confirmed geometry.
+        fs::write(
+            job.join("webcam-detection.json"),
+            r#"{"state":"detected","corner":"top_right","shape":"rectangular","cropPercent":"89.0090,15.0989,4.7606,10.4483","reason":"Webcam plurality at top-right (rectangular); 6 frames vs 3 minority.","boxes":[{"corner":"top_right"},{"corner":"top_left"},{"corner":"top_right"},{"corner":"bottom_right"}]}"#,
+        )
+        .unwrap();
+        assert!(webcam_geometry_from_detection_file(&job).is_none());
+        fs::write(
+            job.join("webcam-detection.json"),
+            r#"{"state":"uncertain","reason":"YuNet face boxes disagree on corner. Presence is not confirmed."}"#,
+        )
+        .unwrap();
+        assert!(webcam_geometry_from_detection_file(&job).is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }
