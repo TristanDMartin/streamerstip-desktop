@@ -16,9 +16,9 @@ const enginePinMarkdown = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to engine unified candidate tip (112+113)", () => {
+  it("pins ENGINE_PIN.md to engine PR 122 visual-parity tip (3bb5a0eb)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("a42249d6862ede906d98774557c40380ccdc4447");
+    expect(actual).toBe("3bb5a0ebc3ddcea409c4dd08e037542b16d93714");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );
@@ -59,7 +59,7 @@ describe("enginePin", () => {
   });
 
   it("treats a stale junction SHA as a mismatch", () => {
-    const pin = "a42249d6862ede906d98774557c40380ccdc4447";
+    const pin = "3bb5a0ebc3ddcea409c4dd08e037542b16d93714";
     expect(
       engineShaMatches(
         "feed6490994824ceeb92cee56e46ae5cffc30abe",
@@ -83,7 +83,7 @@ describe("enginePin", () => {
 
   it("formats expected vs actual for Generate refuse", () => {
     const identity: EngineIdentity = {
-      expectedSha: "a42249d6862ede906d98774557c40380ccdc4447",
+      expectedSha: "3bb5a0ebc3ddcea409c4dd08e037542b16d93714",
       actualSha: "5edfed96807c4230176f1137a7f286d5fef3020b",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/streamerstipReact-longform-analysis",
