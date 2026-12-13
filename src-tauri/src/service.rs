@@ -2206,6 +2206,8 @@ fn run_canonical_vod_job(
             .map(|flag| flag.load(Ordering::Acquire))
             .unwrap_or(false)
         {
+            // Patch cancel marker + checkpoint before hard-kill (DF-86d resume must not crash-recover).
+            crate::sidecar::mark_scanner_job_user_cancelled(&out_dir);
             let _ = crate::sidecar::cancel(&sidecar_id);
             let _ = wait_result.join();
             return Err("Cancelled".into());

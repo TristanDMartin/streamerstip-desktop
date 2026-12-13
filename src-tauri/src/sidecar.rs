@@ -408,10 +408,83 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     Ok(id)
 }
 
+/// Mark intentional cancel on the scanner job folder before hard-kill.
+/// Distinguishes user cancel from a dead-process crash marker (DF-86d).
+pub fn mark_scanner_job_user_cancelled(out_dir: &std::path::Path) {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let marker_path = out_dir.join("intensive-work.marker.json");
+    let prior = std::fs::read_to_string(&marker_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let pid = prior
+        .as_ref()
+        .and_then(|value| value.get("pid"))
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0);
+    let started_at = prior
+        .as_ref()
+        .and_then(|value| value.get("startedAt"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| now.clone());
+    let kind = prior
+        .as_ref()
+        .and_then(|value| value.get("kind"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("analysis")
+        .to_string();
+    let job_id = prior
+        .as_ref()
+        .and_then(|value| value.get("jobId"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let mut marker = serde_json::json!({
+        "schema": "tippy.intensive-marker.v1",
+        "pid": pid,
+        "startedAt": started_at,
+        "kind": kind,
+        "cleanExit": false,
+        "exitReason": "user-cancelled",
+    });
+    if let Some(id) = job_id {
+        marker["jobId"] = serde_json::Value::String(id);
+    }
+    let _ = crate::atomic::write_json(&marker_path, &marker);
+    let cache_root = out_dir.join("analysis-cache");
+    let Ok(entries) = std::fs::read_dir(&cache_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let checkpoint = entry.path().join("longform-checkpoint.json");
+        if !checkpoint.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&checkpoint) else {
+            continue;
+        };
+        let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let status = parsed
+            .get("status")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if status == "completed" || status == "cancelled" {
+            continue;
+        }
+        parsed["status"] = serde_json::Value::String("cancelled".into());
+        parsed["updatedAt"] = serde_json::Value::String(now.clone());
+        let _ = crate::atomic::write_json(&checkpoint, &parsed);
+    }
+}
+
 pub fn cancel(id: &str) -> Result<(), String> {
     let mut map = jobs().lock().map_err(|_| "sidecar_busy".to_string())?;
     let mut running = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
     drop(map);
+    if let Some(scanner) = running.scanner.as_ref() {
+        mark_scanner_job_user_cancelled(&scanner.root);
+    }
     terminate_tree(&mut running.child);
     Ok(())
 }
@@ -984,5 +1057,54 @@ mod tests {
         assert_eq!(super::sidecar_admit_kind(Some("review")), "sidecar_meta");
         assert_eq!(super::sidecar_admit_kind(Some("label")), "sidecar_meta");
         assert_eq!(super::sidecar_admit_kind(None), "sidecar_job");
+    }
+
+    #[test]
+    fn mark_scanner_job_user_cancelled_patches_marker_and_checkpoint() {
+        let root = std::env::temp_dir().join(format!(
+            "tippy-df86d-cancel-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        let cache = root.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        crate::atomic::write_json(
+            &root.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 424242,
+                "startedAt": "2026-12-13T06:45:00.000Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &cache.join("longform-checkpoint.json"),
+            &serde_json::json!({
+                "version": "tippy.longform-checkpoint.v1",
+                "status": "running",
+                "lastCompletedIndex": 0,
+                "completed": [{ "index": 0 }]
+            }),
+        )
+        .unwrap();
+        super::mark_scanner_job_user_cancelled(&root);
+        let marker: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("intensive-work.marker.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(marker["exitReason"], "user-cancelled");
+        assert_eq!(marker["cleanExit"], false);
+        let checkpoint: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(cache.join("longform-checkpoint.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(checkpoint["status"], "cancelled");
+        assert_eq!(checkpoint["lastCompletedIndex"], 0);
+        assert_eq!(checkpoint["completed"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
