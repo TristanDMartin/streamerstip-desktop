@@ -12,8 +12,8 @@ Phase 4 consolidation: desktop PR 31 (`88cbbe6` clipping + captions), PR 32 (`86
 | --- | --- |
 | Branch | `cursor/engine-df86d-cancel-resume-a428` (PR 118; on DF-86c `84cb09b5`) |
 | **Commit SHA** | `29cffe26031e799177f1e2a06101c0e74e5c1423` |
-| Parent ancestry | DF-86c `84cb09b5bd0e27b5f0ff7cc6e0a4f8c4f451fd3e` ← unified merge `af50ef84` (PR 112+113) on PR 111 / 110. Generate **refuses** those SHAs as stale on this branch. |
-| Includes | DF-86d: cancel `exitReason` vs crash recovery; longform Qwen in-memory evidence (no empty cache ENOENT); checkpoint status cancelled on interrupt; offline longform lifecycle harness. DF-86c uncertain YuNet; ordinary visual demote; admission/pipeline; short ≤180s Track A; longform windows + checkpoint; `providerBatch`; `runLongformAnalysis` / `desktopLongformFindAi`. |
+| Parent ancestry | DF-86c `84cb09b5bd0e27b5f0ff7cc6e0a4f8c4f451fd3e` ← unified merge `af50ef84047fe8920fa5968ee1539abed86f71c2` (PR 112 `d19f4ca5` + PR 113 `c8128e51`) on PR 111 `5edfed96807c4230176f1137a7f286d5fef3020b` / PR 110 `9d0b6b6180882fc799edd2215e4610f3d6e129ca`. Generate **refuses** those SHAs as stale on this branch. |
+| Includes | DF-86d: cancel `exitReason` vs crash recovery; longform Qwen in-memory evidence (no empty cache ENOENT); checkpoint status cancelled on interrupt; offline longform lifecycle harness. DF-86c uncertain YuNet; ordinary visual demote; admission/pipeline; short ≤180s Track A; longform windows + checkpoint; `providerBatch.ts`; `runLongformAnalysis` / `desktopLongformFindAi`; Dynamic captions `ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1`, chrome `5e2bb462573a7ce6adbca2c7fbcb39cbf0158e6f`, goldens `89d3db5ccbc986d9c5d8fce96c3979652ccb7b5d`, consume `4500291c8ac61ecdf39273419f87c19f348775ce`, captions `ffc04213a24c96c4f35b73e5896e3ae2950f25da`, webcam `7fd167f391c22340c2c723fb88ce8a5eb07f9694`, T3 artifact `feed6490994824ceeb92cee56e46ae5cffc30abe`. |
 
 **Do not pin only `84cb09b5`, `e9f47de1`, `ecc4ed10`, `af50ef84`, `5edfed96`, `9d0b6b61`, `d170b1d0`, `d19f4ca5`, `c8128e51`, `3328e2e1`, `ef6d8bc4`, `89d3db5c`, `ffc04213`, or `4500291c`.** Runtime expected SHA is the DF-86d tip above (`29cffe26…`).
 
