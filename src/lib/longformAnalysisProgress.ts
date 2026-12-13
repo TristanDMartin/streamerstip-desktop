@@ -1,11 +1,14 @@
 import { MEDIA_ANALYSIS_WINDOW_SEC } from "./longformAnalysisConstants";
 
 /**
- * Mirrors engine shouldUseLongformFindAi.
- * Engine windows step by (45 − 2) = 43s, so multi-window starts above 43s.
+ * Mirrors engine shouldUseLongformFindAi / LONGFORM_FIND_AI_MIN_DURATION_SEC.
+ * Short Track A fixtures (150.455 s) stay on the full provider pipeline.
  */
+export const LONGFORM_FIND_AI_MIN_DURATION_SEC = 180;
+
 export function shouldUseLongformFindAi(durationSec: number): boolean {
   if (!(durationSec > 0) || !Number.isFinite(durationSec)) return false;
+  if (durationSec <= LONGFORM_FIND_AI_MIN_DURATION_SEC) return false;
   const stepSec = MEDIA_ANALYSIS_WINDOW_SEC - 2;
   return durationSec > stepSec;
 }

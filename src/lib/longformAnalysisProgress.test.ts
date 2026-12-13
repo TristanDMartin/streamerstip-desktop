@@ -12,11 +12,13 @@ import {
 } from "./longformAnalysisProgress";
 
 describe("longformAnalysisProgress", () => {
-  it("routes short recordings away from longform", () => {
+  it("routes short Track A fixtures away from longform", () => {
     expect(shouldUseLongformFindAi(30)).toBe(false);
     expect(shouldUseLongformFindAi(43)).toBe(false);
-    expect(shouldUseLongformFindAi(44)).toBe(true);
-    expect(shouldUseLongformFindAi(45)).toBe(true);
+    expect(shouldUseLongformFindAi(44)).toBe(false);
+    expect(shouldUseLongformFindAi(150.455)).toBe(false);
+    expect(shouldUseLongformFindAi(180)).toBe(false);
+    expect(shouldUseLongformFindAi(181)).toBe(true);
     expect(shouldUseLongformFindAi(3600)).toBe(true);
   });
 
