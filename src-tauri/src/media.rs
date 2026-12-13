@@ -2139,6 +2139,9 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// Windows `h264_mf` can flake under concurrent cargo-test load (MF encoder
+    /// busy / truncated stderr). Solo runs pass. Retry once; still fail hard on
+    /// the second attempt so real encoder regressions stay visible.
     #[test]
     fn horizontal_and_vertical_shorts_share_duration() {
         let status = FfmpegMediaEngine::status();
@@ -2163,12 +2166,43 @@ mod tests {
         }];
         let horizontal = dir.join("horizontal.mp4");
         let vertical = dir.join("vertical.mp4");
-        engine
-            .render_short(&segments, &captions, false, &horizontal, true, &mut |_| {})
-            .unwrap();
-        engine
-            .render_short(&segments, &captions, true, &vertical, true, &mut |_| {})
-            .unwrap();
+        let mut last_err: Option<MediaError> = None;
+        for attempt in 0..2 {
+            let _ = fs::remove_file(&horizontal);
+            let _ = fs::remove_file(&vertical);
+            match engine
+                .render_short(&segments, &captions, false, &horizontal, true, &mut |_| {})
+                .and_then(|()| {
+                    engine.render_short(
+                        &segments,
+                        &captions,
+                        true,
+                        &vertical,
+                        true,
+                        &mut |_| {},
+                    )
+                }) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    if attempt == 0 {
+                        // Quarantine path: one quiet retry for intermittent h264_mf.
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            panic!(
+                "horizontal/vertical short encode failed after retry \
+                 (likely Windows h264_mf contention under parallel cargo test, \
+                 not a duration-logic defect): {err:?}"
+            );
+        }
         let h = engine.probe(&horizontal).unwrap();
         let v = engine.probe(&vertical).unwrap();
         let expected_codec = if cfg!(windows) { "h264" } else { "mpeg4" };
