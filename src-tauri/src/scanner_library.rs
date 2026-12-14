@@ -235,24 +235,46 @@ pub fn director_assets(root: &Path, ids: &[String]) -> Vec<(String, PathBuf)> {
     let Ok(base) = fs::canonicalize(root.join("rendered-clips").join("director")) else { return Vec::new(); };
     let mut assets = Vec::new();
     for id in ids.iter().filter(|id| valid_id(id)) {
-        let Ok(children) = fs::read_dir(base.join(id)) else { continue; };
-        for child in children.flatten() {
-            if !child.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
-            for orientation in ["horizontal.mp4", "vertical.mp4"] {
-                let path = child.path().join(orientation);
-                let Ok(actual) = fs::canonicalize(&path) else { continue; };
-                if !actual.starts_with(base.join(id)) || !actual.is_file() { continue; }
-                let sidecar = path.with_file_name(format!("{orientation}.trim.json"));
-                let Ok(metadata) = read_json::<serde_json::Value>(&sidecar) else { continue; };
-                if metadata.get("encounterId").and_then(|value| value.as_str()) == Some(id.as_str()) {
-                    assets.push((id.clone(), actual));
-                }
+        let encounter_root = base.join(id);
+        if !encounter_root.is_dir() { continue; }
+        let Ok(encounter_canon) = fs::canonicalize(&encounter_root) else { continue; };
+        for path in nested_orientation_mp4s(&encounter_root) {
+            let Ok(actual) = fs::canonicalize(&path) else { continue; };
+            if !actual.starts_with(&encounter_canon) || !actual.is_file() { continue; }
+            let orientation = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let sidecar = path.with_file_name(format!("{orientation}.trim.json"));
+            let Ok(metadata) = read_json::<serde_json::Value>(&sidecar) else { continue; };
+            if metadata.get("encounterId").and_then(|value| value.as_str()) == Some(id.as_str()) {
+                assets.push((id.clone(), actual));
             }
         }
     }
     assets.sort_by(|a, b| a.1.cmp(&b.1));
     assets.dedup_by(|a, b| a.1 == b.1);
     assets
+}
+
+fn nested_orientation_mp4s(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("");
+            if matches!(name, "horizontal.mp4" | "vertical.mp4") {
+                out.push(path);
+            }
+        }
+    }
+    out
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> DesktopResult<T> {
@@ -368,5 +390,68 @@ mod tests {
                 assets.len()
             );
         }
+    }
+
+    #[test]
+    fn director_assets_finds_nested_r_hash_outputs_with_trim_sidecar() {
+        let temp = std::env::temp_dir().join(format!("tippy-nested-render-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp).unwrap();
+        let id = "job-abc-lf-visual-196000";
+        let nested = temp
+            .join("rendered-clips")
+            .join("director")
+            .join(id)
+            .join("1a070deb7b1541428ef12a5002e8794a")
+            .join("r-594b08caa3b496827f35");
+        fs::create_dir_all(&nested).unwrap();
+        let horizontal = nested.join("horizontal.mp4");
+        fs::write(&horizontal, b"h").unwrap();
+        assert!(director_assets(&temp, &[id.into()]).is_empty());
+        fs::write(
+            nested.join("horizontal.mp4.trim.json"),
+            br#"{"encounterId":"job-abc-lf-visual-196000"}"#,
+        )
+        .unwrap();
+        let assets = director_assets(&temp, &[id.into()]);
+        assert_eq!(assets.len(), 1);
+        assert!(assets[0].1.ends_with("horizontal.mp4"));
+        let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn accel_copy_nested_renders_register_when_trim_sidecars_present() {
+        let root = PathBuf::from(
+            r"E:\Tippy-Test-Media\t3-fixtures\df86e-accel-offline-fix-copy-2026-12-13\scanner-work-post-resume",
+        );
+        let id = "job-5c5702ce4579339d4c21595d0a0c696cbefa0d296ffcd209c1f403d6391a6086-lf-visual-196000";
+        let nested = root
+            .join("rendered-clips")
+            .join("director")
+            .join(id);
+        if !nested.is_dir() {
+            return;
+        }
+        // Ensure trim sidecars exist for the preserved H/V outputs (Generate contract).
+        for orientation in ["horizontal.mp4", "vertical.mp4"] {
+            for path in nested_orientation_mp4s(&nested) {
+                if path.file_name().and_then(|name| name.to_str()) != Some(orientation) {
+                    continue;
+                }
+                let sidecar = path.with_file_name(format!("{orientation}.trim.json"));
+                if !sidecar.is_file() {
+                    fs::write(
+                        &sidecar,
+                        serde_json::json!({ "encounterId": id }).to_string(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let assets = director_assets(&root, &[id.into()]);
+        assert!(
+            assets.len() >= 2,
+            "expected nested H+V registration from Accel copy, found {}",
+            assets.len()
+        );
     }
 }

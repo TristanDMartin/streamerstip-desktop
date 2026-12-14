@@ -417,8 +417,9 @@ impl LibraryStore {
                 item.encounter = Some(row);
                 continue;
             }
-            // Skip ingesting a duplicate same-event card when a stronger overlapping encounter already exists.
-            if self.catalog.items.iter().any(|item| {
+            // Same-event overlap: stronger outcome upgrades/merges; weaker incoming is skipped.
+            // Stage-resume Recommended must win over a prior overlapping Needs Review card.
+            if let Some(index) = self.catalog.items.iter().position(|item| {
                 item.kind == "encounter"
                     && item.trashed_at.is_none()
                     && same_path(&item.source_path, source)
@@ -426,6 +427,20 @@ impl LibraryStore {
                         overlapping_same_event(existing, &row)
                     })
             }) {
+                let existing_outcome = self.catalog.items[index]
+                    .encounter
+                    .as_ref()
+                    .map(|encounter| encounter.outcome.as_str())
+                    .unwrap_or("");
+                if outcome_rank(&row.outcome) > outcome_rank(existing_outcome) {
+                    let item = &mut self.catalog.items[index];
+                    // Keep stable library item id so prior Export links / UI selection survive.
+                    item.title = row.title.clone().filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| format!("Encounter at {:.1}s", row.start_sec));
+                    item.duration_ms = Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64);
+                    item.thumbnail_path = row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned());
+                    item.encounter = Some(row);
+                }
                 continue;
             }
             let title = row.title.clone().filter(|value| !value.trim().is_empty())
@@ -1073,7 +1088,17 @@ fn overlapping_same_event(
     if normalize_title(&left_title) == normalize_title(&right_title) {
         return true;
     }
-    title_similarity(&left_title, &right_title) >= 0.34
+    if title_similarity(&left_title, &right_title) >= 0.34 {
+        return true;
+    }
+    // Strong temporal overlap on visual-only nominations: stage-resume Recommended
+    // must merge with a prior Needs Review card even when titles differ.
+    let visual = existing
+        .path
+        .as_deref()
+        .or(incoming.path.as_deref())
+        .is_some_and(|path| path.contains("visual"));
+    visual && iou >= 0.32
 }
 
 #[cfg(test)]
@@ -1694,6 +1719,125 @@ mod tests {
         )
         .unwrap();
         assert!(webcam_geometry_from_detection_file(&job).is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn encounter_row(
+        id: &str,
+        outcome: &str,
+        start_sec: f64,
+        end_sec: f64,
+        title: Option<&str>,
+    ) -> crate::scanner_library::ScannerEncounter {
+        crate::scanner_library::ScannerEncounter {
+            id: id.into(),
+            start_sec,
+            end_sec,
+            outcome: outcome.into(),
+            editorial_policy_version: None,
+            historical_reason: None,
+            reason: "fixture".into(),
+            title: title.map(str::to_string),
+            description: None,
+            why_worth_clipping: None,
+            confidence: Some(0.8),
+            path: Some("visual-only".into()),
+            editorial: None,
+            job_dir: None,
+            audio_track: None,
+            thumbnail_path: None,
+            evidence_timeline: Vec::new(),
+            evidence: None,
+            diagnosis: None,
+        }
+    }
+
+    #[test]
+    fn recommended_upgrades_overlapping_needs_review_on_ingest() {
+        let (dir, mut store) = store();
+        let source = write_video(&dir, "reaction.mp4");
+        let source_s = source.to_string_lossy().into_owned();
+        store
+            .ingest_scanner(
+                &source_s,
+                vec![encounter_row(
+                    "job-hash-lf-visual-196000",
+                    "needs-review",
+                    192.0,
+                    202.0,
+                    None,
+                )],
+                Vec::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .snapshot()
+                .items
+                .iter()
+                .filter(|item| item.kind == "encounter")
+                .count(),
+            1
+        );
+        store
+            .ingest_scanner(
+                &source_s,
+                vec![encounter_row(
+                    "lf-visual-191000",
+                    "recommended",
+                    187.0,
+                    197.0,
+                    None,
+                )],
+                Vec::new(),
+            )
+            .unwrap();
+        let encounters: Vec<_> = store
+            .snapshot()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == "encounter")
+            .collect();
+        assert_eq!(encounters.len(), 1, "overlap must merge, not duplicate");
+        let item = &encounters[0];
+        assert_eq!(item.id, "encounter:job-hash-lf-visual-196000");
+        let row = item.encounter.as_ref().unwrap();
+        assert_eq!(row.outcome, "recommended");
+        assert_eq!(row.id, "lf-visual-191000");
+        assert!((row.start_sec - 187.0).abs() < f64::EPSILON);
+        assert!((row.end_sec - 197.0).abs() < f64::EPSILON);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ingest_registers_export_assets_for_encounter() {
+        let (dir, mut store) = store();
+        let source = write_video(&dir, "reaction.mp4");
+        let export = write_video(&dir, "horizontal.mp4");
+        let probe = crate::media::ProbeInfo {
+            duration_ms: 10_000,
+            width: 1920,
+            height: 1080,
+            frame_rate: 30.0,
+            video_codec: "h264".into(),
+            audio_codec: "aac".into(),
+            size_bytes: 12_000,
+        };
+        store
+            .ingest_scanner(
+                &source.to_string_lossy(),
+                vec![encounter_row("lf-visual-191000", "recommended", 187.0, 197.0, None)],
+                vec![("lf-visual-191000".into(), export.to_string_lossy().into_owned(), probe)],
+            )
+            .unwrap();
+        let snap = store.snapshot();
+        let exports: Vec<_> = snap
+            .items
+            .iter()
+            .filter(|item| item.kind == KIND_EXPORT)
+            .collect();
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].encounter_id.as_deref(), Some("lf-visual-191000"));
         let _ = fs::remove_dir_all(dir);
     }
 }
