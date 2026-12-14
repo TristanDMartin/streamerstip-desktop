@@ -421,8 +421,12 @@ fn apply_migration_step(from: u32, _document: Value) -> DesktopResult<Value> {
 pub fn parse_project_bytes(bytes: &[u8]) -> DesktopResult<Project> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| DesktopError::Corrupt)?;
     let migrated = migrate(value)?;
-    serde_json::from_value(migrated)
-        .map_err(|err| DesktopError::Message(format!("project does not match the schema: {err}")))
+    let mut project: Project = serde_json::from_value(migrated)
+        .map_err(|err| DesktopError::Message(format!("project does not match the schema: {err}")))?;
+    for media in &mut project.media {
+        crate::preview_window_cache::invalidate_legacy_offsets(media);
+    }
+    Ok(project)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

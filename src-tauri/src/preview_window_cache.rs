@@ -13,7 +13,20 @@ pub fn preview_window_file_name(start_ms: u64, source_duration_ms: u64) -> Strin
     if source_duration_ms <= PREVIEW_WINDOW_MS {
         "preview_window.mp4".into()
     } else {
-        format!("preview_window_{start_ms}.mp4")
+        format!("preview_window_v2_{start_ms}.mp4")
+    }
+}
+
+/// Old offset windows can present the preceding keyframe as time zero.
+/// Drop only their references. Never delete a source or a saved project here.
+pub fn invalidate_legacy_offsets(media: &mut MediaAsset) {
+    let stale = |path: &str, start: u64| {
+        start != 0 && Path::new(path).file_name().and_then(|s| s.to_str())
+            == Some(format!("preview_window_{start}.mp4").as_str())
+    };
+    media.preview_windows.retain(|w| !stale(&w.path, w.window_start_ms));
+    if media.preview_path.as_deref().is_some_and(|p| stale(p, media.preview_window_start_ms)) {
+        media.preview_path = None;
     }
 }
 
@@ -196,6 +209,17 @@ mod tests {
     }
 
     #[test]
+    fn old_offset_windows_cannot_be_reused_after_restart() {
+        let mut media = blank_media();
+        install_preview_window(&mut media, "preview_window_30000.mp4".into(), 30000, 1, true, 3);
+        install_preview_window(&mut media, "preview_window_v2_60000.mp4".into(), 60000, 2, false, 3);
+        invalidate_legacy_offsets(&mut media);
+        assert!(media.preview_path.is_none());
+        assert_eq!(media.preview_windows.len(), 1);
+        assert_eq!(media.preview_windows[0].window_start_ms, 60000);
+    }
+
+    #[test]
     fn prefetch_preserves_active_window_and_cap() {
         let mut media = blank_media();
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -225,11 +249,11 @@ mod tests {
     fn long_recording_uses_offset_file_name() {
         assert_eq!(
             preview_window_file_name(120_000, 300_476),
-            "preview_window_120000.mp4"
+            "preview_window_v2_120000.mp4"
         );
         assert_eq!(
             preview_window_file_name(0, 60_000),
-            "preview_window_0.mp4"
+            "preview_window_v2_0.mp4"
         );
     }
 

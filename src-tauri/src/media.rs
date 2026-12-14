@@ -1001,7 +1001,11 @@ fn preview_window_stream_copy_args(
         "-c".into(),
         "copy".into(),
         "-avoid_negative_ts".into(),
-        "make_zero".into(),
+        // Preserve pre-roll as negative DTS/PTS. The MP4 edit list hides it
+        // while keeping the requested source time at presentation time zero.
+        "disabled".into(),
+        "-use_editlist".into(),
+        "1".into(),
         "-movflags".into(),
         "+faststart".into(),
         temporary.display().to_string(),
@@ -2196,6 +2200,19 @@ mod tests {
         );
         assert_eq!(silences[0].start_ms, 500);
         assert_eq!(silences[0].end_ms, 1_250);
+    }
+
+    #[test]
+    fn preview_window_hides_non_keyframe_preroll() {
+        let dir = std::env::temp_dir().join(format!("tippy-preroll-{}", uuid::Uuid::new_v4()));
+        let source = dir.join("source.mp4");
+        let output = dir.join("window.mp4");
+        render_color_bars(&source).unwrap();
+        let args = preview_window_stream_copy_args(&source, &output, 875, 1000);
+        run_ffmpeg(&args, 1000, &mut |_| {}).unwrap();
+        let duration = FfmpegMediaEngine.probe(&output).unwrap().duration_ms;
+        assert!((950..=1100).contains(&duration), "unexpected duration {duration}");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

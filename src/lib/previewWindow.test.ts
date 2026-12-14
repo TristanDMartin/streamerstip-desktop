@@ -14,6 +14,12 @@ import {
   sourceMsToPreviewTimeSec,
 } from "./previewWindow";
 
+it("does not skip source time when a bounded packet tail crosses the boundary", () => {
+  expect(resolveBoundedPlaybackAction({
+    sourceMs: 60_061, sourceDurationMs: 300_476, windowStartMs: 30_000, elementEnded: true,
+  })).toEqual({ kind: "prepare_window", sourceMs: 60_000, windowStartMs: 60_000 });
+});
+
 describe("alignPreviewWindowStart", () => {
   it("keeps short media at zero", () => {
     expect(alignPreviewWindowStart(5_000, 20_000)).toBe(0);

@@ -739,7 +739,8 @@ export function EditorBoard({
       pausePlaybackClock();
       setPlayhead(action.sourceMs);
       setNote("Loading next preview window…");
-      schedulePreviewWindow(action.sourceMs);
+      // Hand off immediately at natural playback boundaries. Only scrub input needs debounce.
+      void ensurePreviewWindow(action.sourceMs);
     }
   }
 
@@ -1020,6 +1021,11 @@ export function EditorBoard({
   }
 
   function syncSourcePlayback(video: HTMLVideoElement) {
+    if (usesBoundedWindow && !video.paused && video.currentTime * 1000 >= PREVIEW_WINDOW_MS) {
+      pausePlaybackClock();
+      handleBoundedElementEnded();
+      return;
+    }
     const sourceMs = usesBoundedWindow
       ? previewTimeSecToSourceMs(video.currentTime, previewWindowStartMs)
       : video.currentTime * 1000;

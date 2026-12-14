@@ -66,7 +66,8 @@ export function resolveBoundedPlaybackAction(input: {
     // Element end is a window boundary, not source end — resume at/after this window.
     sourceMs = Math.min(
       sourceDurationMs,
-      Math.max(sourceMs, Math.max(0, input.windowStartMs) + windowMs),
+      // MP4 packet tails may extend beyond the nominal window.
+      Math.max(0, input.windowStartMs) + windowMs,
     );
     if (sourceMs >= sourceDurationMs) {
       return { kind: "source_ended" };
