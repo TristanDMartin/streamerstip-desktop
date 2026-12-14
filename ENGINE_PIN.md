@@ -8,6 +8,8 @@
 
 Phase 4 consolidation: desktop PR 31 (`88cbbe6` clipping + captions), PR 32 (`862bd3e` long-form playback), PR 33 (Find AI long-form wiring) + engine PR 112 (long-form on 111) + PR 113 (single-pass SigLIP/OCR) + DF-86 admission/pipeline fix.
 
+**Next long-form candidate desktop:** `cursor/unified-longform-candidate-cc9c` (processing UX from PR 38 / `486be74` + gated customer Guard auto-admit). Frozen founder exe `5E656414…` stays frozen. Engine editorial (PR 126 / `cursor/editorial-webcam-next-cc9c`) progresses independently — pin bump to that tip only after GO.
+
 | Field | Value |
 | --- | --- |
 | Branch | `cursor/engine-stage-resume-ingest-bounds-cc9c` (PR 125; on PR 122 tip `3bb5a0eb` / `cursor/longform-stage-resume-cc9c`; ancestry includes `cursor/engine-df86d-cancel-resume-a428`) |
