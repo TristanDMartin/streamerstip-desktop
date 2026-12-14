@@ -10,6 +10,7 @@ mod engine_pin;
 mod error;
 mod flags;
 mod guard;
+mod guard_auto_admit;
 mod http_framing;
 mod job_containment;
 mod jobs;
