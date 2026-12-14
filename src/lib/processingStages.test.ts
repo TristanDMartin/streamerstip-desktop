@@ -4,11 +4,14 @@ import {
   aggregateProgress,
   buildStagesFromJobs,
   activityStatusLabel,
+  canContinueInBackground,
   computeElapsedMs,
   estimateEtaMs,
   groupActiveProjects,
   isMediaFoundationJobSet,
   leadActiveJob,
+  processingHeadline,
+  processingStatusBadge,
   summarizeProjectJobs,
 } from "./processingStages";
 import type { Job, JobListItem } from "../types";
@@ -221,5 +224,100 @@ describe("processingStages", () => {
       },
     ];
     expect(activityStatusLabel(jobs)).toBe("Editor ready");
+  });
+
+  it("treats cancelled never-started stages as cancelled, not failed", () => {
+    const stages = buildStagesFromJobs([
+      { type: "probe_media", state: "completed", startedAt: "t0" },
+      { type: "create_thumbnail", state: "completed", startedAt: "t1" },
+      { type: "extract_audio", state: "cancelled", startedAt: "t2" },
+      { type: "transcribe_media", state: "cancelled", startedAt: null },
+      { type: "scout_moments", state: "cancelled", startedAt: null },
+    ]);
+    expect(stages.find((stage) => stage.id === "listening")?.status).toBe("cancelled");
+    expect(stages.find((stage) => stage.id === "story")?.status).toBe("cancelled");
+    expect(stages.find((stage) => stage.id === "moments")?.status).toBe("cancelled");
+  });
+
+  it("surfaces Guard refusal as blocked with reason and disables continue-in-background", () => {
+    const jobs: JobListItem[] = [
+      {
+        jobId: "1",
+        projectId: "p1",
+        projectName: "Clip",
+        jobType: "probe_media",
+        state: "completed",
+        progress: 1,
+        error: null,
+        message: "Done",
+      },
+      {
+        jobId: "2",
+        projectId: "p1",
+        projectName: "Clip",
+        jobType: "transcribe_media",
+        state: "cancelled",
+        progress: 0,
+        error: null,
+        message: "Cancelled — Tippy closed.",
+      },
+      {
+        jobId: "3",
+        projectId: "p1",
+        projectName: "Clip",
+        jobType: "scout_moments",
+        state: "cancelled",
+        progress: 0,
+        error: null,
+        message: "Cancelled — Tippy closed.",
+      },
+    ];
+    const detail: Job[] = [
+      {
+        jobId: "2",
+        projectId: "p1",
+        type: "transcribe_media",
+        agent: "transcript_agent",
+        state: "cancelled",
+        progress: 0,
+        dependencies: [],
+        createdAt: "2026-12-06T04:20:08.566Z",
+        startedAt: null,
+        completedAt: "2026-12-08T06:48:09.270Z",
+        error: null,
+        mediaId: "m1",
+        message: "Cancelled — Tippy closed.",
+        subjectId: "",
+        explanation: "",
+      },
+      {
+        jobId: "3",
+        projectId: "p1",
+        type: "scout_moments",
+        agent: "moment_scout",
+        state: "cancelled",
+        progress: 0,
+        dependencies: [],
+        createdAt: "2026-12-06T04:20:08.566Z",
+        startedAt: null,
+        completedAt: "2026-12-08T06:48:09.270Z",
+        error: null,
+        mediaId: "m1",
+        message: "Cancelled — Tippy closed.",
+        subjectId: "",
+        explanation: "",
+      },
+    ];
+    const summary = summarizeProjectJobs("p1", "Clip", "Clip.mp4", jobs, detail, {
+      guardBlocked: true,
+      guardReason: "desktop_vod_intelligence is off (no Guard session authorization)",
+    });
+    expect(summary.tone).toBe("blocked");
+    expect(summary.blockedByGuard).toBe(true);
+    expect(summary.error).toContain("Guard session authorization");
+    expect(processingHeadline(summary.tone)).toBe("Blocked by resource protection");
+    expect(processingStatusBadge(summary.tone, null)).toBe("Blocked by resource protection");
+    expect(canContinueInBackground(summary)).toBe(false);
+    expect(summary.stages.find((stage) => stage.id === "story")?.status).toBe("blocked");
   });
 });

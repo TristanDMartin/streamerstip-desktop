@@ -12,8 +12,12 @@ import {
 import {
   buildStagesFromJobs,
   aggregateProgress,
+  canContinueInBackground,
   formatElapsedLabel,
   isJobActive,
+  processingHeadline,
+  processingStatusBadge,
+  stageStatusLabel,
   summarizeProjectJobs,
 } from "../lib/processingStages";
 import {
@@ -108,6 +112,20 @@ export function NewProjectView({
     [jobs, project],
   );
 
+  const guardBlocked = Boolean(
+    guard &&
+      (guard.intensiveBlocked ||
+        guard.suspendProcessing ||
+        guard.crashRecovery ||
+        guard.restartLoopBlocked),
+  );
+  const guardReason =
+    (guard?.reasons?.length ? guard.reasons.join(" · ") : null) ||
+    guard?.statusMessage ||
+    (guardBlocked
+      ? "Tippy Guard refused intensive processing (no Guard session authorization)."
+      : null);
+
   const summary = useMemo(() => {
     if (!project) {
       return null;
@@ -119,15 +137,29 @@ export function NewProjectView({
       media?.fileName ?? project.name,
       jobs,
       project.jobs,
+      { guardBlocked, guardReason },
     );
-  }, [project, jobs]);
+  }, [project, jobs, guardBlocked, guardReason]);
 
   const stages = useMemo(() => {
-    if (project?.jobs?.length) {
-      return buildStagesFromJobs(project.jobs.map((job) => ({ type: job.type, state: job.state })));
+    if (summary?.stages?.length) {
+      return summary.stages;
     }
-    return buildStagesFromJobs(projectJobs.map((job) => ({ type: job.jobType, state: job.state })));
-  }, [project, projectJobs]);
+    if (project?.jobs?.length) {
+      return buildStagesFromJobs(
+        project.jobs.map((job) => ({
+          type: job.type,
+          state: job.state,
+          startedAt: job.startedAt,
+        })),
+        { blockedByGuard: guardBlocked },
+      );
+    }
+    return buildStagesFromJobs(
+      projectJobs.map((job) => ({ type: job.jobType, state: job.state })),
+      { blockedByGuard: guardBlocked },
+    );
+  }, [summary, project, projectJobs, guardBlocked]);
 
   const percent = useMemo(() => {
     if (project?.jobs?.length) {
@@ -316,13 +348,27 @@ export function NewProjectView({
   }
 
   if (phase === "processing" && project && summary) {
-    const mood = summary.tone === "failed" ? "error" : "thinking";
+    const mood =
+      summary.tone === "failed" || summary.tone === "blocked" || summary.tone === "cancelled"
+        ? "error"
+        : "thinking";
+    const showContinue = canContinueInBackground(summary);
+    const recoveryLabel =
+      summary.tone === "blocked"
+        ? "Open Project"
+        : summary.tone === "cancelled"
+          ? "Open Project"
+          : summary.tone === "failed" && canRetryFailed
+            ? "Retry failed step"
+            : summary.tone === "failed"
+              ? "Open Project"
+              : null;
     return (
       <section className="workspace new-project-view" data-testid="new-project-processing">
         <header className="new-project-head">
           <p className="eyebrow">New Project · Processing</p>
           <TippyMascot mood={mood} size="lg" />
-          <h1>Tippy is thinking...</h1>
+          <h1>{processingHeadline(summary.tone)}</h1>
           <p className="lede">{summary.stageLabel}</p>
         </header>
         <div className="new-project-source panel">
@@ -345,7 +391,9 @@ export function NewProjectView({
         </div>
         <div className="new-project-progress panel">
           <div className="new-project-progress-meta">
-            <strong>{percent != null ? `${percent}%` : summary.tone === "queued" ? "Queued" : summary.tone === "paused" || summary.tone === "recovery" ? "Paused" : "Working"}</strong>
+            <strong data-testid="processing-status-badge">
+              {processingStatusBadge(summary.tone, percent)}
+            </strong>
             <span>
               {summary.statusLabel}
               {formatElapsedLabel(summary.elapsedMs) ? ` · Elapsed ${formatElapsedLabel(summary.elapsedMs)}` : ""}
@@ -361,15 +409,45 @@ export function NewProjectView({
             {stages.map((stage) => (
               <li key={stage.id} data-status={stage.status}>
                 <span>{stage.label}</span>
-                <em>{stage.status === "complete" ? "Complete" : stage.status === "active" ? "Processing" : stage.status === "failed" ? "Failed" : "Waiting"}</em>
+                <em>{stageStatusLabel(stage.status)}</em>
               </li>
             ))}
           </ol>
-          {summary.error ? <p className="banner">{summary.error}</p> : null}
-          {error ? <p className="banner">{error}</p> : null}
+          {summary.error ? (
+            <p className="banner" role="alert" data-testid="processing-failure-reason">
+              {summary.error}
+            </p>
+          ) : null}
+          {error ? <p className="banner" role="alert">{error}</p> : null}
+          {localError ? <p className="banner" role="alert">{localError}</p> : null}
         </div>
         <div className="new-project-actions">
-          <button type="button" className="primary" onClick={onContinueBackground}>Continue in Background</button>
+          {showContinue ? (
+            <button type="button" className="primary" onClick={onContinueBackground}>
+              Continue in Background
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              data-testid="processing-primary-recovery"
+              onClick={
+                summary.tone === "failed" && canRetryFailed
+                  ? () => {
+                      setResumeBusy(true);
+                      setLocalError(null);
+                      void onRetryFailed()
+                        .catch((err: unknown) => {
+                          setLocalError(err instanceof Error ? err.message : String(err));
+                        })
+                        .finally(() => setResumeBusy(false));
+                    }
+                  : onOpenProject
+              }
+            >
+              {recoveryLabel ?? "Open Project"}
+            </button>
+          )}
           {canResumeActive ? (
             <button
               type="button"

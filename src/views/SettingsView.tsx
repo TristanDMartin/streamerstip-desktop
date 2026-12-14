@@ -101,10 +101,30 @@ export function SettingsView({
               <dt>Build</dt>
               <dd className="mono">{BUILD_INFO.commit}</dd>
             </div>
+            <div data-testid="about-data-dir">
+              <dt>Data folder</dt>
+              <dd className="mono">{meta?.dataDir ?? "Unresolved"}</dd>
+            </div>
+            <div data-testid="about-engine-root">
+              <dt>Engine root</dt>
+              <dd className="mono">
+                {meta?.streamerstipReactRoot ??
+                  meta?.engineIdentity?.loadedRoot ??
+                  "Unresolved"}
+              </dd>
+            </div>
+            <div data-testid="about-engine-sha">
+              <dt>Engine pin</dt>
+              <dd className="mono">
+                {meta?.engineIdentity
+                  ? `${meta.engineIdentity.matches ? "match" : "mismatch"} · ${meta.engineIdentity.actualSha?.slice(0, 8) ?? "none"}`
+                  : "Unresolved"}
+              </dd>
+            </div>
           </dl>
           <p className="lede">
-            Preview builds show the abbreviated git commit so you can confirm which
-            Tippy Studio build is running on this PC.
+            Confirm build commit, data folder, and engine pin match the expected
+            founder acceptance identity before long recordings.
           </p>
         </article>
         <article className="panel home-widget">
