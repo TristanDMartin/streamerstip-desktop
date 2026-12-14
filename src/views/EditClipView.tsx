@@ -18,7 +18,7 @@ interface EditClipViewProps {
   engineIdentity?: EngineIdentity | null;
   onOpen: (projectId: string) => void;
   onEdit: (edit: TimelineEdit) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
   onExportAssembly: (

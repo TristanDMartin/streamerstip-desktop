@@ -99,6 +99,11 @@ fn evict_overflow(media: &mut MediaAsset, cap: usize) -> Vec<PathBuf> {
     if media.preview_windows.len() <= cap {
         return Vec::new();
     }
+    if let Some(index) = media.preview_windows.iter().position(|entry| {
+        media.preview_path.as_ref() == Some(&entry.path)
+    }) {
+        if index >= cap { media.preview_windows.swap(index, cap - 1); }
+    }
     let overflow: Vec<PreviewWindowEntry> = media.preview_windows.drain(cap..).collect();
     let mut removed = Vec::new();
     for entry in overflow {
@@ -188,6 +193,20 @@ mod tests {
             silences: Vec::new(),
             webcam_geometry: None,
         }
+    }
+
+    #[test]
+    fn prefetch_preserves_active_window_and_cap() {
+        let mut media = blank_media();
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        for n in 0..4 {
+            install_preview_window(&mut media, dir.join(format!("{n}.mp4")),
+                n * PREVIEW_WINDOW_MS, n, n == 0, 3);
+        }
+        assert_eq!(media.preview_windows.len(), 3);
+        assert!(media.preview_windows.iter().any(|e| e.window_start_ms == 0));
+        assert!(!media.preview_windows.iter().any(|e| e.window_start_ms == PREVIEW_WINDOW_MS));
+        assert_eq!(media.preview_window_start_ms, 0);
     }
 
     #[test]

@@ -219,8 +219,10 @@ export function requestPreviewWindow(
   projectId: string,
   mediaId: string,
   startMs?: number,
+  prefetch = false,
 ): Promise<Project> {
   return invoke<Project>("request_preview_window", {
+    prefetch,
     projectId,
     mediaId,
     startMs: startMs ?? null,

@@ -152,6 +152,7 @@ export function shouldAcceptPreparedWindow(input: {
   active: PreviewRequestToken | null;
   arrivedWindowStartMs: number;
   arrivedGeneration?: number;
+  acceptCoveringWindow?: boolean;
 }): boolean {
   if (!input.active) return true;
   if (
@@ -160,7 +161,8 @@ export function shouldAcceptPreparedWindow(input: {
   ) {
     return false;
   }
-  return input.arrivedWindowStartMs === input.active.expectedWindowStartMs;
+  return input.arrivedWindowStartMs === input.active.expectedWindowStartMs ||
+    Boolean(input.acceptCoveringWindow && previewWindowCovers(input.active.sourceMs, input.arrivedWindowStartMs));
 }
 
 /** Optional adjacent prefetch targets (Guard must still admit each prepare). */

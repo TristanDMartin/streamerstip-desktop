@@ -191,3 +191,11 @@ tippy-vod: `lightweightNominate.ts`, `planLightweightJob`, CLI `nominate`, deskt
 ## Completion Phase 3 — Advanced local intelligence (2026-12-03)
 
 tippy-vod: content profiles, localIntelligence, nominate→intel, unique Director leaves, auto H+V. Desktop: content-profile wiring; sidecar accepts `--content-profile`; library titles/exports/persistence. Native Tippy Studio acceptance on authorized reaction clip: Process → AI Highlights (3 recommended) → H/V exports with captions → Approvals approve → restart persistence (5 encounters, 6 exports, 1 approved). Wall 187s. Phase 1 remains blocked. No push. Release remains NO-GO. Phase 3 complete. Phase 4 started with mocked Claude editorial entry (`claudeEditorialMock.ts`) on existing mock benchmark — no live Anthropic.
+
+## 2026-12-14 Windows PR #39
+
+Windows PR #39 at 9581b180, exe 6BCAA33F70EAC6572C674972B3FEB63687D514D9AA83770B40093056EEE6F025. Native app_meta matched 1589eb779a8c079d79959718febd9c8529019003 in isolated Tippy PR39 Seek 64affaaf45e74167b3e7599ba3cb7b66. Founder and candidate exited normally.
+
+reaction-5min.mp4, 300.476 s. WebView2 prepare_playback took 20714.9 ms with a 1321159398 byte playback file. Scrubber input to settled currentTime within 100 ms and readyState >= 2, polled every 5 ms. First 155 s took 22.7 ms, warm 158/155 s took 84.7/26.6 ms, 298 s took 16.8 ms, 117/124 s took 138.3/74.5 ms. Six inputs 40 ms apart settled at 177 s in 245.7 ms including final wait. Full-file playback did not exercise preview-window eviction. Audio bytes advanced and 142 video frames tracked media clock within 10.9 ms, zero reported drops. Acoustic sync unverified. Native process peak working set 48648192 bytes excluding WebView and workers.
+
+Prior session refusal preceded healthy watchdog sample by 277 ms. Offline source change samples before authorization with five-second deadline. Rust 235 passed, typecheck passed, UI 312 passed using NODE_OPTIONS=--no-experimental-webstorage for Node 26 jsdom. Frozen candidate does not contain the change. No long-form admission attempted.

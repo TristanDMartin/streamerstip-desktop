@@ -916,7 +916,7 @@ export function App() {
               engineIdentity={meta?.engineIdentity ?? null}
               onOpen={(id) => void handleOpen(id)}
               onEdit={handleEdit}
-              onRequestPreviewWindow={async (mediaId, startMs) => {
+              onRequestPreviewWindow={async (mediaId, startMs, prefetch) => {
                 if (!project) return;
                 setError(null);
                 try {
@@ -924,6 +924,7 @@ export function App() {
                     project.projectId,
                     mediaId,
                     startMs,
+                    prefetch,
                   );
                   setProject(next);
                   await refreshWorkspace();
@@ -1116,7 +1117,7 @@ export function App() {
                   setError(err instanceof Error ? err.message : String(err));
                 }
               }}
-              onRequestPreviewWindow={async (mediaId, startMs) => {
+              onRequestPreviewWindow={async (mediaId, startMs, prefetch) => {
                 if (!project) return;
                 setError(null);
                 try {
@@ -1124,6 +1125,7 @@ export function App() {
                     project.projectId,
                     mediaId,
                     startMs,
+                    prefetch,
                   );
                   setProject(next);
                   await refreshWorkspace();

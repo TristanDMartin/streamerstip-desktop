@@ -149,6 +149,12 @@ describe("canDirectH264LoopbackPlayback", () => {
     ).toBe(true);
   });
 
+  it("keeps unknown-size sources off direct playback", () => {
+    for (const sizeBytes of [undefined, null, 0, NaN]) {
+      expect(canDirectH264LoopbackPlayback({ videoCodec: "h264", durationMs: 300476, sizeBytes })).toBe(false);
+    }
+  });
+
   it("rejects non-H.264 and oversize/long sources", () => {
     expect(
       canDirectH264LoopbackPlayback({

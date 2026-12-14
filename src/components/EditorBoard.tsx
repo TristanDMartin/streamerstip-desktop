@@ -163,7 +163,7 @@ interface EditorBoardProps {
   previewOrigin: string;
   dataDir?: string;
   onEdit: (edit: TimelineEdit) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
   onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<Project>;
@@ -449,7 +449,8 @@ export function EditorBoard({
     sizeBytes: media?.probe?.sizeBytes,
     sourceBytes: media?.sourceBytes,
   });
-  const prefersDirectH264 = canDirectH264LoopbackPlayback({
+  const [failedDirect, setFailedDirect] = useState<string>();
+  const prefersDirectH264 = !heavySource && failedDirect !== media?.mediaId && canDirectH264LoopbackPlayback({
     videoCodec: media?.probe?.videoCodec,
     audioCodec: media?.probe?.audioCodec,
     durationMs: media?.probe?.durationMs,
@@ -458,7 +459,8 @@ export function EditorBoard({
   const hasProxy = Boolean(media?.proxyPath);
   const hasPreviewWindow = Boolean(media?.previewPath);
   /** Bounded windows only when we cannot stream the H.264 original via `/v/`. */
-  const needsBoundedPreview = heavySource && !prefersDirectH264 && !hasProxy;
+  const directAsset = prefersDirectH264 && !hasProxy && navigator.userAgent.includes("Windows");
+  const needsBoundedPreview = !prefersDirectH264 && !hasProxy && !hasPreviewWindow;
   const usesBoundedWindow = Boolean(
     hasPreviewWindow && !hasProxy && !prefersDirectH264,
   );
@@ -475,6 +477,8 @@ export function EditorBoard({
   const preview = media
     ? managedPath
       ? videoPlaybackSrc(previewOrigin, managedPath)
+      : directAsset
+        ? convertFileSrc(media.originalPath)
       : needsBoundedPreview
         ? ""
         : needsLoopbackPlaybackPrep(previewOrigin, dataDir, media.originalPath)
@@ -534,7 +538,7 @@ export function EditorBoard({
       job.state !== "failed" &&
       job.state !== "cancelled",
   );
-  const previewPreparing = Boolean(previewJob);
+  const previewPreparing = Boolean(previewJob && !managedPath);
   const previewProgressPct = Math.round(Math.max(0, Math.min(1, previewJob?.progress ?? 0)) * 100);
   const failedPreviewJob = project.jobs.find(
     (job) =>
@@ -643,7 +647,7 @@ export function EditorBoard({
       previewPrepareQueue.current,
       token,
     );
-    if (previewBusy || previewPreparing) {
+    if (previewBusy) {
       // Latest seek wins — in-flight prepare is superseded by generation/queue.
       setNote("Updating preview target…");
       return;
@@ -771,6 +775,7 @@ export function EditorBoard({
       !shouldAcceptPreparedWindow({
         active: activePreviewRequest.current,
         arrivedWindowStartMs: previewWindowStartMs,
+        acceptCoveringWindow: true,
       })
     ) {
       return;
@@ -803,9 +808,10 @@ export function EditorBoard({
         neighbor != null &&
         !lookupPreviewWindowCache(previewWindowCache.current, neighbor)
       ) {
-        window.setTimeout(() => {
-          void ensurePreviewWindow(neighbor);
-        }, 0);
+        // Background work must not change the active preview.
+        void onRequestPreviewWindow(media.mediaId, neighbor, true).catch(() => {
+          lastPrefetchWindowStart.current = null;
+        });
       }
     }
     const resumeMs = pendingSeekMs.current;
@@ -1663,7 +1669,7 @@ export function EditorBoard({
               poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
               preload="metadata"
               playsInline
-              deferRepair={needsBoundedPreview}
+              deferRepair={needsBoundedPreview || directAsset || usesBoundedWindow}
               onPlaybackVerified={handleSourcePlaybackVerified}
               onLoadedMetadata={() => seek(playhead)}
               onPlay={(event) => {
@@ -1685,7 +1691,10 @@ export function EditorBoard({
                 syncPlayback(event.currentTarget);
               }}
               onClick={togglePlay}
-              onError={() => setPlaybackElementFailed(true)}
+              onError={() => {
+                if (directAsset) setFailedDirect(media.mediaId);
+                else setPlaybackElementFailed(true);
+              }}
             />
           </>
         ) : media && hasSourcePlaybackMount && !trackFlags.v1.visible && primaryClips.length === 0 ? (

@@ -458,6 +458,7 @@ pub fn request_preview_window(
     project_id: &str,
     media_id: &str,
     start_ms: Option<u64>,
+    prefetch: bool,
 ) -> DesktopResult<Project> {
     crate::guard::admit_media_spawn("create_preview_window").map_err(|err| {
         DesktopError::Message(format!("Tippy Guard refused preview window: {err}"))
@@ -477,6 +478,9 @@ pub fn request_preview_window(
     let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(duration_ms.max(1_000));
     let now = crate::preview_window_cache::now_ms();
     let keep_subject = crate::preview_window_cache::subject_id_for_start(aligned);
+    if prefetch && project.jobs.iter().any(|job| !job.state.is_terminal()) {
+        return Ok(project);
+    }
     {
         let media = project
             .media
@@ -490,6 +494,7 @@ pub fn request_preview_window(
         )
         .map(|entry| entry.window_start_ms)
         {
+            if prefetch { return Ok(project); }
             let _ = crate::preview_window_cache::activate_cached_window(media, hit_start, now);
             store.save_project(&project, true)?;
             return Ok(project);
@@ -498,8 +503,12 @@ pub fn request_preview_window(
             return Ok(project);
         }
         // Keep other cached windows on disk; clear only the active slot until the new window lands.
-        media.preview_path = None;
-        media.preview_window_start_ms = aligned;
+        if prefetch {
+            if media.preview_path.is_none() { return Ok(project); }
+        } else {
+            media.preview_path = None;
+            media.preview_window_start_ms = aligned;
+        }
     }
     let obsolete_running =
         mark_obsolete_preview_jobs(&mut project, media_id, &keep_subject);
@@ -1930,8 +1939,7 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 .iter_mut()
                 .find(|item| item.media_id == media_id)
             {
-                let activate = media.preview_window_start_ms == start_ms
-                    || media.preview_path.is_none();
+                let activate = media.preview_window_start_ms == start_ms;
                 let _ = crate::preview_window_cache::install_preview_window(
                     media,
                     path,

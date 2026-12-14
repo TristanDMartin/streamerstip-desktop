@@ -120,7 +120,7 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
           if (event.currentTarget.readyState >= 1 && !event.currentTarget.videoWidth) {
             event.currentTarget.pause();
             onPlaybackVerifiedRef.current?.(false);
-            if (!copy) void repair();
+            if (!copy && !deferRepair) void repair();
             return;
           }
           reportVerification(event.currentTarget, "play");

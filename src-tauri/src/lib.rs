@@ -414,6 +414,7 @@ async fn import_video(
     })
     .await
     .map_err(|err| err.to_string())??;
+    allow_project_source(&app, &project)?;
     kick(&app, &project_id);
     Ok(project)
 }
@@ -451,9 +452,10 @@ fn request_preview_window(
     project_id: String,
     media_id: String,
     start_ms: Option<u64>,
+    prefetch: Option<bool>,
 ) -> Result<Project, String> {
     let project =
-        service::request_preview_window(state.inner(), &project_id, &media_id, start_ms)
+        service::request_preview_window(state.inner(), &project_id, &media_id, start_ms, prefetch.unwrap_or(false))
             .map_err(|err| err.to_string())?;
     kick(&app, &project_id);
     Ok(project)
@@ -1003,6 +1005,9 @@ fn write_canonical_preflight(dir: &Path, state: &AppState) {
             "emergencyActive": snap.emergency_active,
             "restartLoopBlocked": snap.restart_loop_blocked,
             "pressureLevel": snap.pressure_level,
+            "telemetryHealth": snap.telemetry_health,
+            "containmentStatus": snap.containment_status,
+            "containmentVerified": snap.containment_verified,
             "sessionAuthorized": guard::is_canonical_session_authorized(),
             "admitKind": guard::CANONICAL_SESSION_ADMIT_KIND
         },
@@ -1117,6 +1122,120 @@ mod launch_regression {
     }
 }
 
+// Canonical startup runs before the periodic watchdog. Only the receiving
+// thread publishes a sample so a late probe cannot change a denied session.
+fn startup_sample(
+    probe: impl FnOnce() -> resources::HostResources + Send + 'static,
+    timeout: std::time::Duration,
+) -> Result<resources::HostResources, resources::TelemetryHealth> {
+    use resources::TelemetryHealth;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let start = std::time::Instant::now();
+    std::thread::Builder::new()
+        .name("guard-startup".into())
+        .spawn(move || {
+            let _ = tx.send(probe());
+        })
+        .map_err(|_| TelemetryHealth::Unavailable)?;
+    let host = rx.recv_timeout(timeout).map_err(|err| match err {
+        std::sync::mpsc::RecvTimeoutError::Timeout => TelemetryHealth::Stale,
+        _ => TelemetryHealth::Unavailable,
+    })?;
+    if start.elapsed() >= timeout {
+        return Err(TelemetryHealth::Stale);
+    }
+    resources::assess_host_pressure(&host)?;
+    Ok(host)
+}
+
+fn authorize_at_startup() -> Result<(), String> {
+    match startup_sample(
+        resources::read_host_metrics,
+        std::time::Duration::from_secs(5),
+    ) {
+        Ok(host) => {
+            // Healthy telemetry can still indicate high or critical pressure.
+            // Keep the live pressure check and every persisted lock in Guard.
+            resources::publish_host_metrics_cache(host);
+            guard::record_telemetry_ok();
+            guard::authorize_canonical_session()
+        }
+        Err(fault) => {
+            guard::record_telemetry_fault(fault);
+            Err(format!(
+                "Guard startup telemetry {}. Session denied.",
+                fault.as_str()
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod startup_telemetry_tests {
+    use super::{resources::*, startup_sample};
+    use std::time::Duration;
+
+    fn sample() -> HostResources {
+        HostResources {
+            memory_measured: true,
+            memory_percent: Some(41.7),
+            commit_percent: Some(36.7),
+            avail_phys_mb: Some(19031.0),
+            cpu_percent: None,
+            gpu_util_percent: None,
+            vram_total_mb: None,
+            vram_used_mb: None,
+            encoder_util_percent: None,
+        }
+    }
+
+    #[test]
+    fn first_sample_preserves_live_pressure_even_without_gpu() {
+        for (pct, expected) in [(41.7, PressureBand::Normal), (99.9, PressureBand::Critical)] {
+            let host = startup_sample(
+                move || HostResources {
+                    memory_percent: Some(pct),
+                    ..sample()
+                },
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(assess_host_pressure(&host), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn both_startup_paths_prime_guard_before_authorization() {
+        // Test builds skip live admission. Check production wiring separately.
+        let source = include_str!("lib.rs");
+        let startup = source.rsplit_once("pub fn run()").unwrap().1
+            .split_once("write_canonical_preflight(&dir").unwrap().0;
+        assert_eq!(startup.matches("match authorize_at_startup()").count(), 2);
+        assert!(!startup.contains("guard::authorize_canonical_session()"));
+        let helper = source.split_once("fn authorize_at_startup()").unwrap().1
+            .split_once("#[cfg(test)]").unwrap().0;
+        let (_, after_publish) = helper.split_once("publish_host_metrics_cache(host)").unwrap();
+        let (_, after_health) = after_publish.split_once("record_telemetry_ok()").unwrap();
+        assert!(after_health.contains("guard::authorize_canonical_session()"));
+    }
+
+    #[test]
+    fn missing_and_late_startup_samples_fail_closed() {
+        let missing = startup_sample(
+            || HostResources {
+                memory_measured: false,
+                ..sample()
+            },
+            Duration::from_secs(2),
+        );
+        assert_eq!(missing.unwrap_err(), TelemetryHealth::Unavailable);
+        assert_eq!(
+            startup_sample(sample, Duration::ZERO).unwrap_err(),
+            TelemetryHealth::Stale
+        );
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1146,7 +1265,7 @@ pub fn run() {
                     "TIPPY_SAFE_STARTUP: intensive VOD intelligence disabled until manually enabled",
                 );
                 if session_authorize {
-                    match guard::authorize_canonical_session() {
+                    match authorize_at_startup() {
                         Ok(()) => {
                             // Process-local only — does not rewrite flags.json / production defaults.
                             state.flags.desktop_vod_intelligence = true;
@@ -1171,7 +1290,7 @@ pub fn run() {
             } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
                 state.flags.desktop_vod_intelligence = true;
             } else if session_authorize {
-                match guard::authorize_canonical_session() {
+                match authorize_at_startup() {
                     Ok(()) => {
                         state.flags.desktop_vod_intelligence = true;
                         log::log_line(

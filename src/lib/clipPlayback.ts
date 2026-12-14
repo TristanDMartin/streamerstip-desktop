@@ -57,7 +57,7 @@ export function canDirectH264LoopbackPlayback(input: {
   const durationMs = input.durationMs ?? 0;
   if (durationMs <= 0 || durationMs > HEAVY_PREVIEW_DURATION_MS) return false;
   const sizeBytes = input.sizeBytes;
-  if (sizeBytes != null && Number.isFinite(sizeBytes) && sizeBytes >= HEAVY_MEDIA_BYTES) {
+  if (hasUnknownMediaSize(sizeBytes) || (sizeBytes as number) >= HEAVY_MEDIA_BYTES) {
     return false;
   }
   return true;
