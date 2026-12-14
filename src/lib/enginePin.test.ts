@@ -16,9 +16,9 @@ const enginePinMarkdown = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to engine PR 125 ASS-stage tip (9e376fe8)", () => {
+  it("pins ENGINE_PIN.md to engine PR 125 mirror tip (352a423f)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("9e376fe81d5ef56f25466d28a4e7e59b22200710");
+    expect(actual).toBe("352a423fe8cea98929dd36764365ba4c3103508c");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );
@@ -59,7 +59,7 @@ describe("enginePin", () => {
   });
 
   it("treats a stale junction SHA as a mismatch", () => {
-    const pin = "9e376fe81d5ef56f25466d28a4e7e59b22200710";
+    const pin = "352a423fe8cea98929dd36764365ba4c3103508c";
     expect(
       engineShaMatches(
         "feed6490994824ceeb92cee56e46ae5cffc30abe",
@@ -80,12 +80,13 @@ describe("enginePin", () => {
     expect(engineShaMatches("29cffe26", pin)).toBe(false);
     expect(engineShaMatches("a42249d6", pin)).toBe(false);
     expect(engineShaMatches("ae7a5172", pin)).toBe(false);
-    expect(engineShaMatches("9e376fe8", pin)).toBe(true);
+    expect(engineShaMatches("9e376fe8", pin)).toBe(false);
+    expect(engineShaMatches("352a423f", pin)).toBe(true);
   });
 
   it("formats expected vs actual for Generate refuse", () => {
     const identity: EngineIdentity = {
-      expectedSha: "9e376fe81d5ef56f25466d28a4e7e59b22200710",
+      expectedSha: "352a423fe8cea98929dd36764365ba4c3103508c",
       actualSha: "5edfed96807c4230176f1137a7f286d5fef3020b",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/streamerstipReact-longform-analysis",
@@ -94,7 +95,7 @@ describe("enginePin", () => {
       refuseMessage: "",
     };
     const prompt = engineMismatchPrompt(identity);
-    expect(prompt).toContain("expected: 9e376fe8");
+    expect(prompt).toContain("expected: 352a423f");
     expect(prompt).toContain("actual:   5edfed96");
     expect(prompt).toContain("canonical: E:/streamerstipReact-longform-analysis");
     expect(prompt).toContain("source: packaged");
