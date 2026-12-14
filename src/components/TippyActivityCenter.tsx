@@ -93,11 +93,19 @@ export function TippyActivityCenter({
         : idleOnly
           ? "Tippy is ready"
           : "Tippy is working on your content";
+  const preferredJobs = preferredProjectId
+    ? jobs.filter((job) => job.projectId === preferredProjectId)
+    : [];
+  const preferredHasStop =
+    preferredJobs.some((job) => job.state === "failed" || job.state === "cancelled") &&
+    !preferredJobs.some((job) => job.state !== "failed" && job.state !== "cancelled" && job.state !== "completed");
   const statusLine = showEmergency
     ? emergency?.issue || "Work stays paused until you resume"
     : summary
       ? summary.projectName
-      : "No active projects";
+      : preferredHasStop
+        ? "Processing stopped — no active workload"
+        : "No active projects";
 
   function openLeadActivity() {
     if (!summary) {
