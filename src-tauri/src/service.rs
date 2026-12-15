@@ -339,6 +339,178 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     Ok(project)
 }
 
+// A manual first request is distinct from a restart. Large inputs require
+// an exact launch-scoped binding supplied after the operator verifies the
+// source hash. No binding is persisted, and no queued job survives relaunch.
+mod bounded_first {
+    use super::*;
+
+    const MAX_BYTES: u64 = 15_855_345_589;
+    const MAX_MS: u64 = 3_605_712;
+
+    pub(super) fn session_tag() -> &'static str {
+        static TAG: OnceLock<String> = OnceLock::new();
+        TAG.get_or_init(|| new_id("bounded_first"))
+    }
+
+    fn eligible_history(project: &Project, media_id: &str, running: Option<&str>) -> bool {
+        let mut probe = false;
+        let mut thumbnail = false;
+        let mut found = false;
+        for job in &project.jobs {
+            if job.media_id != media_id {
+                if !job.state.is_terminal() {
+                    return false;
+                }
+                continue;
+            }
+            if job_message_forbids_restart(&job.message, &job.error) {
+                return false;
+            }
+            match (job.job_type.as_str(), job.state) {
+                ("probe_media", JobState::Completed) => probe = true,
+                ("create_thumbnail", JobState::Completed) => thumbnail = true,
+                ("create_preview_window", JobState::Completed | JobState::Cancelled) => (),
+                ("canonical_vod_job", JobState::Running)
+                    if !found && Some(job.job_id.as_str()) == running
+                        && job.subject_id == session_tag() => found = true,
+                _ => return false,
+            }
+        }
+        probe && thumbnail && found == running.is_some()
+    }
+
+    fn bounds(bytes: u64, duration: u64) -> bool {
+        (crate::resources::HEAVY_MEDIA_BYTES..=MAX_BYTES).contains(&bytes)
+            && (1..=MAX_MS).contains(&duration)
+    }
+
+    fn check_host(host: &crate::resources::HostResources, bytes: u64) -> Result<(), String> {
+        use crate::resources::*;
+        if !matches!(assess_host_pressure(host), Ok(PressureBand::Normal))
+            || !matches!(host.avail_phys_mb, Some(x) if x.is_finite() && x >= 8192.0)
+            || !matches!(host.memory_percent, Some(x) if (0.0..70.0).contains(&x))
+            || !matches!(host.commit_percent, Some(x) if (0.0..70.0).contains(&x))
+        {
+            return Err("Fresh Normal telemetry and startup headroom required.".into());
+        }
+        commit_headroom_allows(bytes, host)
+    }
+
+    pub(super) fn admit(
+        project: &Project,
+        media_id: &str,
+        root: &Path,
+        running: Option<&str>,
+    ) -> Result<(), String> {
+        let media = project.media.iter().find(|m| m.media_id == media_id)
+            .ok_or("Unknown recording")?;
+        let probe = media.probe.as_ref().ok_or("Complete the recording probe first")?;
+        let bytes = media.source_bytes;
+        if !bounds(bytes, probe.duration_ms) || bytes != probe.size_bytes
+            || !eligible_history(project, media_id, running)
+            || !crate::guard::is_canonical_session_authorized()
+            || !cfg!(windows)
+        {
+            return Err("A bounded first analysis requires an authorized, completed import with no prior analysis.".into());
+        }
+        // Limit authorization to the verified import, not a process-wide size exemption.
+        let binding = std::env::var("TIPPY_FIRST_ANALYSIS_SOURCE")
+            .map_err(|_| "Missing verified first-analysis source binding")?;
+        let expected = format!("{}|{}|{}|{}|", project.project_id, media_id, media.original_path, bytes);
+        let stamp = binding.strip_prefix(&expected).ok_or("Source binding mismatch")?;
+        let file = std::fs::metadata(&media.original_path).map_err(|e| e.to_string())?;
+        let modified = file.modified().map_err(|e| e.to_string())?
+            .duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
+        if !file.is_file() || file.len() != bytes || modified.to_string() != stamp {
+            return Err("Verified recording changed since admission.".into());
+        }
+        let work = crate::canonical::scanner_work_dir(root, &project.project_id, media_id);
+        if work.try_exists().map_err(|e| e.to_string())? || crate::sidecar::any_worker_alive() {
+            return Err("Prior scanner work or an active worker prevents first analysis.".into());
+        }
+        let guard = crate::guard::snapshot_dto(&crate::guard::load_state(root));
+        if guard.pressure_level != "normal" || guard.telemetry_health != "ok"
+            || guard.emergency_active || guard.crash_recovery || guard.restart_loop_blocked
+            || !guard.processing_allowed || guard.intensive_blocked
+        {
+            return Err("Guard is not ready for bounded analysis.".into());
+        }
+        check_host(&crate::resources::cached_host_metrics(), bytes)?;
+        crate::guard::admit_media_spawn("canonical_vod_job")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn imported() -> Project {
+            let mut p = Project::create("Offline", "owner");
+            Orchestrator.enqueue(&mut p, "m", &crate::runtime::plan_import_media_only());
+            for job in &mut p.jobs {
+                job.state = JobState::Completed;
+            }
+            p
+        }
+
+        #[test]
+        fn requires_foundation_and_honors_sticky_blocks() {
+            let mut p = imported();
+            assert!(eligible_history(&p, "m", None));
+            assert!(!eligible_history(&p, "other", None));
+            p.jobs[0].message = FORBIDDEN_OVERSIZED_MESSAGE.into();
+            assert!(!eligible_history(&p, "m", None));
+            p.jobs[0].message.clear();
+            p.jobs[0].state = JobState::Paused;
+            assert!(!eligible_history(&p, "m", None));
+            p.jobs.clear();
+            assert!(!eligible_history(&p, "m", None));
+        }
+
+        #[test]
+        fn never_admits_an_attempt_as_a_first_start() {
+            let mut p = imported();
+            let mut job = p.jobs[0].clone();
+            job.job_type = "canonical_vod_job".into();
+            job.job_id = "first".into();
+            p.jobs.push(job);
+            for state in [JobState::Cancelled, JobState::Failed, JobState::Completed,
+                JobState::Running, JobState::Paused, JobState::Queued, JobState::Retrying] {
+                p.jobs.last_mut().unwrap().state = state;
+                assert!(!eligible_history(&p, "m", None));
+                assert!(!eligible_history(&p, "m", Some("first")));
+            }
+            let job = p.jobs.last_mut().unwrap();
+            job.state = JobState::Running;
+            job.subject_id = session_tag().into();
+            assert!(eligible_history(&p, "m", Some("first")));
+            assert!(!eligible_history(&p, "m", Some("other")));
+            assert!(!eligible_history(&p, "m", None));
+        }
+
+        #[test]
+        fn rejects_out_of_scope_sizes_and_missing_telemetry() {
+            assert!(bounds(MAX_BYTES, MAX_MS));
+            assert!(!bounds(MAX_BYTES + 1, MAX_MS));
+            assert!(!bounds(MAX_BYTES, MAX_MS + 1));
+            assert!(!bounds(MAX_BYTES, 0));
+            assert!(!bounds(0, MAX_MS));
+            let host = crate::resources::HostResources {
+                cpu_percent: None, memory_percent: Some(40.0), gpu_util_percent: None,
+                vram_total_mb: None, vram_used_mb: None, encoder_util_percent: None,
+                avail_phys_mb: Some(16000.0), commit_percent: None, memory_measured: true,
+            };
+            assert!(check_host(&host, MAX_BYTES).is_err());
+            assert!(check_host(&crate::resources::HostResources {
+                commit_percent: Some(72.0), ..host.clone()
+            }, MAX_BYTES).is_err());
+            assert!(check_host(&crate::resources::HostResources {
+                memory_measured: false, ..host
+            }, MAX_BYTES).is_err());
+        }
+    }
+}
+
 /// Explicit AI analysis after media-only import. One pipeline only (canonical XOR Scout).
 /// Find AI never silently defaults to Scout — see [`crate::canonical::refuse_find_ai_silent_scout`].
 pub fn start_media_analysis(
@@ -364,7 +536,16 @@ pub fn start_media_analysis(
             "that video is not in the project".into(),
         ));
     }
-    refuse_if_job_restart_forbidden(&project, media_id)?;
+    let first_large = media_bytes_forbid_job_restart(&project, media_id);
+    if first_large {
+        if !crate::canonical::uses_canonical_import(&state.flags) {
+            return Err(DesktopError::Message("Large first analysis requires canonical processing.".into()));
+        }
+        crate::engine_pin::require_expected_engine(&state.flags).map_err(DesktopError::Message)?;
+        bounded_first::admit(&project, media_id, store.root(), None).map_err(DesktopError::Message)?;
+    } else {
+        refuse_if_job_restart_forbidden(&project, media_id)?;
+    }
     let already_analyzing = project.jobs.iter().any(|job| {
         job.media_id == media_id
             && crate::runtime::is_intensive_discovery(&job.job_type)
@@ -417,6 +598,21 @@ pub fn start_media_analysis(
     debug_assert!(
         !(crate::runtime::plan_has_scout(&plan) && crate::runtime::plan_has_canonical(&plan))
     );
+    if first_large {
+        // This is the explicit, already Guard-admitted start, not automatic
+        // discovery after a probe. Never release or modify other paused jobs.
+        if plan.len() != 1 || plan[0].action_id != "canonical_vod_job" {
+            return Err(DesktopError::Message("Expected one canonical job.".into()));
+        }
+        plan[0].subject_id = bounded_first::session_tag().into();
+        Orchestrator.enqueue(&mut project, media_id, &plan);
+        if !matches!(project.jobs.last(), Some(job) if job.state == JobState::Queued) {
+            return Err(DesktopError::Message("Canonical first start was not authorized.".into()));
+        }
+        record_version(&mut project, "Started bounded media analysis");
+        store.save_project(&project, true)?;
+        return Ok(project);
+    }
     Orchestrator.enqueue(&mut project, media_id, &plan);
     let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
     // Media-only import may already have completed probe — admit discovery now
@@ -2210,6 +2406,9 @@ fn run_canonical_vod_job(
     let project = store
         .load_project(project_id)
         .map_err(|err| err.to_string())?;
+    if media_bytes_forbid_job_restart(&project, &claimed.media_id) || claimed.subject_id.starts_with("bounded_first_") {
+        bounded_first::admit(&project, &claimed.media_id, store.root(), Some(&claimed.job_id))?;
+    }
     let owner = project.owner_id.clone();
     let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, &claimed.media_id);
     drop(store);
