@@ -433,6 +433,18 @@ fn start_media_analysis(
 }
 
 #[tauri::command]
+fn recover_analysis_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<Project, String> {
+    let project = service::recover_analysis_job(state.inner(), &project_id, &job_id)?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
 fn recover_canonical_moments(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1695,6 +1707,7 @@ pub fn run() {
             pick_video,
             import_video,
             start_media_analysis,
+            recover_analysis_job,
             recover_canonical_moments,
             request_preview_window,
             request_playback_proxy,

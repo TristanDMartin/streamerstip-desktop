@@ -295,6 +295,17 @@ fn terminate_pid_tree(pid: u32) {
 }
 
 pub fn start(program: &str, args: &[String]) -> Result<String, String> {
+    start_checked(program, args, None)
+}
+
+pub(crate) fn start_recovery(args: &[String], job_id: &str) -> Result<String, String> {
+    if !crate::guard::is_canonical_session_authorized() || args.get(2).map(String::as_str) != Some("job") {
+        return Err("Unauthorized recovery".into());
+    }
+    start_checked("node", args, Some(job_id))
+}
+
+fn start_checked(program: &str, args: &[String], recovery: Option<&str>) -> Result<String, String> {
     validate(program, args)?;
     let scanner = if args.get(2).map(String::as_str) == Some("job") {
         let options = parse_job_options(&args[3..])?;
@@ -312,8 +323,18 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     let admit_kind = sidecar_admit_kind(args.get(2).map(String::as_str));
     crate::guard::admit_media_spawn(admit_kind).map_err(|err| format!("guard_refused:{err}"))?;
     let mut command = Command::new(program);
+    if let Some(id) = recovery {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let runner = exe.with_file_name("recover-longform.mjs");
+        let code = std::fs::read(&runner).map_err(|e| e.to_string())?;
+        if code.as_slice() != include_bytes!("../../scripts/windows/recover-longform.mjs") {
+            return Err("Recovery module does not match this build".into());
+        }
+        command.arg(&args[0]).arg(runner).arg(id).args(&args[1..]);
+    } else {
+        command.args(args);
+    }
     command
-        .args(args)
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
         .stdin(Stdio::null())

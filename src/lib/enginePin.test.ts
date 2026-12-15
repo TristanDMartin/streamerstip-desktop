@@ -16,9 +16,9 @@ const enginePinMarkdown = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to engine PR 125 visual-led tip (1589eb77)", () => {
+  it("pins ENGINE_PIN.md to engine PR 125 visual-led tip (9d308344)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("1589eb779a8c079d79959718febd9c8529019003");
+    expect(actual).toBe("9d308344eac2d301031f69de5d7908e55861cfdd");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );
@@ -59,7 +59,7 @@ describe("enginePin", () => {
   });
 
   it("treats a stale junction SHA as a mismatch", () => {
-    const pin = "1589eb779a8c079d79959718febd9c8529019003";
+    const pin = "9d308344eac2d301031f69de5d7908e55861cfdd";
     expect(
       engineShaMatches(
         "feed6490994824ceeb92cee56e46ae5cffc30abe",
@@ -81,13 +81,13 @@ describe("enginePin", () => {
     expect(engineShaMatches("a42249d6", pin)).toBe(false);
     expect(engineShaMatches("ae7a5172", pin)).toBe(false);
     expect(engineShaMatches("9e376fe8", pin)).toBe(false);
-    expect(engineShaMatches("1589eb77", pin)).toBe(true);
+    expect(engineShaMatches("9d308344", pin)).toBe(true);
     expect(engineShaMatches("352a423f", pin)).toBe(false);
   });
 
   it("formats expected vs actual for Generate refuse", () => {
     const identity: EngineIdentity = {
-      expectedSha: "1589eb779a8c079d79959718febd9c8529019003",
+      expectedSha: "9d308344eac2d301031f69de5d7908e55861cfdd",
       actualSha: "5edfed96807c4230176f1137a7f286d5fef3020b",
       loadedRoot: "E:/debug/tippy-runtime/engine",
       canonicalRoot: "E:/streamerstipReact-longform-analysis",
@@ -96,7 +96,7 @@ describe("enginePin", () => {
       refuseMessage: "",
     };
     const prompt = engineMismatchPrompt(identity);
-    expect(prompt).toContain("expected: 1589eb77");
+    expect(prompt).toContain("expected: 9d308344");
     expect(prompt).toContain("actual:   5edfed96");
     expect(prompt).toContain("canonical: E:/streamerstipReact-longform-analysis");
     expect(prompt).toContain("source: packaged");

@@ -1108,6 +1108,43 @@ fn cancel_jobs_forbidden_oversized(project: &mut Project) -> bool {
     changed
 }
 
+const PROVIDER_RECOVERY: &str = "recover-failed-temporal-v1";
+
+/// An explicit continuation keeps the old job id, owner, media, cancellation
+/// snapshot and scanner directory. No automatic recovery on project open.
+pub fn recover_analysis_job(state: &AppState, project_id: &str, job_id: &str) -> Result<Project, String> {
+    if !crate::guard::is_canonical_session_authorized() || !crate::canonical::readiness(&state.flags).can_run {
+        return Err("Recovery needs an authorized canonical session".into());
+    }
+    crate::engine_pin::require_expected_engine(&state.flags)?;
+    crate::guard::admit_media_spawn("canonical_vod_job")?;
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id).map_err(|e| e.to_string())?;
+    if project.jobs.iter().any(|j| !j.state.is_terminal()) {
+        return Err("Another task is active".into());
+    }
+    let index = project.jobs.iter().position(|j| j.job_id == job_id
+        && j.job_type == "canonical_vod_job" && j.state == JobState::Cancelled
+        && j.subject_id.is_empty()).ok_or("Select an interrupted canonical job")?;
+    let media_id = project.jobs[index].media_id.clone();
+    refuse_if_job_restart_forbidden(&project, &media_id).map_err(|e| e.to_string())?;
+    let root = crate::canonical::scanner_work_dir(store.root(), project_id, &media_id);
+    if !root.join("jobs").is_dir() || job_message_forbids_restart(&project.jobs[index].message, &project.jobs[index].error) {
+        return Err("No compatible recoverable work".into());
+    }
+    let job = &mut project.jobs[index];
+    job.subject_id = PROVIDER_RECOVERY.into();
+    job.state = JobState::Queued;
+    job.completed_at = None;
+    job.started_at = None;
+    job.message = "Checking saved evidence before temporal recovery".into();
+    record_version(&mut project, "Explicit checkpoint recovery");
+    record_action(&mut project, "recover_analysis_job", json!({"jobId": job_id, "mediaId": media_id}));
+    project.touch();
+    store.save_project(&project, true).map_err(|e| e.to_string())?;
+    Ok(project)
+}
+
 pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
@@ -2205,7 +2242,12 @@ fn run_canonical_vod_job(
         0,
     );
     // Guard admission happens inside sidecar::start for job.
-    let sidecar_id = crate::sidecar::start("node", &args)?;
+    let recovery = claimed.subject_id == PROVIDER_RECOVERY;
+    let sidecar_id = if recovery {
+        crate::sidecar::start_recovery(&args, &claimed.job_id)?
+    } else {
+        crate::sidecar::start("node", &args)?
+    };
     report(0.05);
     let cancel_key = claimed.job_id.clone();
     let wait_id = sidecar_id.clone();
@@ -2236,6 +2278,10 @@ fn run_canonical_vod_job(
         owner,
         audio_track: 0,
     };
+    if recovery {
+        // Never promote stale downstream results after a failed recovery.
+        sidecar_result.as_ref().map_err(|err| err.clone())?;
+    }
     // Find AI must keep intelligence even when Director preview / sidecar exits non-zero.
     let salvage = match &sidecar_result {
         Ok(_) => None,
@@ -4525,7 +4571,7 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 1589eb77"));
+        assert!(err.contains("expected: 9d308344"));
         assert!(!err.contains("expected: 352a423f"));
         assert!(!err.contains("expected: 29cffe26"));
         assert!(!err.contains("expected: af50ef84"));
