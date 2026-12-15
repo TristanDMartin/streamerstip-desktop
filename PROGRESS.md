@@ -199,3 +199,7 @@ Windows PR #39 at 9581b180, exe 6BCAA33F70EAC6572C674972B3FEB63687D514D9AA83770B
 reaction-5min.mp4, 300.476 s. WebView2 prepare_playback took 20714.9 ms with a 1321159398 byte playback file. Scrubber input to settled currentTime within 100 ms and readyState >= 2, polled every 5 ms. First 155 s took 22.7 ms, warm 158/155 s took 84.7/26.6 ms, 298 s took 16.8 ms, 117/124 s took 138.3/74.5 ms. Six inputs 40 ms apart settled at 177 s in 245.7 ms including final wait. Full-file playback did not exercise preview-window eviction. Audio bytes advanced and 142 video frames tracked media clock within 10.9 ms, zero reported drops. Acoustic sync unverified. Native process peak working set 48648192 bytes excluding WebView and workers.
 
 Prior session refusal preceded healthy watchdog sample by 277 ms. Offline source change samples before authorization with five-second deadline. Rust 235 passed, typecheck passed, UI 312 passed using NODE_OPTIONS=--no-experimental-webstorage for Node 26 jsdom. Frozen candidate does not contain the change. No long-form admission attempted.
+
+## Windows PG2 2026-12-14
+
+Windows PG2 playback passed. The 30-minute run stopped after two checkpoints with failed Qwen evidence. See docs/windows-pr39-pg2-acceptance.md for measurements and offline fixes.

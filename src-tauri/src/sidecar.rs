@@ -503,6 +503,38 @@ fn patch_longform_checkpoints_cancelled(job_dir: &std::path::Path, now: &str) {
     }
 }
 
+/// Windows can end the worker before its abort handler updates the stage summary.
+/// Only reconcile the running window stage and never infer progress across cache keys.
+fn settle_cancelled_stage(dir: &std::path::Path, now: &str) {
+    let path = dir.join("longform-stage.json");
+    let Some(mut stage) = std::fs::read(&path).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else { return };
+    if stage["stage"] != "windows" || stage["status"] != "running" {
+        return;
+    }
+    let checkpoints: Vec<_> = std::fs::read_dir(dir.join("analysis-cache"))
+        .into_iter().flatten().flatten()
+        .filter_map(|entry| {
+            let bytes = std::fs::read(entry.path().join("longform-checkpoint.json")).ok()?;
+            let cp = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+            if cp["status"] != "cancelled" || cp["cacheKey"].as_str().is_none()
+                || (!stage["cacheKey"].is_null() && stage["cacheKey"] != cp["cacheKey"]) {
+                return None;
+            }
+            Some(cp)
+        }).collect();
+    if let [cp] = checkpoints.as_slice() {
+        if let Some(index) = cp["lastCompletedIndex"].as_i64() {
+            stage["lastCompletedIndex"] = index.into();
+            stage["cacheKey"] = cp["cacheKey"].clone();
+        }
+    }
+    stage["status"] = "cancelled".into();
+    stage["updatedAt"] = now.into();
+    let _ = crate::atomic::write_json(&path, &stage);
+}
+
 /// Mark intentional cancel on every intensive artifact dir before hard-kill.
 /// Distinguishes user cancel from a dead-process crash marker (DF-86d/e).
 /// Patches scanner-work/ and nested jobs/<hash>/ so engine admission sees exitReason.
@@ -511,6 +543,7 @@ pub fn mark_scanner_job_user_cancelled(out_dir: &std::path::Path) {
     for dir in resolve_intensive_artifact_dirs(out_dir) {
         patch_intensive_marker_user_cancelled(&dir, &now);
         patch_longform_checkpoints_cancelled(&dir, &now);
+        settle_cancelled_stage(&dir, &now);
     }
 }
 
@@ -1093,6 +1126,30 @@ mod tests {
         assert_eq!(super::sidecar_admit_kind(Some("review")), "sidecar_meta");
         assert_eq!(super::sidecar_admit_kind(Some("label")), "sidecar_meta");
         assert_eq!(super::sidecar_admit_kind(None), "sidecar_job");
+    }
+
+    #[test]
+    fn cancel_reconciles_progress_without_overwriting_completed_stage() {
+        let dir = std::env::temp_dir().join(format!("tippy-stage-{}", uuid::Uuid::new_v4()));
+        let cache = dir.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        let stage = dir.join("longform-stage.json");
+        crate::atomic::write_json(&stage, &serde_json::json!({
+            "stage":"windows", "status":"running", "lastCompletedIndex":-1, "windowCount":42
+        })).unwrap();
+        crate::atomic::write_json(&cache.join("longform-checkpoint.json"), &serde_json::json!({
+            "status":"running", "cacheKey":"key", "lastCompletedIndex":1
+        })).unwrap();
+        super::mark_scanner_job_user_cancelled(&dir);
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&stage).unwrap()).unwrap();
+        assert_eq!(value["status"], "cancelled");
+        assert_eq!(value["lastCompletedIndex"], 1);
+        assert_eq!(value["windowCount"], 42);
+        let done = serde_json::json!({"stage":"done","status":"completed"});
+        crate::atomic::write_json(&stage, &done).unwrap();
+        super::mark_scanner_job_user_cancelled(&dir);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(stage).unwrap()).unwrap(), done);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

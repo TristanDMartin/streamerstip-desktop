@@ -40,3 +40,7 @@ The Windows integration workstation has Rust/Cargo 1.100.1, MSVC 14.44.35207 and
 ## 2026-12-14 Windows PR #39
 
 PERF-001 OPEN. Five-minute full-file preparation took 20.715 s against ~1.6 s prior baseline. Bounded preview transitions and eviction unverified. Frozen PR #39 requests session authorization before watchdog telemetry exists. Offline fix awaits separate runtime validation. Release CRITICAL NO-GO.
+
+## Windows PG2 2026-12-14
+
+PERF-001 OPEN. The frozen engine uses an invalid Whisper token field. Ordinary checkpoint continuation skips the failed provider stages. The separate correction needs native validation. Release CRITICAL NO-GO.
