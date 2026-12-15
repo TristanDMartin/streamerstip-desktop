@@ -186,6 +186,9 @@ describe("LibraryView", () => {
     expect(screen.getByText("No highlights to show")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Classification"), { target: { value: "Potential Highlight" } });
     expect(screen.getByText("Unconfirmed")).toBeTruthy();
+    expect(document.querySelector("video")).toBeNull();
+    expect(document.querySelector(".library-play img")?.getAttribute("loading")).toBe("lazy");
+    fireEvent.click(screen.getByText("Play"));
     expect(document.querySelector("video")?.getAttribute("poster")).toBe("asset:///tmp/frame.jpg");
     fireEvent.click(screen.getByRole("button", { name: "Quick Cut" }));
     fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));

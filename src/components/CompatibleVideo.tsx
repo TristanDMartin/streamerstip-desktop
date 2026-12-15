@@ -37,6 +37,8 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
   onPlaybackVerifiedRef.current = onPlaybackVerified;
 
   useEffect(() => {
+    // React clears callback refs before passive cleanup. Retain this mount's node.
+    const mounted = videoNode.current;
     generation.current += 1;
     setCopy(undefined);
     setState("ready");
@@ -44,7 +46,7 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     onPlaybackVerifiedRef.current?.(false);
     return () => {
       generation.current += 1;
-      releaseMediaElement(videoNode.current);
+      releaseMediaElement(mounted);
     };
   }, [sourcePath]);
 
@@ -52,6 +54,8 @@ export const CompatibleVideo = forwardRef<HTMLVideoElement, Props>(function Comp
     const video = videoNode.current;
     const uri = copy ?? src;
     if (!video || !uri) return;
+    // Restore the declarative URL after StrictMode effect replay or a source change.
+    if (video.getAttribute("src") !== uri) video.setAttribute("src", uri);
     video.load();
   }, [copy, src]);
 

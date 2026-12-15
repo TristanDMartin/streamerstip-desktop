@@ -152,6 +152,30 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     return applyCanonicalMediaContract(sorted);
   }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
 
+  // Keep bulk selection and filtering over the full catalog. Only materialize
+  // one page of variable-height cards and one explicitly requested decoder.
+  const pageSize = 24;
+  const [page, setPage] = useState(0);
+  const [preview, setPreview] = useState<{ id: string; seek?: number } | null>(null);
+  const pages = Math.max(1, Math.ceil(items.length / pageSize));
+  const current = Math.min(page, pages - 1);
+  const offset = current * pageSize;
+  const grid = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    setPage(0);
+    setPreview(null);
+  }, [filter, query, sort, highlights, classificationFilter]);
+  useEffect(() => {
+    if (preview && !items.slice(offset, offset + pageSize).some(item => item.id === preview.id)) {
+      setPreview(null);
+    }
+  }, [items, offset, preview]);
+  function changePage(next: number) {
+    setPreview(null);
+    setPage(next);
+    grid.current?.scrollIntoView?.({ block: "start" });
+  }
+
   async function consolidateDuplicateHighlights() {
     if (!duplicateOrigins.length) {
       setNotice("No overlapping highlight detections to consolidate.");
@@ -526,12 +550,16 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
               </p>
             </div>
           ) : (
-            <ul className="library-grid" data-testid="library-grid">
-              {items.map((item, index) => (
+            <>
+            <ul ref={grid} className="library-grid" data-testid="library-grid">
+              {items.slice(offset, offset + pageSize).map((item, index) => (
                 <LibraryCard
                   key={item.id}
                   item={item}
                   showEvidence={highlights}
+                  active={preview?.id === item.id}
+                  initialSeek={preview?.id === item.id ? preview.seek : undefined}
+                  activate={(seek) => setPreview({ id: item.id, seek })}
                   useApprovedRange={filter === "approved"}
                   folders={folders}
                   onOpenEditor={
@@ -548,7 +576,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
                   onExport={(options) => run(() => exportScannerEncounter({ ...options, itemId: item.id }))}
                   selected={selectedIds.has(item.id)}
-                  onSelect={(event) => toggleSelect(event, index, item.id)}
+                  onSelect={(event) => toggleSelect(event, offset + index, item.id)}
                   onRename={() =>
                     void run(async () => {
                       const title = window.prompt("Rename media", item.title);
@@ -598,6 +626,14 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                 />
               ))}
             </ul>
+            {pages > 1 && (
+              <nav aria-label="Media pages" className="clip-range-controls">
+                <button type="button" className="ghost" disabled={!current} onClick={() => changePage(current - 1)}>Previous</button>
+                <span aria-live="polite">{current + 1} / {pages}</span>
+                <button type="button" className="ghost" disabled={current + 1 >= pages} onClick={() => changePage(current + 1)}>Next</button>
+              </nav>
+            )}
+            </>
           )}
         </div>
       </div>
@@ -808,6 +844,7 @@ function FolderNode({
 }
 
 function LibraryCard({
+  active, activate, initialSeek,
   onExport,
   item,
   showEvidence,
@@ -829,6 +866,9 @@ function LibraryCard({
   onOpenFolder,
 }: {
   item: LibraryItem;
+  active: boolean;
+  activate: (seek?: number) => void;
+  initialSeek?: number;
   showEvidence: boolean;
   useApprovedRange: boolean;
   folders: LibraryFolder[];
@@ -855,7 +895,7 @@ function LibraryCard({
   const aspectRatio = portrait ? "9 / 16" : item.aspect === "square" ? "1 / 1" : "16 / 9";
   const heavySource = isHeavyLibraryPreviewSource(item);
   const canPreview = !item.missing && isVideoFile(item.sourcePath) && !heavySource;
-  const previewSrc = canPreview ? convertFileSrc(item.sourcePath) : "";
+  const previewSrc = active && canPreview ? convertFileSrc(item.sourcePath) : "";
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -923,8 +963,17 @@ function LibraryCard({
         event.dataTransfer.effectAllowed = "move";
       }}
     >
-      {canPreview ? (
+      {canPreview && !active ? (
+        <button type="button" className="library-preview library-play" style={{ aspectRatio }}
+          aria-label={"Play " + item.title}
+          onClick={(event) => { event.stopPropagation(); activate(); }}>
+          {item.thumbnailPath && <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />}
+          <span>Play</span>
+        </button>
+      ) : canPreview ? (
         <ClipRangeVideo
+          startPlaying={initialSeek == null}
+          initialSeek={initialSeek}
           key={`${item.sourcePath}:${range.startSec}:${range.endSec}:${playback.isSourceView ? "source" : "clip"}`}
           sourcePath={item.sourcePath}
           deferRepair
@@ -942,7 +991,7 @@ function LibraryCard({
       ) : heavySource && !item.missing ? (
         <div className="library-preview" style={{ aspectRatio }} data-testid="library-heavy-offline">
           {item.thumbnailPath ? (
-            <img src={convertFileSrc(item.thumbnailPath)} alt="" />
+            <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />
           ) : null}
           <p className="empty">
             Large recording kept offline until a Guard-admitted playback copy exists.
@@ -1037,6 +1086,7 @@ function LibraryCard({
                     <li key={index}>
                       <button type="button" className="ghost" disabled={!canPreview} onClick={() => {
                         setVersionId("evidence");
+                        activate(point.atSec);
                         const player = video.current;
                         if (player && Number.isFinite(player.duration)) {
                           player.pause();
@@ -1068,6 +1118,7 @@ function LibraryCard({
           {item.encounterBounds && (
             <button type="button" className="secondary" aria-pressed={!versionId} onClick={() => {
               setVersionId("");
+              activate(item.encounterBounds!.startSec);
               const player = video.current;
               if (player && Number.isFinite(player.duration)) {
                 player.pause();
@@ -1078,6 +1129,7 @@ function LibraryCard({
           {versions.map((version) => (
             <button key={version.id} type="button" className="secondary" aria-pressed={version.id === versionId} onClick={() => {
               setVersionId(version.id);
+              activate(version.startSec);
               if (video.current && Number.isFinite(video.current.duration)) {
                 video.current.pause();
                 video.current.currentTime = Math.min(version.startSec, video.current.duration);
