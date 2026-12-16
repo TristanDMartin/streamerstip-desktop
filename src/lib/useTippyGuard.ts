@@ -17,6 +17,7 @@ import {
   type ProcessKillResult,
 } from "../api";
 import {
+  combinePressure,
   buildEmergencyPauseState,
   createGuardState,
   emptyHostReading,
@@ -198,6 +199,7 @@ export function useTippyGuard(input: {
   const [actionPhase, setActionPhase] = useState<EmergencyActionPhase>("idle");
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const stateRef = useRef(createGuardState());
+  const policyRef = useRef<TippyGuardSnapshot|null>(null);
   const readingsRef = useRef<TippyGuardSnapshot["readings"] | null>(null);
   const actionTimerRef = useRef<number | null>(null);
 
@@ -251,7 +253,7 @@ export function useTippyGuard(input: {
   }, []);
 
   const applyBackend = useCallback((remote: BackendGuardSnapshot) => {
-    const mapped = snapshotFromBackend(remote, readingsRef.current ?? undefined);
+    const mapped = combinePressure(snapshotFromBackend(remote, readingsRef.current ?? undefined), policyRef.current);
     setSnapshot(mapped);
     setProfileState(mapped.requestedProfile);
     // Re-open only for a live emergency / restart-loop incident — not for lingering crashRecovery.
@@ -283,6 +285,7 @@ export function useTippyGuard(input: {
       obs: null,
       requestedProfile: profile,
     });
+    policyRef.current = stepped.snapshot;
     stateRef.current = stepped.state;
     readingsRef.current = stepped.snapshot.readings;
     void logResourceDecision(stepped.logLine).catch(() => undefined);

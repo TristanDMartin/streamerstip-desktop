@@ -277,7 +277,33 @@ export function stepTippyGuard(input: {
     decision: stepped.decision,
     sample,
     snapshot,
-    logLine: stepped.logLine,
+    logLine: JSON.stringify({
+      ...stepped.decision, source:"desktop-policy", scope:"intensive-admission",
+      pressureLevel, requestedProfile:input.requestedProfile, effectiveProfile:effective,
+      cpuPercent:sample.cpuPercent, suspendCpu:limits.suspendAt.cpuPercent,
+      resumeCpu:limits.resumeAt.cpuPercent, stableSinceMs:stepped.state.stableSinceMs,
+      transition:input.state.phase===stepped.state.phase ? "sample" : stepped.state.phase,
+      workerAction:"unconfirmed",
+    }),
+  };
+}
+
+// Combine policy observations without claiming a worker actually stopped.
+// A native heartbeat cannot clear a local hold before its own cooldown ends.
+export function combinePressure(native:TippyGuardSnapshot, local:TippyGuardSnapshot|null):TippyGuardSnapshot {
+  if (!local || native.restartLoopBlocked || native.crashRecovery || native.emergencyActive || native.criticalPressure) return native;
+  const rank:Record<GuardPressureLevel,number>={normal:0,elevated:1,high:2,critical:3,crash_recovery:4};
+  const pressureLevel=rank[local.pressureLevel]>rank[native.pressureLevel]?local.pressureLevel:native.pressureLevel;
+  if(!local.suspendProcessing && pressureLevel===native.pressureLevel)return native;
+  return {...native, pressureLevel, effectiveProfile:local.effectiveProfile,
+    criticalPressure:native.criticalPressure||local.criticalPressure,
+    suspendProcessing:native.suspendProcessing||local.suspendProcessing,
+    intensiveBlocked:native.intensiveBlocked||local.intensiveBlocked,
+    reasons:[...new Set([...local.reasons,...(native.pressureLevel==="normal"?[]:native.reasons)])],
+    canResumeSafeMode:native.canResumeSafeMode&&!local.suspendProcessing,
+    statusMessage:local.suspendProcessing
+      ? "New intensive work is on hold ("+local.reasons.join(", ")+"). Worker status is tracked separately."
+      : "Resource pressure is elevated.",
   };
 }
 

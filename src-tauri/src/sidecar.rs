@@ -323,6 +323,8 @@ fn start_checked(program: &str, args: &[String], recovery: Option<&str>) -> Resu
     let admit_kind = sidecar_admit_kind(args.get(2).map(String::as_str));
     crate::guard::admit_media_spawn(admit_kind).map_err(|err| format!("guard_refused:{err}"))?;
     let mut command = Command::new(program);
+    #[cfg(all(windows,feature="allocation-probe"))]
+    if scanner.is_some(){command.env("TIPPY_PHASE_MEMORY","1");}
     if let Some(id) = recovery {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let runner = exe.with_file_name("recover-longform.mjs");
@@ -362,9 +364,16 @@ fn start_checked(program: &str, args: &[String], recovery: Option<&str>) -> Resu
     let mut stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let progress = Arc::new(Mutex::new(None));
+    #[cfg(all(windows,feature="allocation-probe"))]
+    let phase_dir=scanner.as_ref().map(|s|s.root.clone());
     let update = Arc::clone(&progress);
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            #[cfg(all(windows,feature="allocation-probe"))]
+            if let (Some(dir),Some(payload))=(&phase_dir,line.strip_prefix("phase23 ")) {
+                if let Err(e)=crate::analysis_monitor::probe::phase(dir,pid,payload){ eprintln!("Phase telemetry error: {e}"); }
+                continue;
+            }
             if let Some(event) = crate::longform_progress::parse_longform_progress_line(&line) {
                 let vis = crate::longform_progress::visibility_from_longform_event(&event);
                 if let Ok(mut current) = update.lock() {

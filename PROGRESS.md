@@ -206,3 +206,5 @@ Windows PG2 playback passed. The 30-minute run stopped after two checkpoints wit
 
 ## Phase 2.1 offline
 Scanner eddbd49c pinned. Type checks passed. Desktop 315/316 in the full suite, then 2/2 in the corrected library file including all 284 preserved TW60 cards. Node 26 test environment uses --no-experimental-webstorage for jsdom. Standalone Rust progress and allocation tests 2/2. Full Cargo/Tauri test build deferred during founder evaluation under the offline-only workload constraint. Native acceptance remains open.
+
+Phase 2.3 offline work preserves CPU holds across native memory updates and adds allocation-probe phase samples. See PHASE23.md.

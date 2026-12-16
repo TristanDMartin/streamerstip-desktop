@@ -1,3 +1,4 @@
+import { pressureLevelFor } from "../lib/tippyGuard"
 /**
  * Tippy Guard — creator-facing API over the existing resource monitor.
  * Contract: internal/tippy-guard-contract.md (schemaVersion 1).
@@ -209,21 +210,7 @@ export function levelFromDecision(input: {
 }): TippyGuardLevel {
   if (input.crashRecovery) return 'crash_recovery'
   if (input.emergencyActive || input.decision.criticalPressure) return 'critical'
-  if (input.decision.suspendProcessing) {
-    const elevatedOnly =
-      input.decision.reasons.length > 0 &&
-      input.decision.reasons.every((reason) =>
-        ['cpu', 'gpu', 'encoder', 'render_time', 'congestion', 'active_fps'].includes(reason),
-      )
-    return elevatedOnly ? 'elevated' : 'high'
-  }
-  if (
-    (input.sample.cpuPercent !== null && input.sample.cpuPercent >= 75) ||
-    (input.sample.memoryPercent !== null && input.sample.memoryPercent >= 80)
-  ) {
-    return 'elevated'
-  }
-  return 'normal'
+  return pressureLevelFor(input.decision,input.sample)
 }
 
 /** Size alone no longer pauses import; return false. Prefer resource Guard + lightweight plan. */

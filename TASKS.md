@@ -268,3 +268,5 @@ Does not remap founder numbers. See `ROADMAP.md` mapping table.
 ## Phase 2.1 isolated candidate
 - [x] Coalesce canonical running progress, instrument Rust allocations behind allocation-probe, and exercise offline TW60 library pagination.
 - [ ] Validate full native build, memory stabilization, output equivalence and speed under separate authorization.
+
+[ ] Validate combined Guard state, matched post-warm-up growth and independent clip quality under fresh authorization.

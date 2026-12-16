@@ -366,7 +366,8 @@ pub fn native_monitor_line(sample: &HostResources, band: PressureBand) -> String
         PressureBand::Critical => "[\"critical_memory\"]".to_string(),
     };
     format!(
-        "{{\"policy\":\"tippy.resource-monitor.v1\",\"phase\":\"{phase}\",\"suspendProcessing\":{suspend},\"criticalPressure\":{critical},\"reasons\":{reasons},\"atMs\":{},\"memoryPercent\":{},\"commitPercent\":{},\"availPhysMb\":{},\"memoryMeasured\":{},\"pressureBand\":\"{}\",\"obsProcessDetected\":false,\"renderLagFrames\":null,\"encodingLagFrames\":null,\"networkDroppedFrames\":null,\"networkCondition\":null}}",
+        "{{\"policy\":\"tippy.resource-monitor.v1\",\"source\":\"native-memory\",\"scope\":\"physical-commit\",\"cpuPercent\":{},\"phase\":\"{phase}\",\"suspendProcessing\":{suspend},\"criticalPressure\":{critical},\"reasons\":{reasons},\"atMs\":{},\"memoryPercent\":{},\"commitPercent\":{},\"availPhysMb\":{},\"memoryMeasured\":{},\"pressureBand\":\"{}\",\"obsProcessDetected\":false,\"renderLagFrames\":null,\"encodingLagFrames\":null,\"networkDroppedFrames\":null,\"networkCondition\":null}}",
+        sample.cpu_percent.filter(|v| v.is_finite()).map(|v| format!("{v:.2}")).unwrap_or_else(|| "null".into()),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -1447,4 +1448,51 @@ Pages purgeable:                          50000.
         clear_host_metrics_cache_for_test();
         let _ = TELEMETRY_STALE_MS;
     }
+}
+
+#[cfg(all(windows,feature="allocation-probe"))]
+pub(crate) fn phase_tree(root:u32) -> Option<Vec<serde_json::Value>> {
+    // Never log processes outside the desktop tree. Missing counters stay null.
+    let mut entries=Vec::new();
+    unsafe {
+        let snap=CreateToolhelp32Snapshot(2,0);
+        if snap.is_null() || snap as isize == -1 {return None;}
+        let mut entry:ProcessEntry32W=std::mem::zeroed();
+        entry.size=std::mem::size_of_val(&entry) as u32;
+        let mut ok=Process32FirstW(snap,&mut entry);
+        while ok!=0 {
+            let n=entry.exe_file.iter().position(|v|*v==0).unwrap_or(entry.exe_file.len());
+            entries.push((entry.process_id,entry.parent_process_id,String::from_utf16_lossy(&entry.exe_file[..n])));
+            ok=Process32NextW(snap,&mut entry);
+        }
+        CloseHandle(snap);
+    }
+    let mut ids=std::collections::HashSet::from([root]);
+    loop {
+        let n=ids.len();
+        for (pid,parent,_) in &entries {if ids.contains(parent){ids.insert(*pid);}}
+        if n==ids.len(){break}
+    }
+    if !entries.iter().any(|x|x.0==root){return None}
+    Some(entries.into_iter().filter(|x|ids.contains(&x.0)).map(|(pid,parent,name)|{
+        let usage=unsafe{
+            let handle=OpenProcess(0x1000,0,pid);
+            if handle.is_null(){None}else{
+                let mut c:ProcessMemoryCounters=std::mem::zeroed();
+                c.cb=std::mem::size_of_val(&c) as u32;
+                let ok=GetProcessMemoryInfo(handle,&mut c,c.cb);
+                CloseHandle(handle);
+                (ok!=0).then_some(c.pagefile_usage)
+            }
+        };
+        serde_json::json!({"pid":pid,"parent":parent,"name":name,"privateBytes":usage})
+    }).collect())
+}
+
+#[cfg(all(windows,feature="allocation-probe",test))]
+#[test]
+fn phase_snapshot_tracks_current_process() {
+    let pid=std::process::id();
+    let tree=phase_tree(pid).unwrap();
+    assert!(tree.iter().any(|p|p["pid"]==pid && p["privateBytes"].as_u64().unwrap_or_default()>0));
 }

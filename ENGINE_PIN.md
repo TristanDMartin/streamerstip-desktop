@@ -4,13 +4,13 @@
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
 
-## Phase 2.1 offline candidate
+## Phase 2.3 offline candidate
 
 | Field | Value |
 | --- | --- |
-| **Commit SHA** | `eddbd49cf57d026d4be4dc10c90b4252e9bccff5` |
-| Scanner | `E:\tippy-phase2-engine-20261215` |
-| Branch | `local/phase2-scanner-20261215` |
+| **Commit SHA** | `6865cb5a58eeeb75e630e533a4da14a5ed314a7f` |
+| Scanner | `E:\tippy23-engine` |
+| Branch | `local/phase23-offline` |
 
 The following section is historical founder evidence. Leave the founder runtime unchanged.
 

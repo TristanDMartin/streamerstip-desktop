@@ -16,9 +16,9 @@ const enginePinMarkdown = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to Phase 2.1 scanner (eddbd49c)", () => {
+  it("pins ENGINE_PIN.md to Phase 2.3 scanner (6865cb5a)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("eddbd49cf57d026d4be4dc10c90b4252e9bccff5");
+    expect(actual).toBe("6865cb5a58eeeb75e630e533a4da14a5ed314a7f");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );

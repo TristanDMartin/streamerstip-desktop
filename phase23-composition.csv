@@ -1,0 +1,11 @@
+case,aspect,required_observation,source_sha256,output_sha256,reviewer,hook,context,payoff,ending,readiness,hud,captions,sentence,av_in_out,webcam,status
+Circular,16:9,Real face and original circular edge intact,,,,,,,,,,,,,,pending
+Circular,9:16,Real face and original circular edge intact,,,,,,,,,,,,,,pending
+Rectangular,16:9,No stretch or face crop,,,,,,,,,,,,,,pending
+Rectangular,9:16,No stretch or face crop,,,,,,,,,,,,,,pending
+None,16:9,No invented camera or blank tile,,,,,,,,,,,,,,pending
+None,9:16,No invented camera or blank tile,,,,,,,,,,,,,,pending
+Conflicting,16:9,No unverified face selection or duplicate inset,,,,,,,,,,,,,,pending
+Conflicting,9:16,No unverified face selection or duplicate inset,,,,,,,,,,,,,,pending
+Changing,16:9,Follow verified source changes or preserve full view,,,,,,,,,,,,,,pending
+Changing,9:16,Follow verified source changes or preserve full view,,,,,,,,,,,,,,pending

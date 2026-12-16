@@ -607,7 +607,7 @@ async function sampleResources(
   rememberLocalResourceLog(stepped.logLine);
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("log_resource_decision", { line: stepped.logLine });
+    await invoke("log_resource_decision", { line: JSON.stringify({...stepped.decision, source:"capture-policy", cpuPercent:sample.cpuPercent, workerAction:"unconfirmed"}) });
   } catch {
     // The browser store still has the line when the desktop log command is unavailable.
   }

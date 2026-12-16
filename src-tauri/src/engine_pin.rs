@@ -28,7 +28,7 @@ struct Candidate {
 
 pub fn expected_engine_sha() -> String {
     parse_expected_engine_sha(ENGINE_PIN_MD)
-        .unwrap_or_else(|| "eddbd49cf57d026d4be4dc10c90b4252e9bccff5".into())
+        .unwrap_or_else(|| "6865cb5a58eeeb75e630e533a4da14a5ed314a7f".into())
 }
 
 pub fn parse_expected_engine_sha(markdown: &str) -> Option<String> {
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn engine_pin_markdown_first_sha_is_unified_candidate() {
         let parsed = parse_expected_engine_sha(ENGINE_PIN_MD).unwrap();
-        assert_eq!(parsed, "eddbd49cf57d026d4be4dc10c90b4252e9bccff5");
+        assert_eq!(parsed, "6865cb5a58eeeb75e630e533a4da14a5ed314a7f");
         assert_eq!(expected_engine_sha(), parsed);
         assert!(ENGINE_PIN_MD.contains("5edfed96807c4230176f1137a7f286d5fef3020b"));
         assert!(ENGINE_PIN_MD.contains("9d0b6b6180882fc799edd2215e4610f3d6e129ca"));
@@ -306,7 +306,7 @@ mod tests {
     fn prefers_matching_env_over_stale_packaged_junction() {
         let expected = temp_dir("expected");
         let stale = temp_dir("stale");
-        write_git_head(&expected, "eddbd49cf57d026d4be4dc10c90b4252e9bccff5");
+        write_git_head(&expected, "6865cb5a58eeeb75e630e533a4da14a5ed314a7f");
         write_git_head(&stale, "feed6490994824ceeb92cee56e46ae5cffc30abe");
         let packaged = temp_dir("packaged");
         let engine = packaged.join("engine");
@@ -320,7 +320,7 @@ mod tests {
             }
         }
         let identity = resolve_engine(
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5",
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f",
             Some(expected.to_str().unwrap()),
             None,
             Some(&engine),
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(identity.source, "env");
         assert_eq!(
             identity.actual_sha.as_deref(),
-            Some("eddbd49cf57d026d4be4dc10c90b4252e9bccff5")
+            Some("6865cb5a58eeeb75e630e533a4da14a5ed314a7f")
         );
         assert!(!identity.loaded_root.unwrap().contains("feed6490"));
         let _ = fs::remove_dir_all(expected);
@@ -342,7 +342,7 @@ mod tests {
         let stale = temp_dir("only-stale");
         write_git_head(&stale, "feed6490994824ceeb92cee56e46ae5cffc30abe");
         let identity = resolve_engine(
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5",
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f",
             None,
             None,
             Some(&stale),
@@ -353,7 +353,7 @@ mod tests {
             identity.actual_sha.as_deref(),
             Some("feed6490994824ceeb92cee56e46ae5cffc30abe")
         );
-        assert!(identity.refuse_message.contains("expected: eddbd49c"));
+        assert!(identity.refuse_message.contains("expected: 6865cb5a"));
         assert!(identity.refuse_message.contains("actual:   feed6490"));
         assert!(!identity.refuse_message.contains("expected: ef6d8bc4"));
         assert!(!identity.refuse_message.contains("expected: 89d3db5c"));
@@ -367,7 +367,7 @@ mod tests {
         fs::create_dir_all(common.join("refs/heads")).unwrap();
         fs::write(
             common.join("refs/heads/cursor-pin-branch"),
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5\n",
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f\n",
         )
         .unwrap();
         let work = temp_dir("wt-work");
@@ -378,7 +378,7 @@ mod tests {
         fs::write(work.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
         assert_eq!(
             inspect_git_head(&work).as_deref(),
-            Some("eddbd49cf57d026d4be4dc10c90b4252e9bccff5")
+            Some("6865cb5a58eeeb75e630e533a4da14a5ed314a7f")
         );
         let _ = fs::remove_dir_all(main);
         let _ = fs::remove_dir_all(work);
@@ -387,68 +387,68 @@ mod tests {
     #[test]
     fn short_sha_matches_full_pin() {
         assert!(engine_sha_matches(
-            "eddbd49c",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a",
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "a42249d6",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "29cffe26",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "af50ef84",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "5edfed96",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "d170b1d0",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "9d0b6b61",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "d19f4ca5",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "c8128e51",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "454d5c41",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "ef6d8bc4",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "5e2bb462",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "89d3db5c",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "4500291c",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "ffc04213",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
         assert!(!engine_sha_matches(
             "feed6490",
-            "eddbd49cf57d026d4be4dc10c90b4252e9bccff5"
+            "6865cb5a58eeeb75e630e533a4da14a5ed314a7f"
         ));
     }
 
@@ -456,7 +456,7 @@ mod tests {
     fn bind_does_not_overwrite_matching_env_with_stale_packaged() {
         let expected = temp_dir("bind-expected");
         let stale = temp_dir("bind-stale");
-        write_git_head(&expected, "eddbd49cf57d026d4be4dc10c90b4252e9bccff5");
+        write_git_head(&expected, "6865cb5a58eeeb75e630e533a4da14a5ed314a7f");
         write_git_head(&stale, "feed6490994824ceeb92cee56e46ae5cffc30abe");
         let runtime = temp_dir("bind-runtime");
         let engine = runtime.join("engine");

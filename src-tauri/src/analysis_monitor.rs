@@ -48,6 +48,20 @@ pub mod probe {
             out
         }
     }
+    #[cfg(windows)]
+    pub fn phase(dir:&std::path::Path, worker:u32, payload:&str) -> std::io::Result<()> {
+        let live=LIVE.load(Relaxed);
+        let blocks=BLOCKS.load(Relaxed);
+        let now=||std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let at=now();
+        if payload.len()>512 {return Err(std::io::ErrorKind::InvalidData.into())}
+        let event:serde_json::Value=serde_json::from_str(payload)?;
+        let tree=crate::resources::phase_tree(std::process::id());
+        let complete=tree.as_ref().is_some_and(|t| t.iter().all(|r|r["privateBytes"].is_number()) && t.iter().any(|r|r["pid"]==worker));
+        let row=serde_json::json!({"at":at,"end":now(),"event":event,"tree":tree,"complete":complete,"scanner":worker,"rustLive":live,"rustBlocks":blocks});
+        let mut out=std::fs::OpenOptions::new().create(true).append(true).open(dir.join("phase-memory.jsonl"))?;
+        writeln!(out,"{row}")
+    }
     pub fn sample(dir: &std::path::Path, phase: &str) -> std::io::Result<()> {
         let live = LIVE.load(Relaxed);
         let blocks = BLOCKS.load(Relaxed);
