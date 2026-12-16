@@ -25,6 +25,7 @@ pub struct HostResources {
     pub cpu_percent: Option<f64>,
     pub memory_percent: Option<f64>,
     pub gpu_util_percent: Option<f64>,
+    pub gpu_sampled_at_ms: Option<u64>,
     pub vram_total_mb: Option<f64>,
     pub vram_used_mb: Option<f64>,
     pub encoder_util_percent: Option<f64>,
@@ -464,7 +465,7 @@ fn empty_host() -> HostResources {
     HostResources {
         cpu_percent: None,
         memory_percent: None,
-        gpu_util_percent: None,
+        gpu_util_percent: None, gpu_sampled_at_ms: None,
         vram_total_mb: None,
         vram_used_mb: None,
         encoder_util_percent: None,
@@ -1026,7 +1027,11 @@ fn read_nvidia_cached() -> HostResources {
             }
         }
     }
-    let sample = read_nvidia_uncached();
+    let mut sample = read_nvidia_uncached();
+    if sample.gpu_util_percent.is_some() {
+        sample.gpu_sampled_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).ok().map(|elapsed| elapsed.as_millis() as u64);
+    }
     let mut guard = NVIDIA_CACHE.lock().unwrap_or_else(|err| err.into_inner());
     *guard = Some(NvidiaCacheEntry {
         sample: sample.clone(),
@@ -1298,7 +1303,7 @@ Pages purgeable:                          50000.
         let unmeasured = HostResources {
             cpu_percent: None,
             memory_percent: Some(10.0),
-            gpu_util_percent: None,
+            gpu_util_percent: None, gpu_sampled_at_ms: None,
             vram_total_mb: None,
             vram_used_mb: None,
             encoder_util_percent: None,
@@ -1431,7 +1436,7 @@ Pages purgeable:                          50000.
         let published = HostResources {
             cpu_percent: Some(12.0),
             memory_percent: Some(40.0),
-            gpu_util_percent: None,
+            gpu_util_percent: None, gpu_sampled_at_ms: None,
             vram_total_mb: None,
             vram_used_mb: None,
             encoder_util_percent: None,

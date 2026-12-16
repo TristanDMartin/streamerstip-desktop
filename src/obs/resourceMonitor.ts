@@ -90,6 +90,7 @@ export interface ResourceDecision {
 }
 
 export interface HostReading {
+  gpuSampledAtMs?: number | null
   cpuPercent: number | null
   memoryPercent: number | null
   gpuUtilPercent: number | null

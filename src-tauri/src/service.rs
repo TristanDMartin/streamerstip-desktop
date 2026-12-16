@@ -496,7 +496,7 @@ mod bounded_first {
             assert!(!bounds(MAX_BYTES, 0));
             assert!(!bounds(0, MAX_MS));
             let host = crate::resources::HostResources {
-                cpu_percent: None, memory_percent: Some(40.0), gpu_util_percent: None,
+                cpu_percent: None, memory_percent: Some(40.0), gpu_util_percent: None, gpu_sampled_at_ms: None,
                 vram_total_mb: None, vram_used_mb: None, encoder_util_percent: None,
                 avail_phys_mb: Some(16000.0), commit_percent: None, memory_measured: true,
             };
@@ -4789,7 +4789,7 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 6865cb5a"));
+        assert!(err.contains("expected: e154d045"));
         assert!(!err.contains("expected: 352a423f"));
         assert!(!err.contains("expected: 29cffe26"));
         assert!(!err.contains("expected: af50ef84"));

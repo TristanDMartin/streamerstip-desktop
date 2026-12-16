@@ -27,3 +27,21 @@ describe("native pressure and desktop admission",()=>{
     expect(combinePressure(native,tick(e.state,99,37000).snapshot).criticalPressure).toBe(true);
   });
 });
+
+it("records GPU sample time separately from policy cooldown and blocks missing recovery",()=>{
+  let state=createGuardState()
+  function tick(atMs:number,gpuUtilPercent:number|null,gpuSampledAtMs:number|null){
+    const r=stepTippyGuard({state,host:{...emptyHostReading(),cpuPercent:10,memoryPercent:38,
+      gpuUtilPercent,gpuSampledAtMs},obs:null,requestedProfile:'balanced',atMs})
+    state=r.state
+    return JSON.parse(r.logLine)
+  }
+  tick(0,10,0)
+  expect(tick(11000,10,0).phase).toBe('running')
+  expect(tick(16000,85,15000)).toMatchObject({gpuThresholdMet:true,gpuSampleAgeMs:1000,
+    suspendGpu:85,resumeGpu:60,transition:'suspended',workerAction:'unconfirmed'})
+  expect(tick(21000,85,15000).gpuSampleAgeMs).toBe(6000)
+  expect(tick(26000,null,null).suspendProcessing).toBe(true)
+  expect(tick(31000,60,30000)).toMatchObject({gpuThresholdMet:false,suspendProcessing:true})
+  expect(tick(41000,60,30000).phase).toBe('running')
+})

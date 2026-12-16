@@ -270,3 +270,5 @@ Does not remap founder numbers. See `ROADMAP.md` mapping table.
 - [ ] Validate full native build, memory stabilization, output equivalence and speed under separate authorization.
 
 [ ] Validate combined Guard state, matched post-warm-up growth and independent clip quality under fresh authorization.
+
+- Phase 2.5 pending independent gameplay labels, five genuine composition cases, synchronized GPU samples and worker acknowledgments before longer safety validation. Both Phase 2.4 benchmark grants spent.

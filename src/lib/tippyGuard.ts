@@ -280,6 +280,10 @@ export function stepTippyGuard(input: {
     logLine: JSON.stringify({
       ...stepped.decision, source:"desktop-policy", scope:"intensive-admission",
       pressureLevel, requestedProfile:input.requestedProfile, effectiveProfile:effective,
+      gpuUtilPercent:sample.gpuUtilPercent, gpuSampledAtMs:input.host.gpuSampledAtMs ?? null,
+      gpuSampleAgeMs:input.host.gpuSampledAtMs == null ? null : atMs-input.host.gpuSampledAtMs,
+      suspendGpu:limits.suspendAt.gpuUtilPercent, resumeGpu:limits.resumeAt.gpuUtilPercent,
+      gpuThresholdMet:sample.gpuUtilPercent == null ? null : sample.gpuUtilPercent>=limits.suspendAt.gpuUtilPercent,
       cpuPercent:sample.cpuPercent, suspendCpu:limits.suspendAt.cpuPercent,
       resumeCpu:limits.resumeAt.cpuPercent, stableSinceMs:stepped.state.stableSinceMs,
       transition:input.state.phase===stepped.state.phase ? "sample" : stepped.state.phase,

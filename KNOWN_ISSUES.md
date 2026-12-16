@@ -49,3 +49,5 @@ PERF-001 OPEN. The frozen engine uses an invalid Whisper token field. Ordinary c
 PERF-001 OPEN. Native private memory attribution pending a bounded authorized run. Standalone monitor compiled and tested. Full Cargo/Tauri dependency build and integration tests deferred to avoid an intensive build during founder testing. No native performance acceptance or multi-hour clearance.
 
 PERF-001 remains open. Native memory Normal alone cannot clear CPU policy holds. Historical records lack raw CPU values and proof of worker suspension. No optimized promotion.
+
+- Phase 2.5 replay found 3/3 development references but recommended 0/3. All three candidate endings were early. Historical GPU holds lack raw crossing evidence. PERF-001 OPEN. Release CRITICAL NO-GO.

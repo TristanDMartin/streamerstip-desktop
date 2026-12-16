@@ -1195,7 +1195,7 @@ mod startup_telemetry_tests {
             commit_percent: Some(36.7),
             avail_phys_mb: Some(19031.0),
             cpu_percent: None,
-            gpu_util_percent: None,
+            gpu_util_percent: None, gpu_sampled_at_ms: None,
             vram_total_mb: None,
             vram_used_mb: None,
             encoder_util_percent: None,
