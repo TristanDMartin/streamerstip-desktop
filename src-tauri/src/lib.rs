@@ -1433,6 +1433,10 @@ pub fn run() {
                         }
                         let line = resources::native_monitor_line(&host, band);
                         let _ = resources::append_decision(&monitor_path, &line);
+                        #[cfg(feature = "allocation-probe")]
+                        if let Some(dir) = monitor_path.parent() {
+                            let _ = crate::analysis_monitor::probe::sample(dir, "lifecycle");
+                        }
                         if telemetry_fault {
                             let issue = "Tippy Guard paused intensive work — host telemetry unavailable or invalid (fail closed).";
                             let _ = guard::set_pressure_label(
