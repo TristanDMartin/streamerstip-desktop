@@ -43,5 +43,5 @@ it("records GPU sample time separately from policy cooldown and blocks missing r
   expect(tick(21000,85,15000).gpuSampleAgeMs).toBe(6000)
   expect(tick(26000,null,null).suspendProcessing).toBe(true)
   expect(tick(31000,60,30000)).toMatchObject({gpuThresholdMet:false,suspendProcessing:true})
-  expect(tick(41000,60,30000).phase).toBe('running')
+  expect(tick(41000,60,30000)).toMatchObject({phase:'running',workerAction:'unconfirmed'})
 })

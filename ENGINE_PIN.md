@@ -4,11 +4,11 @@
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
 
-## Phase 2.5 offline candidate
+## Phase 2.6 review candidate
 
 | Field | Value |
 | --- | --- |
-| **Commit SHA** | `e154d0450751d6862f460741efaa988b44138f28` |
+| **Commit SHA** | `47c68eb44d01373aaadb93d0a20e56e1cd570720` |
 | Scanner | `E:\tippy24-editorial` |
 | Branch | `local/phase25-editorial` |
 

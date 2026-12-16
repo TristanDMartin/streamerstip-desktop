@@ -210,3 +210,5 @@ Scanner eddbd49c pinned. Type checks passed. Desktop 315/316 in the full suite, 
 Phase 2.3 offline work preserves CPU holds across native memory updates and adds allocation-probe phase samples. See PHASE23.md.
 
 - Phase 2.5 offline only. Pinned e154d045 for evidence-based editorial verification. GPU policy logs now distinguish cached sample age from recovery time. Founder remains frozen.
+
+- Phase 2.6 provisional review intervals use preserved visual changes and speech. Desktop pins 47c68eb4.

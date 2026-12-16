@@ -272,3 +272,5 @@ Does not remap founder numbers. See `ROADMAP.md` mapping table.
 [ ] Validate combined Guard state, matched post-warm-up growth and independent clip quality under fresh authorization.
 
 - Phase 2.5 pending independent gameplay labels, five genuine composition cases, synchronized GPU samples and worker acknowledgments before longer safety validation. Both Phase 2.4 benchmark grants spent.
+
+- Phase 2.6 pending bounded approval for six review exports. Keep inference separate.
