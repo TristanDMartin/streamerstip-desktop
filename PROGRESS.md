@@ -203,3 +203,6 @@ Prior session refusal preceded healthy watchdog sample by 277 ms. Offline source
 ## Windows PG2 2026-12-14
 
 Windows PG2 playback passed. The 30-minute run stopped after two checkpoints with failed Qwen evidence. See docs/windows-pr39-pg2-acceptance.md for measurements and offline fixes.
+
+## Phase 2.1 offline
+Scanner eddbd49c pinned. Type checks passed. Desktop 315/316 in the full suite, then 2/2 in the corrected library file including all 284 preserved TW60 cards. Node 26 test environment uses --no-experimental-webstorage for jsdom. Standalone Rust progress and allocation tests 2/2. Full Cargo/Tauri test build deferred during founder evaluation under the offline-only workload constraint. Native acceptance remains open.

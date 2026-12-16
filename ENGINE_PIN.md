@@ -4,7 +4,17 @@
 | --- | --- |
 | Repo | `TristanDMartin/streamerstipReact` |
 
-## Unified development candidate (this branch)
+## Phase 2.1 offline candidate
+
+| Field | Value |
+| --- | --- |
+| **Commit SHA** | `eddbd49cf57d026d4be4dc10c90b4252e9bccff5` |
+| Scanner | `E:\tippy-phase2-engine-20261215` |
+| Branch | `local/phase2-scanner-20261215` |
+
+The following section is historical founder evidence. Leave the founder runtime unchanged.
+
+## Unified development candidate (historical)
 
 Phase 4 consolidation: desktop PR 31 (`88cbbe6` clipping + captions), PR 32 (`862bd3e` long-form playback), PR 33 (Find AI long-form wiring) + engine PR 112 (long-form on 111) + PR 113 (single-pass SigLIP/OCR) + DF-86 admission/pipeline fix.
 

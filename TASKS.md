@@ -264,3 +264,7 @@ Does not remap founder numbers. See `ROADMAP.md` mapping table.
 
 - [x] Record native PG2 playback measurements and preserve 30-minute checkpoints.
 - [ ] Validate corrected engine and recover failed evidence with explicit authorization before long-form acceptance.
+
+## Phase 2.1 isolated candidate
+- [x] Coalesce canonical running progress, instrument Rust allocations behind allocation-probe, and exercise offline TW60 library pagination.
+- [ ] Validate full native build, memory stabilization, output equivalence and speed under separate authorization.

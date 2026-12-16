@@ -1,3 +1,4 @@
+mod analysis_monitor;
 mod account;
 mod actions;
 mod ai;

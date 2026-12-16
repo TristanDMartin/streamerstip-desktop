@@ -16,9 +16,9 @@ const enginePinMarkdown = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to engine PR 125 visual-led tip (9d308344)", () => {
+  it("pins ENGINE_PIN.md to Phase 2.1 scanner (eddbd49c)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("9d308344eac2d301031f69de5d7908e55861cfdd");
+    expect(actual).toBe("eddbd49cf57d026d4be4dc10c90b4252e9bccff5");
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );

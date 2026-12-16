@@ -44,3 +44,6 @@ PERF-001 OPEN. Five-minute full-file preparation took 20.715 s against ~1.6 s pr
 ## Windows PG2 2026-12-14
 
 PERF-001 OPEN. The frozen engine uses an invalid Whisper token field. Ordinary checkpoint continuation skips the failed provider stages. The separate correction needs native validation. Release CRITICAL NO-GO.
+
+## Phase 2.1
+PERF-001 OPEN. Native private memory attribution pending a bounded authorized run. Standalone monitor compiled and tested. Full Cargo/Tauri dependency build and integration tests deferred to avoid an intensive build during founder testing. No native performance acceptance or multi-hour clearance.

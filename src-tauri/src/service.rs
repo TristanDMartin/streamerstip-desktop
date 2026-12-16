@@ -2410,6 +2410,7 @@ fn run_canonical_vod_job(
         bounded_first::admit(&project, &claimed.media_id, store.root(), Some(&claimed.job_id))?;
     }
     let owner = project.owner_id.clone();
+    drop(project);
     let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, &claimed.media_id);
     drop(store);
     std::fs::create_dir_all(&out_dir).map_err(|err| err.to_string())?;
@@ -2451,7 +2452,18 @@ fn run_canonical_vod_job(
     let cancel_key = claimed.job_id.clone();
     let wait_id = sidecar_id.clone();
     let wait_result = std::thread::spawn(move || crate::sidecar::wait(&wait_id));
+    let mut running = crate::analysis_monitor::ProgressGate::default();
+    let running_after = Instant::now() + std::time::Duration::from_millis(180);
+    #[cfg(feature="allocation-probe")]
+    let mut sample_at = Instant::now();
     while !wait_result.is_finished() {
+        #[cfg(feature="allocation-probe")]
+        if Instant::now() >= sample_at {
+            if let Err(e) = crate::analysis_monitor::probe::sample(&out_dir, "waiting") {
+                eprintln!("Allocation sampling failed: {e}");
+            }
+            sample_at = Instant::now() + std::time::Duration::from_secs(5);
+        }
         if lock(&state.cancels)
             .get(&cancel_key)
             .map(|flag| flag.load(Ordering::Acquire))
@@ -2463,11 +2475,15 @@ fn run_canonical_vod_job(
             let _ = wait_result.join();
             return Err("Cancelled".into());
         }
-        if crate::sidecar::progress(&sidecar_id).is_some() {
+        if Instant::now() >= running_after
+            && running.first_progress(|| crate::sidecar::progress(&sidecar_id).is_some())
+        {
             report(0.45);
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
+    #[cfg(feature="allocation-probe")]
+    let _ = crate::analysis_monitor::probe::sample(&out_dir, "worker-exit");
     let sidecar_result = wait_result
         .join()
         .map_err(|_| "sidecar_failed".to_string())?;
@@ -2530,6 +2546,8 @@ fn run_canonical_vod_job(
             .map_err(|err| err.to_string())?;
     }
     report(1.0);
+    #[cfg(feature="allocation-probe")]
+    let _ = crate::analysis_monitor::probe::sample(&out_dir, "ingested");
     Ok(Execution::Moments(moments))
 }
 
@@ -2548,6 +2566,7 @@ pub fn recover_canonical_moments(
         .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?
         .clone();
     let owner = project.owner_id.clone();
+    drop(project);
     let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, media_id);
     drop(store);
     let scanner = crate::scanner_library::ScannerJob {
@@ -4770,7 +4789,7 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 9d308344"));
+        assert!(err.contains("expected: eddbd49c"));
         assert!(!err.contains("expected: 352a423f"));
         assert!(!err.contains("expected: 29cffe26"));
         assert!(!err.contains("expected: af50ef84"));

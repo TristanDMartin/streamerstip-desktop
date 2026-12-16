@@ -126,7 +126,7 @@ describe("highlightDedupe", () => {
     expect(unique.some((item) => item.id === "encounter:door-speech")).toBe(false);
   });
 
-  it("library media view keeps canonical encounters and drops duplicate-linked exports from the list", () => {
+  it("library media view keeps canonical encounters and keeps generated assets linked to the visible parent", () => {
     const items = [
       encounter({ id: "encounter:wide", title: "Wait, what just happened?", startSec: 2.3, endSec: 37 }),
       encounter({ id: "encounter:tight", title: "Wait, what just happened?", startSec: 6.5, endSec: 16.5 }),
@@ -150,6 +150,7 @@ describe("highlightDedupe", () => {
     expect(view.some((item) => item.id === "encounter:whole")).toBe(false);
     expect(view.filter((item) => item.encounter)).toHaveLength(1);
     expect(view.some((item) => item.id === "export:h")).toBe(true);
-    expect(view.some((item) => item.id === "export:dup")).toBe(false);
+    expect(view.find((item) => item.id === "export:dup")?.encounterId).toBe(view.find(item => item.encounter)?.id.replace(/^encounter:/,""));
+    expect(items[4]?.encounterId).toBe("tight");
   });
 });

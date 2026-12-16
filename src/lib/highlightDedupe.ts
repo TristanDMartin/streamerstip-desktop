@@ -80,7 +80,7 @@ function rank(item: LibraryItem): number {
 /** One canonical highlight card per unique moment for Approvals / AI Highlights lists. */
 export function uniqueHighlightItems(items: LibraryItem[]): LibraryItem[] {
   const encounters = items.filter((item) => item.encounter && !item.trashedAt);
-  const ordered = [...encounters].sort((left, right) => rank(right) - rank(left));
+  const ordered = [...encounters].sort((left, right) => rank(right) - rank(left) || left.id.localeCompare(right.id));
   const kept: LibraryItem[] = [];
   for (const item of ordered) {
     if (kept.some((existing) => sameMoment(existing, item))) continue;
@@ -127,7 +127,7 @@ export function exportsForEncounter(items: LibraryItem[], encounterId: string): 
   return items.filter((item) =>
     item.kind === "export"
     && !item.trashedAt
-    && item.encounterId === encounterId);
+    && encounterKey(item.encounterId) === encounterKey(encounterId));
 }
 
 function encounterKey(id: string | null | undefined): string {
@@ -144,8 +144,7 @@ function isWholeSourceReview(item: LibraryItem, sourceSpanSec: number): boolean 
 
 /**
  * Canonical media contract for every library surface (AI Highlights, All Videos,
- * folders, favorites, aspect filters). One encounter per unique moment; exports
- * only for those canonical parents. Historical duplicates stay on disk until
+ * folders, favorites, aspect filters). One encounter per unique moment; all active exports remain visible. Historical duplicates stay on disk until
  * opt-in consolidation. Trash keeps raw records for restore.
  */
 export function uniqueLibraryMediaItems(items: LibraryItem[]): LibraryItem[] {
@@ -158,25 +157,22 @@ export function uniqueLibraryMediaItems(items: LibraryItem[]): LibraryItem[] {
   const focused = active.filter((item) => item.encounter && !isWholeSourceReview(item, sourceSpanSec));
   const pool = focused.length ? focused.concat(active.filter((item) => !item.encounter)) : active;
   const canonical = uniqueHighlightItems(pool);
-  const canonicalKeys = new Set(canonical.map((item) => encounterKey(item.id)));
-  const duplicateKeys = new Set(
-    reportDuplicateHighlightOrigins(active).flatMap((row) => row.duplicateIds.map(encounterKey)),
-  );
-  for (const item of active) {
-    if (item.encounter && isWholeSourceReview(item, sourceSpanSec) && focused.length) {
-      duplicateKeys.add(encounterKey(item.id));
-    }
+  // Resolve an absorbed parent only when a single visible card matches.
+  // This mapping is view-only. Keep every live generated file and its stored ID.
+  const aliases = new Map<string,string>();
+  const parents = new Set(active.filter(item => item.kind === "export").map(item => encounterKey(item.encounterId)));
+  for (const item of focused) {
+    if (!parents.has(encounterKey(item.id))) continue;
+    const matches = canonical.filter(other => sameMoment(item, other));
+    if (matches.length === 1 && matches[0].id !== item.id)
+      aliases.set(encounterKey(item.id), matches[0].id.replace(/^encounter:/, ''));
   }
-  const media = pool.filter((item) => {
-    if (item.encounter) return false;
-    if (item.kind !== "export") return true;
-    const parent = encounterKey(item.encounterId);
-    if (!parent) return true;
-    if (duplicateKeys.has(parent)) return false;
-    return canonicalKeys.has(parent);
-  });
-  return [...canonical, ...media];
+  return [...canonical, ...active.filter(item => !item.encounter || item.kind === "export").map(item => {
+    const parent = item.kind === "export" && aliases.get(encounterKey(item.encounterId));
+    return parent ? {...item, encounterId: parent} : item;
+  })];
 }
+
 
 /** Shared contract entry used by every non-trash library filter. */
 export function applyCanonicalMediaContract(items: LibraryItem[]): LibraryItem[] {

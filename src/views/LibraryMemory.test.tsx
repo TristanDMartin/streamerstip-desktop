@@ -31,7 +31,7 @@ import { LibraryView } from "./LibraryView";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-async function exercise(catalog: Awaited<ReturnType<typeof listLibrary>>, expected: number) {
+async function exercise(catalog: Awaited<ReturnType<typeof listLibrary>>, expected: number, offline = false) {
   vi.mocked(listLibrary).mockResolvedValue(catalog);
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
@@ -44,7 +44,10 @@ async function exercise(catalog: Awaited<ReturnType<typeof listLibrary>>, expect
     expect(cards().length).toBeLessThanOrEqual(24);
     cards().forEach(card => seen.add(card.getAttribute("data-testid")!));
     expect(players()).toHaveLength(0);
-    if (page === 0 || page === Math.ceil(expected / 24) - 1) {
+    if (offline) {
+      expect(screen.getAllByTestId("library-heavy-offline")).toHaveLength(cards().length);
+      expect(document.querySelectorAll(".library-play")).toHaveLength(0);
+    } else if (page === 0 || page === Math.ceil(expected / 24) - 1) {
       const choices = document.querySelectorAll(".library-play");
       fireEvent.click(choices[0]);
       const first = players()[0];
@@ -73,7 +76,8 @@ async function exercise(catalog: Awaited<ReturnType<typeof listLibrary>>, expect
   expect(seen.size).toBe(expected);
   const last = players()[0];
   view.unmount();
-  expect(last.hasAttribute("src")).toBe(false);
+  if (offline) expect(last).toBeUndefined();
+  else expect(last.hasAttribute("src")).toBe(false);
   expect(players()).toHaveLength(0);
   render(<LibraryView highlights />);
   await screen.findByTestId("library-grid");
@@ -93,10 +97,14 @@ it("bounds the grid and decoder count across a thousand moments", async () => {
 it.skipIf(!process.env.TIPPY_METADATA || !process.env.TIPPY_ROWS)("pages through the preserved job without loading media", async () => {
   const { readFileSync } = await import("node:fs");
   const catalog = JSON.parse(readFileSync(process.env.TIPPY_METADATA!, "utf8"));
-  await exercise(catalog, 137);
+  const tw60 = process.env.TIPPY_FIXTURE_ID === "TW60";
+  if (tw60) {
+    expect(catalog.items.filter((x: {kind:string})=>x.kind==="export")).toHaveLength(2);
+  }
+  await exercise(catalog, tw60 ? 284 : 137, tw60);
   cleanup();
   const raw = JSON.parse(readFileSync(process.env.TIPPY_ROWS!, "utf8"));
-  expect(raw.rows).toHaveLength(234);
+  expect(raw.rows).toHaveLength(tw60 ? 641 : 234);
   const sample = catalog.items.find((x: { encounter?: unknown }) => x.encounter);
   const items = raw.rows.map((row: { id: string; startSec: number; endSec: number }) => ({
     ...sample, id: "encounter:" + row.id, encounterId: row.id,
