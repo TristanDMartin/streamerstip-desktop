@@ -212,3 +212,5 @@ Phase 2.3 offline work preserves CPU holds across native memory updates and adds
 - Phase 2.5 offline only. Pinned e154d045 for evidence-based editorial verification. GPU policy logs now distinguish cached sample age from recovery time. Founder remains frozen.
 
 - Phase 2.6 provisional review intervals use preserved visual changes and speech. Desktop pins 47c68eb4.
+
+- Phase 2.7 horizontal rendering and vertical dimensions passed technically. Professional vertical composition failed. Added source framing and circular boundary detection in the isolated portrait candidate.

@@ -53,3 +53,5 @@ PERF-001 remains open. Native memory Normal alone cannot clear CPU policy holds.
 - Phase 2.5 replay found 3/3 development references but recommended 0/3. All three candidate endings were early. Historical GPU holds lack raw crossing evidence. PERF-001 OPEN. Release CRITICAL NO-GO.
 
 - Phase 2.6 provisional review cuts remain unverified. Missing outcomes prevent recommendation.
+
+- P0 vertical composition remains open. Phase 2.7 used Full Source / Fit. Webcam extraction and preview equivalence are unaccepted. PERF-001 OPEN. Release CRITICAL NO-GO.

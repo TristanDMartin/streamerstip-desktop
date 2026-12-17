@@ -2818,7 +2818,7 @@ fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value
         "cameraX": settings.camera_x,
         "cameraY": settings.camera_y,
         "region": if has_facecam { facecam.clone() } else { "-".into() },
-        "safeFallback": settings.layout == "blurred" || settings.layout == "full" || !has_facecam,
+        "safeFallback": settings.layout == "blurred" || settings.layout == "full" || (!has_facecam && !(settings.layout == "gameplay" && gameplay_crop.is_some_and(|(_,_,w,_)| w < 1.0))),
         "horizontal": { "layout": "full" },
         "vertical": {
             "layout": desktop_layout,
@@ -2970,7 +2970,9 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     let id = uuid::Uuid::new_v4().simple().to_string();
     let output_dir = dir.join(&id);
     let request_path = dir.join(format!("{id}.json"));
-    let composition_spec = build_export_composition_spec(&settings);
+    let mut composition_spec = build_export_composition_spec(&settings);
+    composition_spec["sourceWidth"] = json!(probe.width);
+    composition_spec["sourceHeight"] = json!(probe.height);
     if layout_needs_facecam(layout) {
         let facecam = composition_spec
             .get("facecam")
@@ -4789,7 +4791,7 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: 47c68eb4"));
+        assert!(err.contains("expected: fa87a26b"));
         assert!(!err.contains("expected: 352a423f"));
         assert!(!err.contains("expected: 29cffe26"));
         assert!(!err.contains("expected: af50ef84"));

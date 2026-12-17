@@ -1,3 +1,4 @@
+import {portraitSettings} from './portrait';
 import type { AssemblyLayout } from "../types";
 import {
   engineMismatchPrompt,
@@ -128,7 +129,7 @@ export function canonicalScannerLayout(
 }
 
 export function previewAndRenderSpec(settings: AssemblyLayout): ExportCompositionSpec {
-  return buildExportCompositionSpec(settings);
+  return buildExportCompositionSpec(portraitSettings(settings));
 }
 
 export type AssemblyRequestEnvelope = {
@@ -194,11 +195,14 @@ export function prepareGenerate(input: {
       worker: DIRECTOR_ASSEMBLY_WORKER,
     };
   }
-  const settings: AssemblyLayout = {
+  const settings: AssemblyLayout = portraitSettings({
     ...input.settings,
     layout: input.orientation === "horizontal" ? "full" : input.settings.layout,
     facecam: input.settings.facecam.trim() || storedCrop,
-  };
+  });
+  if (settings.subjectX != null && ["floating","balanced","gameplay"].includes(settings.layout) && !settings.gameplay) {
+    return {ok:false,code:"webcam-missing",prompt:"Subject overlaps the webcam. Choose another subject or Full Source / Fit.",worker:DIRECTOR_ASSEMBLY_WORKER};
+  }
   const spec = previewAndRenderSpec(settings);
   if (layoutNeedsFacecam(settings.layout) && !spec.webcam?.hasFacecam) {
     return {
@@ -211,7 +215,7 @@ export function prepareGenerate(input: {
   return {
     ok: true,
     spec,
-    settings,
+    settings: {...settings,facecam:spec.facecam,gameplay:spec.gameplay,cameraShape:spec.cameraShape},
     worker: DIRECTOR_ASSEMBLY_WORKER,
   };
 }

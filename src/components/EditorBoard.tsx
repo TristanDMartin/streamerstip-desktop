@@ -1,3 +1,5 @@
+import {fromClipSamples} from "../lib/clipSamples";
+import {PortraitPicker} from "./PortraitPicker";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   needsLoopbackPlaybackPrep,
@@ -327,6 +329,7 @@ export function EditorBoard({
   const persistedSequence = project.sequences.find(
     (sequence) => !sequence.variation && !sequence.momentId,
   );
+  const recordingKey=JSON.stringify(["tippy-disk-v1",media?.originalPath,media?.probe?.sizeBytes,media?.probe?.durationMs]);
   const [composition, setComposition] = useState<AssemblyLayout>(() => {
     const storedCrop = validStoredCrop(media?.webcamGeometry?.crop ?? "");
     try {
@@ -372,6 +375,11 @@ export function EditorBoard({
   const savedProfile = matchingCompositionProfile(profiles, geometry);
   const [checkingLayout, setCheckingLayout] = useState(false);
   const [insetSuggestion, setInsetSuggestion] = useState<string | null>(null);
+  useEffect(()=>{
+    if(!media?.probe)return;
+    const saved=validStoredCrop(localStorage.getItem(recordingKey)??"");
+    if(saved)setComposition(c=>({...c,facecam:saved,cameraShape:"circular",placementMode:"manual",webcamPlacement:"top"}));
+  },[recordingKey]);
   const independentCamera = Boolean(composition.cameraSource && !composition.cameraSource.hidden);
   const usesCamera = !composition.cameraSource && ["gaming", "gameplay-heavy", "balanced", "floating"].includes(composition.layout);
   function changeLayer(key: "cameraSource" | "audioSource", change: Partial<IndependentSource>) {
@@ -972,12 +980,12 @@ export function EditorBoard({
     commitTrim(result.startMs, result.endMs);
   }
 
-  function persistWebcamGeometry(crop: string, source: WebcamSource) {
+  function persistWebcamGeometry(crop: string, source: WebcamSource,shape=composition.cameraShape) {
     const geometry = resolveWebcamGeometry({
       manualCrop: source === "manual" ? crop : undefined,
       detectedCrop: source === "detected" ? crop : undefined,
       stored: source === "stored" ? media?.webcamGeometry : undefined,
-      cameraShape: composition.cameraShape,
+      cameraShape: shape,
     });
     if (!geometry) {
       return;
@@ -986,6 +994,11 @@ export function EditorBoard({
   }
 
   async function exportSequence(orientation: "horizontal" | "vertical", previewOnly = false) {
+    if(studio && orientation==="vertical" && !composition.cameraSource && ["floating","balanced","gameplay"].includes(composition.layout) &&
+      composition.subjectX==null && (!composition.gameplay || ["0,0,100,100","0,0,100,70"].includes(composition.gameplay))){
+      setNote("Select the gameplay subject in Source framing or choose Full Source / Fit.");
+      return;
+    }
     const prepared = prepareGenerate({
       orientation,
       settings: composition,
@@ -1782,17 +1795,31 @@ export function EditorBoard({
                     <div
                       className="preview-frame-v"
                       data-testid="clip-composition-preview"
-                      data-layout={exportSpec.layout}
+                      style={{position:"relative",containerType:"size",display:"grid",placeItems:"center"}} data-layout={exportSpec.layout}
                     >
                       {clipReviewActive && compositionPreview.kind === "error" ? (
                         <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
                           <p className="empty">{compositionPreview.message}</p>
                         </div>
                       ) : compositionMountsPlayer && media ? (
-                        <CompositionCanvas
+                        <div style={{width:"min(100cqw,56.25cqh)",aspectRatio:"9/16",position:"relative",containerType:"inline-size"}}> <CompositionCanvas
                           sourceRef={videoRef}
                           spec={exportSpec}
-                        />
+                        />{showCaption ? (
+          <p className="editor-caption" style={{bottom:composition.captionPosition==="top"?"auto":"18%",top:composition.captionPosition==="top"?"12%":"auto",fontSize:"5.926cqw",fontFamily:composition.captionFont,color:composition.captionColor,pointerEvents:"none"}}>
+            {captionFrame?.activeWord
+              ? captionPreviewTokens(captionFrame).map((token, index) =>
+                  token.text === "\n" ? (
+                    <br key={index} />
+                  ) : token.active ? (
+                    <span key={index} className="editor-caption-active">{token.text}</span>
+                  ) : (
+                    <span key={index}>{token.text}</span>
+                  ),
+                )
+              : caption?.text}
+          </p>
+        ) : null}</div>
                       ) : (
                         <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
                           <p className="empty">
@@ -2121,9 +2148,18 @@ export function EditorBoard({
                     {!hasFacecamEvidence && (composition.layout === "floating" || composition.layout === "balanced") ? (
                       <p className="notice" data-testid="webcam-missing-prompt">{WEBCAM_MISSING_PROMPT}</p>
                     ) : null}
+                    <p className="section-label">Source framing</p>
+                    {media?.probe && <PortraitPicker key={recordingKey} recording={recordingKey} source={videoRef} crop={composition.facecam}
+                      subject={composition.subjectX}
+                      onFocus={(subjectX,sourceAspect)=>setComposition(c=>({...c,subjectX,sourceAspect}))}
+                      onCrop={(facecam,manual)=>{
+                        if(manual)localStorage.setItem(recordingKey,facecam);
+                        setComposition(c=>({...c,facecam,cameraShape:"circular",placementMode:manual?"manual":"automatic",webcamPlacement:manual?"top":"automatic"}));
+                        persistWebcamGeometry(facecam,manual?"manual":"detected","circular");
+                      }}/>}
                     <p className="section-label">Webcam localization</p>
                     <p className="ai-inspector-lede">
-                      Prefer a full webcam region (YuNet / inset), not a face-only crop. Without stored or detected geometry, Generate stays on Gameplay Only or waits for a manual crop.
+                      Find the circular boundary in this clip or drag to correct it. Choose Full Source / Fit to retain every edge.
                     </p>
                     <button
                       type="button"
@@ -2134,7 +2170,9 @@ export function EditorBoard({
                         setCheckingLayout(true);
                         setInsetSuggestion(null);
                         try {
-                          const found = suggestCameraInset(await sampleSourceLayout(project.projectId));
+                          const clip=primaryClips.find(c=>c.track==="v1"&&c.clipId===selected?.clipId)??primaryClips.find(c=>c.track==="v1");
+                          if(!clip)throw Error("Select a gameplay clip.");
+                          const found=await fromClipSamples(await sampleSourceLayout(project.projectId,clip.clipId));
                           setInsetSuggestion(found);
                           setNote(
                             found
@@ -2159,9 +2197,10 @@ export function EditorBoard({
                           setComposition((previous) => ({
                             ...previous,
                             facecam: insetSuggestion,
-                            placementMode: "manual",
+                            cameraShape:"circular",placementMode: "automatic",webcamPlacement:"automatic",
                           }));
-                          persistWebcamGeometry(insetSuggestion, "detected");
+                          localStorage.removeItem(recordingKey);
+                          persistWebcamGeometry(insetSuggestion, "detected","circular");
                           setInsetSuggestion(null);
                           setNote("Webcam region saved on this recording. Preview and Generate share this crop.");
                         }}
@@ -3068,7 +3107,7 @@ export function EditorBoard({
             <option value="balanced">Balanced</option>
             <option value="floating">Floating webcam</option>
             <option value="gameplay">Gameplay only</option>
-            <option value="blurred">Gameplay with blurred background</option>
+            <option value="blurred">Full Source / Fit (blurred fallback)</option>
           </select>
         </label>
         {independentCamera && <p className="notice">Independent camera uses floating placement.</p>}

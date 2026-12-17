@@ -739,22 +739,39 @@ fn cancel_director_render(state: State<'_, AppState>, project_id: String) {
 }
 
 #[tauri::command]
-async fn sample_source_layout(app: AppHandle, project_id: String) -> Result<Vec<Vec<u8>>, String> {
+async fn sample_source_layout(app: AppHandle, project_id: String, clip_id: Option<String>) -> Result<Vec<Vec<u8>>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
         let media = project.media.first().ok_or("Import a recording first.")?;
         let probe = media.probe.as_ref().ok_or("Wait for the recording to finish probing.")?;
+        let clip = if let Some(id) = clip_id {
+            let c = project.sequences.iter().flat_map(|s| s.editor.clips.iter())
+                .find(|c| c.clip_id == id && c.media_id == media.media_id && c.track == "v1")
+                .ok_or("Select a gameplay clip.")?;
+            if c.source_out_ms <= c.source_in_ms || c.source_out_ms > probe.duration_ms ||
+                c.source_out_ms - c.source_in_ms > 120000 || probe.width * 9 != probe.height * 16 {
+                return Err("Select a short 16:9 clip or use the manual webcam selector.".into());
+            }
+            Some(c)
+        } else { None };
         let mut frames = Vec::new();
         for fraction in [0.12, 0.38, 0.64, 0.88] {
-            let seek = format!("{:.3}", probe.duration_ms as f64 / 1000.0 * fraction);
+            let (start, span, filter, bytes) = if let Some(c) = clip {
+                let guard = guard_get_snapshot(app.state::<AppState>())?;
+                if !guard.processing_allowed || guard.intensive_blocked || guard.emergency_active || !guard::telemetry_allows_intensive() {
+                    return Err("Guard unavailable for webcam sampling.".into());
+                }
+                (c.source_in_ms, c.source_out_ms - c.source_in_ms, "scale=640:360,format=rgba", 640*360*4)
+            } else { (0, probe.duration_ms, "scale=160:90,format=gray", 160*90) };
+            let seek = format!("{:.3}", (start as f64 + span as f64 * fraction) / 1000.0);
             let mut sample_cmd = std::process::Command::new("ffmpeg");
             sample_cmd.args(["-nostdin", "-v", "error", "-timelimit", "8", "-ss", &seek, "-i", &media.original_path,
-                    "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=160:90,format=gray",
+                    "-map", "0:v:0", "-frames:v", "1", "-vf", filter,
                     "-threads", "1", "-f", "rawvideo", "-"]);
             crate::win_cmd::apply_create_no_window(&mut sample_cmd);
             let sample = sample_cmd.output().map_err(|err| err.to_string())?;
-            if !sample.status.success() || sample.stdout.len() != 160 * 90 {
+            if !sample.status.success() || sample.stdout.len() != bytes {
                 return Err("Studio could not sample the recording layout.".into());
             }
             frames.push(sample.stdout);

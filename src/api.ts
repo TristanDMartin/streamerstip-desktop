@@ -240,8 +240,8 @@ export function cancelDirectorRender(projectId: string): Promise<void> {
   return invoke<void>("cancel_director_render", { projectId });
 }
 
-export function sampleSourceLayout(projectId: string): Promise<number[][]> {
-  return invoke<number[][]>("sample_source_layout", { projectId });
+export function sampleSourceLayout(projectId: string, clipId?: string): Promise<number[][]> {
+  return invoke<number[][]>("sample_source_layout", { projectId, clipId });
 }
 
 export function exportAssembly(projectId: string, orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly = false): Promise<Project> {

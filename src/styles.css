@@ -2878,6 +2878,7 @@ textarea:focus,
 }
 .preview-frame-v .composition-canvas,
 .composition-canvas {
+  object-fit: contain;
   display: block;
   width: 100%;
   height: 100%;

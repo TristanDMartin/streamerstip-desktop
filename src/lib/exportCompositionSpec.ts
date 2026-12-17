@@ -141,7 +141,7 @@ export function buildExportCompositionSpec(layout: AssemblyLayout): ExportCompos
     cameraX: layout.cameraX,
     cameraY: layout.cameraY,
     region: hasFacecam ? facecam : "-",
-    safeFallback: layout.layout === "blurred" || layout.layout === "full" || !hasFacecam,
+    safeFallback: layout.layout === "blurred" || layout.layout === "full" || (!hasFacecam && !(layout.layout==="gameplay" && gameplayCrop && gameplayCrop.width<1)),
     horizontal: { layout: "full" },
     vertical: {
       layout: directorLayout,

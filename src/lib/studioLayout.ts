@@ -130,8 +130,8 @@ export function applySafeStudioLayout(
           ? ""
           : composition.gameplay,
       cameraSize: composition.cameraSize || 35,
-      cameraX: composition.cameraX || 92,
-      cameraY: composition.cameraY || 8,
+      cameraX: composition.cameraX ?? 92,
+      cameraY: composition.cameraY ?? 8,
       cameraShape: nextLayout === "floating" ? "circular" : composition.cameraShape,
     },
     note: `Composition layout set to ${nextLayout}. Preview and Generate share this spec.`,

@@ -274,3 +274,5 @@ Does not remap founder numbers. See `ROADMAP.md` mapping table.
 - Phase 2.5 pending independent gameplay labels, five genuine composition cases, synchronized GPU samples and worker acknowledgments before longer safety validation. Both Phase 2.4 benchmark grants spent.
 
 - Phase 2.6 pending bounded approval for six review exports. Keep inference separate.
+
+- Pending approval for three portrait layouts of the commentary interval only. Verify preview, source camera mask, gameplay and captions against native outputs.

@@ -171,6 +171,18 @@ export function paintLightweightComposition(
   if (videoWidth < 2 || videoHeight < 2) {
     return;
   }
+  if(plan.layout==="full"||plan.layout==="blurred"||
+     (plan.layout==="gameplay"&&plan.gameplay.source.width===1&&plan.gameplay.source.height===1)){
+    const {width,height}=plan.canvas;
+    if(plan.layout==="blurred"){
+      ctx.save();ctx.filter="blur(12px)";
+      drawCoverLayer(ctx,video,FULL_FRAME,{x:0,y:0,width,height},{width:videoWidth,height:videoHeight});
+      ctx.restore();
+    }
+    const scale=Math.min(width/videoWidth,height/videoHeight);
+    ctx.drawImage(video,(width-videoWidth*scale)/2,(height-videoHeight*scale)/2,videoWidth*scale,videoHeight*scale);
+    return;
+  }
   drawCoverLayer(ctx, video, plan.gameplay.source, plan.gameplay.dest, {
     width: videoWidth,
     height: videoHeight,
@@ -202,7 +214,7 @@ function floatingPlan(
     layout: spec.layout,
     canvas: { ...canvas },
     gameplay: { source: gameplaySource, dest },
-    webcam: webcamLayer(spec, canvas, "floating"),
+    webcam: ["full","blurred"].includes(spec.layout)?null:webcamLayer(spec, canvas, "floating"),
   };
 }
 
@@ -266,12 +278,9 @@ function clampedFloatingPip(
   spec: ExportCompositionSpec,
   canvas: { width: number; height: number },
 ): PixelRect {
-  const size = (Math.max(18, Math.min(48, spec.cameraSize || 35)) / 100) *
-    canvas.width;
-  const centerX = (spec.cameraX / 100) * canvas.width;
-  const centerY = (spec.cameraY / 100) * canvas.height;
-  const x = clamp(centerX - size / 2, 0, canvas.width - size);
-  const y = clamp(centerY - size / 2, 0, canvas.height - size);
+  const size = Math.floor(canvas.width * (Math.max(15, Math.min(55,spec.cameraSize ?? 31))/100)/2)*2;
+  const x=clamp(spec.cameraX/100,0,1)*(canvas.width-size);
+  const y=clamp(spec.cameraY/100,0,1)*(canvas.height-size);
   return { x, y, width: size, height: size };
 }
 

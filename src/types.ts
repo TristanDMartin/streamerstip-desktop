@@ -149,6 +149,8 @@ export interface IndependentSource {
 }
 
 export interface AssemblyLayout {
+  subjectX?: number;
+  sourceAspect?: number;
   cameraSource?: IndependentSource;
   audioSource?: IndependentSource;
   layout: "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred";
