@@ -736,6 +736,28 @@ export function selectStrongestRepresentative(
   })[0]!;
 }
 
+function absorbMatchingCandidates(
+  members: HighlightIdentityCandidate[],
+  remaining: HighlightIdentityCandidate[],
+  reasons: DuplicateReason[],
+): void {
+  const pending = [...members];
+  while (pending.length) {
+    const current = pending.pop()!;
+    for (let i = remaining.length - 1; i >= 0; i -= 1) {
+      const other = remaining[i]!;
+      const match = matchHighlightIdentity(current, other);
+      if (!match.duplicate || !match.reason) {
+        continue;
+      }
+      members.push(other);
+      reasons.push(match.reason);
+      pending.push(other);
+      remaining.splice(i, 1);
+    }
+  }
+}
+
 export function consolidateHighlightCandidates(
   candidates: HighlightIdentityCandidate[],
 ): HighlightIdentityGroup[] {
@@ -745,18 +767,7 @@ export function consolidateHighlightCandidates(
     const seed = remaining.shift()!;
     const members = [seed];
     const reasons: DuplicateReason[] = [];
-    for (let i = remaining.length - 1; i >= 0; i -= 1) {
-      const other = remaining[i]!;
-      const match = members
-        .map((member) => matchHighlightIdentity(member, other))
-        .find((row) => row.duplicate);
-      if (!match?.duplicate || !match.reason) {
-        continue;
-      }
-      members.push(other);
-      reasons.push(match.reason);
-      remaining.splice(i, 1);
-    }
+    absorbMatchingCandidates(members, remaining, reasons);
     const representative = selectStrongestRepresentative(members);
     groups.push({
       identityId: representative.id,

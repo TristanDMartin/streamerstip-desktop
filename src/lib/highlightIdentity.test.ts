@@ -1532,6 +1532,142 @@ describe("highlight identity duplicate prevention", () => {
     expect(match.duplicate).toBe(false);
   });
 
+  it("keeps a distant copy in the group after an overlapping neighbor joins first", () => {
+    const core = [
+      "1020304050607080",
+      "2131415161718191",
+      "3242526272829303",
+      "435363738393a3b3",
+      "5464748494a4b4c4",
+      "65758595a5b5c5d5",
+      "768696a6b6c6d6e6",
+      "8797a7b7c7d7e7f7",
+      "98a8b8c8d8e8f808",
+      "a9b9c9d9e9f90919",
+      "bacbdcedfe0f1021",
+      "cbdcedfe0f102132",
+    ];
+    const neighborFrames = core.slice(0, 10);
+    const earlyFrames = core.slice(2, 12);
+    const shiftedFrames = [
+      ...core.slice(7, 12),
+      "d0e0f00112233445",
+      "e1f1021324354657",
+      "f203142536475869",
+      "031425364758697a",
+      "1425364758697a8b",
+    ];
+    const neighbor = candidate({
+      id: "unseen-neighbor-overlap",
+      startMs: 41_200,
+      endMs: 51_200,
+      title: "Canal walk",
+      transcript: "",
+      frameHashes: neighborFrames,
+    });
+    const early = candidate({
+      id: "unseen-copy-early",
+      startMs: 44_600,
+      endMs: 54_600,
+      title: "Canal walk",
+      transcript: "",
+      frameHashes: earlyFrames,
+    });
+    const late = candidate({
+      id: "unseen-copy-late",
+      startMs: 918_400,
+      endMs: 928_400,
+      title: "Canal walk",
+      transcript: "",
+      frameHashes: shiftedFrames,
+    });
+    expect(matchHighlightIdentity(neighbor, early).duplicate).toBe(true);
+    expect(matchHighlightIdentity(early, late).duplicate).toBe(true);
+    expect(matchHighlightIdentity(neighbor, late).duplicate).toBe(false);
+    const groups = consolidateHighlightCandidates([neighbor, early, late]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.memberIds.sort()).toEqual([
+      "unseen-copy-early",
+      "unseen-copy-late",
+      "unseen-neighbor-overlap",
+    ]);
+  });
+
+  it("reads session range hashes and keeps a distant copy with its overlapping neighbor", () => {
+    clearRangeEvidenceCache();
+    sessionStorage.clear();
+    const core = [
+      "1020304050607080",
+      "2131415161718191",
+      "3242526272829303",
+      "435363738393a3b3",
+      "5464748494a4b4c4",
+      "65758595a5b5c5d5",
+      "768696a6b6c6d6e6",
+      "8797a7b7c7d7e7f7",
+      "98a8b8c8d8e8f808",
+      "a9b9c9d9e9f90919",
+      "bacbdcedfe0f1021",
+      "cbdcedfe0f102132",
+    ];
+    const saved = {
+      ...project(
+        [
+          moment({
+            momentId: "unseen-session-neighbor",
+            startMs: 41_200,
+            endMs: 51_200,
+            category: "Needs Review",
+            quote: "Canal walk",
+            previewPath: null,
+          }),
+          moment({
+            momentId: "unseen-session-early",
+            startMs: 44_600,
+            endMs: 54_600,
+            quote: "Canal walk",
+            previewPath: null,
+          }),
+          moment({
+            momentId: "unseen-session-late",
+            startMs: 918_400,
+            endMs: 928_400,
+            quote: "Canal walk",
+            previewPath: null,
+            scores: { ...SCORES, hookStrength: 0.93, payoff: 0.91 },
+          }),
+        ],
+        "",
+      ),
+      projectId: "proj_unseen_session_group",
+    };
+    writeRangeEvidence(rangeEvidenceKey("media_1", 41_200, 51_200), {
+      frameHashes: core.slice(0, 10),
+    });
+    writeRangeEvidence(rangeEvidenceKey("media_1", 44_600, 54_600), {
+      frameHashes: core.slice(2, 12),
+    });
+    writeRangeEvidence(rangeEvidenceKey("media_1", 918_400, 928_400), {
+      frameHashes: [
+        ...core.slice(7, 12),
+        "d0e0f00112233445",
+        "e1f1021324354657",
+        "f203142536475869",
+        "031425364758697a",
+        "1425364758697a8b",
+      ],
+    });
+    const cards = galleryCardsFromProject(
+      saved,
+      readGalleryState("proj_unseen_session_group"),
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.momentId).toBe("unseen-session-late");
+    expect(JSON.stringify(saved.moments)).not.toContain("frameHashes");
+    clearRangeEvidenceCache();
+    sessionStorage.clear();
+  });
+
   it("keeps a short similar slice from clearing a visual conflict", () => {
     const slice = [
       "cccccccccccccccc",
