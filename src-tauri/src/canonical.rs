@@ -330,9 +330,9 @@ pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_tra
 /// Map scanner library rows into project moments.
 /// Recommended and Needs Review become moments; false-positive / Rejected stay library-only.
 /// Editorial version bounds (social preferred) become the moment window when present.
+/// Duplicate rows stay as separate moments. Canonical groups are copied after mapping.
 pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec<Moment> {
     let mut moments = Vec::new();
-    let mut mapped_rows = Vec::new();
     for row in rows {
         if !matches!(row.outcome.as_str(), "recommended" | "needs-review") {
             continue;
@@ -388,24 +388,182 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
                 standalone_context: confidence,
             },
         });
-        mapped_rows.push(row.clone());
     }
-    consolidate_mapped_moments(moments, &mapped_rows)
+    moments
 }
 
-fn consolidate_mapped_moments(
-    moments: Vec<Moment>,
-    rows: &[ScannerEncounter],
-) -> Vec<Moment> {
-    let kept = crate::highlight_identity::consolidate_encounters(rows);
-    let kept_ids: std::collections::HashSet<String> = kept
-        .iter()
-        .map(|row| format!("enc_{}", row.id))
-        .collect();
+pub fn desktop_moment_id(library_row_id: &str) -> String {
+    let id = library_row_id.trim();
+    if id.starts_with("enc_") {
+        id.to_string()
+    } else {
+        format!("enc_{id}")
+    }
+}
+
+fn moment_id_set(moments: &[Moment]) -> std::collections::HashSet<String> {
     moments
-        .into_iter()
-        .filter(|moment| kept_ids.contains(&moment.moment_id))
+        .iter()
+        .map(|moment| moment.moment_id.clone())
         .collect()
+}
+
+fn resolve_canonical_moment_id(
+    candidate_id: &str,
+    moment_ids: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let id = candidate_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    if moment_ids.contains(id) {
+        return Some(id.to_string());
+    }
+    let prefixed = desktop_moment_id(id);
+    if moment_ids.contains(&prefixed) {
+        return Some(prefixed);
+    }
+    None
+}
+
+/// Remap engine or library ids onto `enc_<libraryRowId>` and accept the payload
+/// only when every member exists on the mapped project moments.
+pub fn remap_canonical_highlights(
+    payload: &serde_json::Value,
+    moments: &[Moment],
+) -> Option<serde_json::Value> {
+    if payload.get("schemaVersion").and_then(|value| value.as_u64()) != Some(1) {
+        return None;
+    }
+    let groups = payload.get("groups")?.as_array()?;
+    if !moments.is_empty() && groups.is_empty() {
+        return None;
+    }
+    let moment_ids = moment_id_set(moments);
+    let mut seen = std::collections::HashSet::new();
+    let mut remapped_groups = Vec::new();
+    for group in groups {
+        let representative = group.get("representativeId")?.as_str()?;
+        let members = group.get("memberIds")?.as_array()?;
+        if members.is_empty() {
+            return None;
+        }
+        let mut member_ids = Vec::new();
+        for member in members {
+            let resolved = resolve_canonical_moment_id(member.as_str()?, &moment_ids)?;
+            if !seen.insert(resolved.clone()) {
+                return None;
+            }
+            member_ids.push(resolved);
+        }
+        let representative_id = resolve_canonical_moment_id(representative, &moment_ids)?;
+        if !member_ids.iter().any(|id| id == &representative_id) {
+            return None;
+        }
+        let mut next = group.clone();
+        if let Some(object) = next.as_object_mut() {
+            object.insert(
+                "representativeId".into(),
+                serde_json::Value::String(representative_id),
+            );
+            object.insert(
+                "memberIds".into(),
+                serde_json::Value::Array(
+                    member_ids
+                        .into_iter()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                ),
+            );
+        }
+        remapped_groups.push(next);
+    }
+    Some(serde_json::json!({
+        "schemaVersion": 1,
+        "groups": remapped_groups,
+    }))
+}
+
+fn read_canonical_highlights_file(path: &Path) -> Option<serde_json::Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    value.get("canonicalHighlights").cloned()
+}
+
+fn scanner_highlight_paths(scanner_work: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        scanner_work.join("local-intelligence.json"),
+        scanner_work.join("library-rows.json"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(scanner_work.join("jobs")) {
+        let mut job_dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        job_dirs.sort();
+        for dir in job_dirs {
+            candidates.push(dir.join("local-intelligence.json"));
+            candidates.push(dir.join("library-rows.json"));
+        }
+    }
+    candidates
+}
+
+fn payload_member_count(payload: &serde_json::Value) -> usize {
+    payload
+        .get("groups")
+        .and_then(|groups| groups.as_array())
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|group| {
+                    group
+                        .get("memberIds")
+                        .and_then(|members| members.as_array())
+                        .map(|members| members.len())
+                        .unwrap_or(0)
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// Remapped payload whose member ids all exist on the mapped moments.
+/// When several scanner manifests are valid, keep the one that covers more members.
+pub fn remapped_canonical_highlights_from_scanner_work(
+    scanner_work: &Path,
+    moments: &[Moment],
+) -> Option<serde_json::Value> {
+    let mut best: Option<serde_json::Value> = None;
+    let mut best_count = 0;
+    for path in scanner_highlight_paths(scanner_work) {
+        let Some(payload) = read_canonical_highlights_file(&path) else {
+            continue;
+        };
+        let Some(remapped) = remap_canonical_highlights(&payload, moments) else {
+            continue;
+        };
+        let count = payload_member_count(&remapped);
+        if best.is_none() || count > best_count {
+            best_count = count;
+            best = Some(remapped);
+        }
+    }
+    best
+}
+
+pub fn copy_canonical_highlights_after_mapping(
+    project: &mut crate::project::Project,
+    scanner_work: &Path,
+) {
+    let from_scanner =
+        remapped_canonical_highlights_from_scanner_work(scanner_work, &project.moments);
+    let from_project = project
+        .canonical_highlights
+        .as_ref()
+        .and_then(|payload| remap_canonical_highlights(payload, &project.moments));
+    project.canonical_highlights = from_scanner.or(from_project);
 }
 
 fn menu_or_loading_should_stay_library_only(row: &ScannerEncounter) -> bool {
@@ -808,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn distant_identical_footage_maps_to_one_moment() {
+    fn distant_identical_footage_keeps_every_mapped_moment() {
         let mut first = encounter("repeat-a", "recommended", 164.0, 174.0, None);
         first.title = Some("Door opens".into());
         first.description = Some("Door opens".into());
@@ -822,8 +980,126 @@ mod tests {
         second.confidence = Some(0.95);
         second.evidence_timeline = first.evidence_timeline.clone();
         let moments = moments_from_encounters("media_1", &[first, second]);
-        assert_eq!(moments.len(), 1);
-        assert_eq!(moments[0].moment_id, "enc_repeat-b");
+        let ids: Vec<_> = moments.iter().map(|moment| moment.moment_id.as_str()).collect();
+        assert_eq!(ids, vec!["enc_repeat-a", "enc_repeat-b"]);
+    }
+
+    fn write_scanner_highlights(
+        scanner_work: &Path,
+        job_id: &str,
+        payload: serde_json::Value,
+    ) {
+        let job = scanner_work.join("jobs").join(job_id);
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(
+            job.join("local-intelligence.json"),
+            serde_json::to_vec_pretty(&json!({
+                "sourcePath": "unseen.mp4",
+                "rows": [],
+                "canonicalHighlights": payload,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn valid_canonical_payload_survives_ingest_and_restart() {
+        let root = std::env::temp_dir().join(format!("tippy-canonical-{}", uuid::Uuid::new_v4()));
+        let store = crate::project::ProjectStore::new(root.clone()).unwrap();
+        let mut project = store.create_project("Canonical ingest", "owner_1").unwrap();
+        let media_id = "media_unseen";
+        let rows = vec![
+            encounter("keep", "recommended", 12.0, 20.0, None),
+            encounter("copy", "recommended", 48.0, 56.0, None),
+            encounter("other", "needs-review", 90.0, 98.0, None),
+            encounter("ignored", "false-positive", 110.0, 118.0, None),
+        ];
+        project.moments = moments_from_encounters(media_id, &rows);
+        project.exports.push(crate::project::ExportRecord {
+            export_id: "exp_kept".into(),
+            media_id: media_id.into(),
+            path: "exports/kept.mp4".into(),
+            created_at: "2026-12-18T00:00:00.000Z".into(),
+            sequence_id: String::new(),
+        });
+        let scanner_work = scanner_work_dir(&store.root, &project.project_id, media_id);
+        write_scanner_highlights(
+            &scanner_work,
+            "job-unseen",
+            json!({
+                "schemaVersion": 1,
+                "groups": [
+                    {
+                        "representativeId": "keep",
+                        "memberIds": ["keep", "copy"],
+                        "reasons": ["repeated-footage"],
+                    },
+                    {
+                        "representativeId": "other",
+                        "memberIds": ["other"],
+                    }
+                ]
+            }),
+        );
+        copy_canonical_highlights_after_mapping(&mut project, &scanner_work);
+        store.save_project(&project, true).unwrap();
+        let loaded = store.load_project(&project.project_id).unwrap();
+        let mapped_ids: Vec<_> = loaded
+            .moments
+            .iter()
+            .map(|moment| moment.moment_id.as_str())
+            .collect();
+        assert_eq!(mapped_ids, vec!["enc_keep", "enc_copy", "enc_other"]);
+        let payload = loaded.canonical_highlights.expect("saved payload");
+        assert_eq!(payload["schemaVersion"], 1);
+        assert_eq!(payload["groups"][0]["representativeId"], "enc_keep");
+        assert_eq!(
+            payload["groups"][0]["memberIds"],
+            json!(["enc_keep", "enc_copy"])
+        );
+        assert_eq!(payload["groups"][1]["memberIds"], json!(["enc_other"]));
+        assert_eq!(loaded.exports.len(), 1);
+        assert_eq!(loaded.exports[0].export_id, "exp_kept");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_canonical_member_falls_back_without_dropping_moments() {
+        let root = std::env::temp_dir().join(format!("tippy-canonical-miss-{}", uuid::Uuid::new_v4()));
+        let store = crate::project::ProjectStore::new(root.clone()).unwrap();
+        let mut project = store.create_project("Canonical fallback", "owner_1").unwrap();
+        let media_id = "media_unseen";
+        let rows = vec![
+            encounter("keep", "recommended", 12.0, 20.0, None),
+            encounter("copy", "recommended", 48.0, 56.0, None),
+        ];
+        project.moments = moments_from_encounters(media_id, &rows);
+        let scanner_work = scanner_work_dir(&store.root, &project.project_id, media_id);
+        write_scanner_highlights(
+            &scanner_work,
+            "job-unseen",
+            json!({
+                "schemaVersion": 1,
+                "groups": [
+                    {
+                        "representativeId": "keep",
+                        "memberIds": ["keep", "missing-member"],
+                    }
+                ]
+            }),
+        );
+        copy_canonical_highlights_after_mapping(&mut project, &scanner_work);
+        store.save_project(&project, true).unwrap();
+        let loaded = store.load_project(&project.project_id).unwrap();
+        let mapped_ids: Vec<_> = loaded
+            .moments
+            .iter()
+            .map(|moment| moment.moment_id.as_str())
+            .collect();
+        assert_eq!(mapped_ids, vec!["enc_keep", "enc_copy"]);
+        assert!(loaded.canonical_highlights.is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

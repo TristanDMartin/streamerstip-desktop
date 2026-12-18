@@ -2312,6 +2312,17 @@ fn finalize(
                     _ => None,
                 };
                 apply_execution(&mut project, &claimed.media_id, execution);
+                if claimed.job_type == "canonical_vod_job" {
+                    let scanner_work = crate::canonical::scanner_work_dir(
+                        store.root(),
+                        project_id,
+                        &claimed.media_id,
+                    );
+                    crate::canonical::copy_canonical_highlights_after_mapping(
+                        &mut project,
+                        &scanner_work,
+                    );
+                }
                 project.jobs[index].state = JobState::Completed;
                 project.jobs[index].progress = 1.0;
                 project.jobs[index].message = if result_line.is_empty() {
@@ -2872,6 +2883,7 @@ pub fn recover_canonical_moments(
     let mut project = store.load_project(project_id)?;
     project.moments.retain(|moment| moment.media_id != media_id);
     project.moments.extend(moments);
+    crate::canonical::copy_canonical_highlights_after_mapping(&mut project, &out_dir);
     // Mark failed canonical job completed-from-salvage so UI stops showing Failed.
     for job in project.jobs.iter_mut() {
         if job.media_id == media_id

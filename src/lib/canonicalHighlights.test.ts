@@ -7,7 +7,12 @@ import {
   readCanonicalHighlights,
 } from "./canonicalHighlights";
 import { consolidateProjectMoments } from "./highlightIdentity";
-import { galleryCardsFromProject, readGalleryState } from "./resultsGallery";
+import {
+  applyGalleryDecision,
+  galleryCardsFromProject,
+  readGalleryState,
+  writeGalleryState,
+} from "./resultsGallery";
 import { homeHighlightCountsFromProject } from "./creatorProjects";
 import { pendingHighlightSampleRanges } from "./useHighlightRangeEvidence";
 
@@ -134,5 +139,77 @@ describe("persisted canonical highlights", () => {
         (card) => card.momentId,
       ),
     ).toEqual(["enc_keep", "enc_copy", "enc_other"]);
+  });
+
+  it("keeps a valid saved payload after ingest and restart", () => {
+    const ingested = project({
+      canonicalHighlights: {
+        schemaVersion: 1,
+        groups: [
+          {
+            representativeId: "enc_keep",
+            memberIds: ["enc_keep", "enc_copy"],
+            reasons: ["repeated-footage"],
+          },
+          {
+            representativeId: "enc_other",
+            memberIds: ["enc_other"],
+          },
+        ],
+      },
+      exports: [
+        {
+          exportId: "exp_kept",
+          mediaId: "media_unseen",
+          path: "exports/kept.mp4",
+          createdAt: "2026-12-18T00:00:00.000Z",
+          sequenceId: "",
+        },
+      ],
+    });
+    writeGalleryState(
+      ingested.projectId,
+      applyGalleryDecision(readGalleryState(ingested.projectId), "enc_keep", "approved"),
+    );
+    const restarted = JSON.parse(JSON.stringify(ingested)) as Project;
+    expect(readGalleryState(restarted.projectId).decisions.enc_keep).toBe(
+      "approved",
+    );
+    expect(restarted.moments.map((item) => item.momentId)).toEqual([
+      "enc_keep",
+      "enc_copy",
+      "enc_other",
+    ]);
+    expect(readCanonicalHighlights(restarted)?.groups[0]?.memberIds).toEqual([
+      "enc_keep",
+      "enc_copy",
+    ]);
+    expect(hasPersistedCanonicalHighlights(restarted)).toBe(true);
+    expect(restarted.exports).toEqual(ingested.exports);
+    expect(pendingHighlightSampleRanges(restarted, {})).toEqual([]);
+  });
+
+  it("falls back when a member id is missing without dropping moments", () => {
+    const ingested = project({
+      canonicalHighlights: {
+        schemaVersion: 1,
+        groups: [
+          {
+            representativeId: "enc_keep",
+            memberIds: ["enc_keep", "enc_missing"],
+          },
+        ],
+      },
+    });
+    const restarted = JSON.parse(JSON.stringify(ingested)) as Project;
+    expect(restarted.moments).toHaveLength(ingested.moments.length);
+    expect(restarted.moments.map((item) => item.momentId)).toEqual(
+      ingested.moments.map((item) => item.momentId),
+    );
+    expect(readCanonicalHighlights(restarted)).toBeNull();
+    expect(groupsFromPersistedCanonicalHighlights(restarted)).toBeNull();
+    expect(consolidateProjectMoments(restarted)).toHaveLength(
+      restarted.moments.length,
+    );
   });
 });
