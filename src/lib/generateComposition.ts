@@ -12,6 +12,7 @@ import { layoutNeedsFacecam } from "./studioLayout";
 import {
   WEBCAM_MISSING_PROMPT,
   isGenericTopRightFallback,
+  reliableWebcamCrop,
   type WebcamGeometry,
 } from "./webcamGeometry";
 
@@ -82,6 +83,30 @@ export function recommendedGenerateLayout(input: {
     return "horizontal-full";
   }
   return input.hasReliableWebcam ? "floating-webcam" : "gameplay-only";
+}
+
+export type PortraitLayout = "floating" | "balanced" | "gameplay";
+
+export function resolvePortraitLayout(input: {
+  requested?: string | null;
+  facecam?: string | null;
+  geometry?: Pick<WebcamGeometry, "crop" | "confidence" | "source"> | null;
+}): PortraitLayout {
+  const crop = reliableWebcamCrop({
+    crop: input.facecam,
+    geometry: input.geometry,
+  });
+  const requested = canonicalScannerLayout(input.requested ?? "");
+  if (requested === "gameplay") {
+    return "gameplay";
+  }
+  if (requested === "balanced") {
+    return crop ? "balanced" : "gameplay";
+  }
+  if (requested === "floating") {
+    return crop ? "floating" : "gameplay";
+  }
+  return crop ? "floating" : "gameplay";
 }
 
 export function recommendedGenerateLayoutForDetection(input: {
@@ -194,10 +219,19 @@ export function prepareGenerate(input: {
       worker: DIRECTOR_ASSEMBLY_WORKER,
     };
   }
+  const facecam = input.settings.facecam.trim() || storedCrop;
+  const verticalLayout =
+    input.settings.layout === "full" || input.settings.layout === "blurred"
+      ? resolvePortraitLayout({
+          requested: input.settings.layout,
+          facecam,
+          geometry: input.storedGeometry,
+        })
+      : input.settings.layout;
   const settings: AssemblyLayout = {
     ...input.settings,
-    layout: input.orientation === "horizontal" ? "full" : input.settings.layout,
-    facecam: input.settings.facecam.trim() || storedCrop,
+    layout: input.orientation === "horizontal" ? "full" : verticalLayout,
+    facecam,
   };
   const spec = previewAndRenderSpec(settings);
   if (layoutNeedsFacecam(settings.layout) && !spec.webcam?.hasFacecam) {

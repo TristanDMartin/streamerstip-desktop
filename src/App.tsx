@@ -75,6 +75,8 @@ import {
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
+import { ResultsGalleryView } from "./views/ResultsGalleryView";
+import { shouldAutoOpenResultsGallery } from "./lib/resultsGallery";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { ApprovalsView } from "./views/ApprovalsView";
 // HomeView dashboard superseded: Home opens EditClipView studio workspace.
@@ -96,6 +98,7 @@ type Route =
   | { name: "project"; projectId: string }
   | { name: "capture" }
   | { name: "highlights" }
+  | { name: "results-gallery"; projectId: string }
   | { name: "review" }
   | { name: "planner" }
   | { name: "edit-clip" }
@@ -217,6 +220,11 @@ export function App() {
                 setError(err instanceof Error ? err.message : String(err));
               });
             }
+            if (current.name === "results-gallery") {
+              void refreshOpenProject(current.projectId).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err));
+              });
+            }
             // ED-017: Home/edit-clip studio must refresh while probe/preview jobs complete.
             if (
               (current.name === "home" || current.name === "edit-clip") &&
@@ -269,6 +277,9 @@ export function App() {
       if (current.name === "new-project" && current.projectId) {
         void refreshOpenProject(current.projectId);
       }
+      if (current.name === "results-gallery") {
+        void refreshOpenProject(current.projectId);
+      }
       if (
         (current.name === "home" || current.name === "edit-clip") &&
         projectIdRef.current
@@ -317,7 +328,7 @@ export function App() {
       } else if (allComplete && mediaOnly) {
         setRoute({ name: "home" });
       } else if (allComplete && opened.moments.length > 0) {
-        setRoute({ name: "new-project", phase: "complete", projectId: existingId });
+        setRoute({ name: "results-gallery", projectId: existingId });
       } else {
         setRoute(
           opened.moments.length > 0
@@ -374,6 +385,15 @@ export function App() {
         setRoute({ name: "home" });
         return;
       }
+      if (
+        shouldAutoOpenResultsGallery({
+          momentsCount: project.moments.length,
+          analysisComplete: true,
+        })
+      ) {
+        setRoute({ name: "results-gallery", projectId: project.projectId });
+        return;
+      }
       setRoute({ name: "new-project", phase: "complete", projectId: project.projectId });
     }
   }, [route, project, jobs]);
@@ -383,7 +403,13 @@ export function App() {
       if (detail === "home") setRoute({ name: "home" });
       if (detail === "projects") setRoute({ name: "projects" });
       if (detail === "capture") setRoute({ name: "capture" });
-      if (detail === "highlights") setRoute({ name: "highlights" });
+      if (detail === "highlights") {
+        if (projectIdRef.current) {
+          setRoute({ name: "results-gallery", projectId: projectIdRef.current });
+        } else {
+          setRoute({ name: "highlights" });
+        }
+      }
       if (detail === "review") setRoute({ name: "review" });
       if (detail === "planner") setRoute({ name: "planner" });
       if (detail === "edit-clip") setRoute({ name: "edit-clip" });
@@ -762,7 +788,8 @@ export function App() {
                   route.name === "library" &&
                   route.filter === "recordings") ||
                 (item.id === "capture" && route.name === "capture") ||
-                (item.id === "ai-highlights" && route.name === "highlights") ||
+                (item.id === "ai-highlights" &&
+                  (route.name === "highlights" || route.name === "results-gallery")) ||
                 (target.kind === "placeholder" &&
                   route.name === "placeholder" &&
                   route.id === target.id) ||
@@ -780,7 +807,13 @@ export function App() {
                     if (target.kind === "home") setRoute({ name: "home" });
                     if (target.kind === "projects") setRoute({ name: "projects" });
                     if (target.kind === "capture") setRoute({ name: "capture" });
-                    if (target.kind === "highlights") setRoute({ name: "highlights" });
+                    if (target.kind === "highlights") {
+                      if (project?.moments.length) {
+                        setRoute({ name: "results-gallery", projectId: project.projectId });
+                      } else {
+                        setRoute({ name: "highlights" });
+                      }
+                    }
                     if (target.kind === "review") setRoute({ name: "review" });
                     if (target.kind === "planner") setRoute({ name: "planner" });
                     if (target.kind === "settings") setRoute({ name: "settings" });
@@ -848,7 +881,13 @@ export function App() {
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
               onAskTippy={() => setRoute({ name: "tippy" })}
-              onReviewHighlights={() => setRoute({ name: "highlights" })}
+              onReviewHighlights={() => {
+                if (project?.moments.length) {
+                  setRoute({ name: "results-gallery", projectId: project.projectId });
+                  return;
+                }
+                setRoute({ name: "highlights" });
+              }}
             />
             <button
               type="button"
@@ -1128,7 +1167,13 @@ export function App() {
                 setProject(next);
                 await refreshWorkspace();
               }}
-              onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onOpenHighlights={() => {
+                if (project?.moments.length) {
+                  setRoute({ name: "results-gallery", projectId: project.projectId });
+                  return;
+                }
+                setRoute({ name: "highlights" });
+              }}
               onFindAiHighlights={async () => {
                 if (!project) return;
                 const media = project.media[project.media.length - 1];
@@ -1157,6 +1202,36 @@ export function App() {
               onOpenApprovals={() => setRoute({ name: "review" })}
               onConnectObs={() => setRoute({ name: "capture" })}
               onSelectProject={(projectId) => void openProcessingProject(projectId, "processing")}
+            />
+          ) : null}
+          {route.name === "results-gallery" && project ? (
+            <ResultsGalleryView
+              project={project}
+              previewOrigin={meta?.previewOrigin ?? ""}
+              dataDir={meta?.dataDir ?? ""}
+              engineIdentity={meta?.engineIdentity ?? null}
+              onRequestPreviewWindow={async (mediaId, startMs, prefetch) => {
+                const next = await requestPreviewWindow(
+                  project.projectId,
+                  mediaId,
+                  startMs,
+                  prefetch,
+                );
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onExportAssembly={async (orientation, settings, previewOnly) => {
+                const next = await exportAssembly(
+                  project.projectId,
+                  orientation,
+                  settings,
+                  previewOnly,
+                );
+                await refreshOpenProject(project.projectId);
+                await refreshWorkspace();
+                return next;
+              }}
+              onOpenStudio={() => setRoute({ name: "home" })}
             />
           ) : null}
           {route.name === "project" && project ? (

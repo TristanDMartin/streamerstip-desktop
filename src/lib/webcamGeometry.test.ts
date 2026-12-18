@@ -8,10 +8,34 @@ import {
   isGenericTopRightFallback,
   parsePercentRect,
   resolveWebcamGeometry,
+  reliableWebcamCrop,
   validStoredCrop,
 } from "./webcamGeometry";
 
 describe("webcamGeometry", () => {
+  it("treats high or medium stored geometry as reliable webcam crop", () => {
+    expect(
+      reliableWebcamCrop({
+        crop: "78,8,18,24",
+        geometry: {
+          crop: "78,8,18,24",
+          confidence: "high",
+          source: "detected",
+        },
+      }),
+    ).toBe("78,8,18,24");
+    expect(
+      reliableWebcamCrop({
+        crop: "78,8,18,24",
+        geometry: {
+          crop: "78,8,18,24",
+          confidence: "low",
+          source: "detected",
+        },
+      }),
+    ).toBeNull();
+  });
+
   it("rejects the generic top-right fallback box", () => {
     expect(isGenericTopRightFallback(GENERIC_TOP_RIGHT_CROP)).toBe(true);
     expect(isGenericTopRightFallback("70, 5, 28, 32")).toBe(true);
