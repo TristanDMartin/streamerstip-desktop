@@ -1,12 +1,12 @@
 ﻿# Checkpoint recovery: resume preserved Recovery 30min job from window 8 (lastCompletedIndex=7).
-# No re-import. No auto-retry of analysis. Auto-admit OFF. Frozen 8A60C7EB only.
+# No re-import. No auto-retry of analysis. Auto-admit OFF. Frozen 41E4A391 only.
 # Does not touch founder 5E656414 / tippy28 / vertical pins.
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $freeze = Join-Path $desktop 'src-tauri\target-unified-longform-recovery-cc9c\frozen-candidate'
 $exe = Join-Path $freeze 'tippy-studio-longform-candidate.exe'
 $pinRoot = 'E:\streamerstipReact-longform-resume-pin-fc63404b'
-$expectedExeSha = '8A60C7EB85740D972C445992F0C76E5967CB42AB25F845FD75266C39572DC64E'
+$expectedExeSha = '41E4A391848C4C186AD431820958776519A64D29F1D3A2646F4AD13E4CBAF67A'
 $expectedEngine = 'fc63404b02ef572bdd672b74f0adc5ea71c2006d'
 $procName = 'tippy-studio-longform-candidate'
 $expectedLastCompleted = 7
