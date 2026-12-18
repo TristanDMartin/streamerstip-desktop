@@ -22,6 +22,10 @@ export function HighlightRangeSampler({
   onFailed: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const onReadyRef = useRef(onReady);
+  const onFailedRef = useRef(onFailed);
+  onReadyRef.current = onReady;
+  onFailedRef.current = onFailed;
   const rawCandidates = seekSecs.filter((value) => Number.isFinite(value));
   const candidates =
     rangeStartSec != null && rangeEndSec != null
@@ -31,7 +35,7 @@ export function HighlightRangeSampler({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !src || !candidates.length) {
-      onFailed();
+      onFailedRef.current();
       return;
     }
     let cancelled = false;
@@ -60,17 +64,17 @@ export function HighlightRangeSampler({
       const duration = Number.isFinite(video.duration) ? video.duration : 0;
       const target = candidates[index] ?? 0;
       if (!duration || target < 0 || target > duration - 0.05) {
-        onFailed();
+        onFailedRef.current();
         return;
       }
       video.currentTime = target;
     };
     const finish = () => {
       if (hashes.length) {
-        onReady(hashes);
+        onReadyRef.current(hashes);
         return;
       }
-      onFailed();
+      onFailedRef.current();
     };
     const onSeeked = () => {
       const hash = paint();
@@ -86,7 +90,7 @@ export function HighlightRangeSampler({
     };
     const onError = () => {
       if (!cancelled) {
-        onFailed();
+        onFailedRef.current();
       }
     };
     video.addEventListener("seeked", onSeeked);
@@ -101,7 +105,7 @@ export function HighlightRangeSampler({
       video.removeEventListener("error", onError);
       video.removeAttribute("src");
     };
-  }, [candidates.join(","), onFailed, onReady, rangeEndSec, rangeStartSec, src]);
+  }, [candidates.join(","), rangeEndSec, rangeStartSec, src]);
 
   return (
     <video

@@ -35,6 +35,8 @@ export function GalleryStillCapture({
   onReady: (dataUrl: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
   const rawCandidates = (seekSecs?.length ? seekSecs : [seekSec ?? 0]).filter(
     (value) => Number.isFinite(value),
   );
@@ -94,7 +96,7 @@ export function GalleryStillCapture({
           return;
         }
         if (bestUrl) {
-          onReady(bestUrl);
+          onReadyRef.current(bestUrl);
         }
         return;
       }
@@ -112,7 +114,7 @@ export function GalleryStillCapture({
         return;
       }
       if (bestUrl) {
-        onReady(bestUrl);
+        onReadyRef.current(bestUrl);
       }
     };
     video.addEventListener("seeked", onSeeked);
@@ -134,7 +136,6 @@ export function GalleryStillCapture({
     layout.facecam,
     layout.gameplay,
     layout.layout,
-    onReady,
     rangeEndSec,
     rangeStartSec,
     src,

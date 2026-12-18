@@ -132,6 +132,7 @@ describe("ResultsGalleryView", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     localStorage.clear();
     sessionStorage.clear();
@@ -381,6 +382,61 @@ describe("ResultsGalleryView", () => {
       "full",
     );
     expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Floating Webcam");
+  });
+
+  it("retries a missing covering preview window instead of stalling", async () => {
+    vi.useFakeTimers();
+    const project = galleryProject();
+    project.media[0]!.probe = {
+      durationMs: 3_600_000,
+      width: 1920,
+      height: 1080,
+      frameRate: 60,
+      videoCodec: "h264",
+      audioCodec: "aac",
+      sizeBytes: 9_000_000_000,
+    };
+    project.media[0]!.sourceBytes = 9_000_000_000;
+    project.moments[0]!.startMs = 48_250;
+    project.moments[0]!.endMs = 57_750;
+    const onRequestPreviewWindow = vi.fn(async () => undefined);
+    render(
+      <ResultsGalleryView
+        project={project}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onRequestPreviewWindow={onRequestPreviewWindow}
+        onExportAssembly={async () => project}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
+    await vi.waitFor(() => {
+      expect(onRequestPreviewWindow).toHaveBeenCalled();
+    });
+    const firstCalls = onRequestPreviewWindow.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1200);
+    await vi.waitFor(() => {
+      expect(onRequestPreviewWindow.mock.calls.length).toBeGreaterThan(firstCalls);
+    });
+    vi.useRealTimers();
+  });
+
+  it("does not remount still capture when the parent re-renders", () => {
+    const view = renderGallery();
+    const load = HTMLMediaElement.prototype.load as unknown as {
+      mock: { calls: unknown[] };
+    };
+    const firstLoads = load.mock.calls.length;
+    expect(firstLoads).toBeGreaterThan(0);
+    view.rerender(
+      <ResultsGalleryView
+        project={galleryProject()}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onExportAssembly={async () => galleryProject()}
+      />,
+    );
+    expect(load.mock.calls.length).toBe(firstLoads);
   });
 
   it("browses vertical and horizontal playable clips", () => {

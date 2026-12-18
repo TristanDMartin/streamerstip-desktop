@@ -9,6 +9,7 @@ import { isCreatorClipTitle } from "./highlightClassification";
 import {
   audioSignatureFromWaveform,
   rangeEvidenceKey,
+  readRangeEvidence,
 } from "./highlightFrameEvidence";
 
 export const NEAR_WINDOW_MS = 350;
@@ -17,6 +18,8 @@ export const DURATION_SIMILARITY = 0.82;
 export const TRANSCRIPT_SIMILARITY = 0.72;
 export const FRAME_SEQUENCE_SIMILARITY = 0.9;
 export const MOTION_SIMILARITY = 0.75;
+export const SHIFTED_FRAME_FLOOR = 0.85;
+export const MIN_SHIFT_OVERLAP = 4;
 export const EMBEDDING_SIMILARITY = 0.92;
 export const TITLE_SIMILARITY = 0.34;
 export const STATIC_MOTION = 0.08;
@@ -290,7 +293,7 @@ export function visualConflict(
   const leftFrames = visualSequence(left);
   const rightFrames = visualSequence(right);
   if (leftFrames?.length && rightFrames?.length) {
-    return orderedSequenceSimilarity(leftFrames, rightFrames) < 0.55;
+    return bestSequenceSimilarity(leftFrames, rightFrames) < 0.55;
   }
   const embeddings = embeddingSimilarity(left.visualEmbedding, right.visualEmbedding);
   if (left.visualEmbedding?.length && right.visualEmbedding?.length) {
@@ -366,9 +369,7 @@ function distinctCreatorEvents(left: HighlightIdentityCandidate, right: Highligh
   if (titleSimilarity(left, right) >= TITLE_SIMILARITY) {
     return false;
   }
-  const frames = orderedSequenceSimilarity(visualSequence(left), visualSequence(right));
-  const motion = motionSimilarity(visualSequence(left), visualSequence(right));
-  if (frames >= FRAME_SEQUENCE_SIMILARITY && motion >= MOTION_SIMILARITY) {
+  if (sequenceVisualMatch(visualSequence(left), visualSequence(right))) {
     return false;
   }
   return true;
@@ -393,15 +394,104 @@ function audioMatch(left: HighlightIdentityCandidate, right: HighlightIdentityCa
   return Boolean(a) && a === b;
 }
 
+function minPairSimilarity(
+  left: string[],
+  right: string[],
+): number {
+  const length = Math.min(left.length, right.length);
+  if (!length) {
+    return 0;
+  }
+  let lowest = 1;
+  for (let i = 0; i < length; i += 1) {
+    lowest = Math.min(lowest, hammingRatio(left[i]!, right[i]!));
+  }
+  return lowest;
+}
+
+function shiftedSequenceSlices(
+  left: string[],
+  right: string[],
+  offset: number,
+): { left: string[]; right: string[] } | null {
+  const minLen = Math.min(left.length, right.length);
+  if (minLen < MIN_SHIFT_OVERLAP) {
+    return null;
+  }
+  const leftSlice = offset > 0 ? left.slice(offset) : left;
+  const rightSlice = offset > 0 ? right : right.slice(-offset);
+  const overlap = Math.min(leftSlice.length, rightSlice.length);
+  if (overlap < Math.max(MIN_SHIFT_OVERLAP, minLen - 1)) {
+    return null;
+  }
+  return {
+    left: leftSlice.slice(0, overlap),
+    right: rightSlice.slice(0, overlap),
+  };
+}
+
+function shiftedSequenceMatch(
+  left: string[] | null | undefined,
+  right: string[] | null | undefined,
+): boolean {
+  if (!left?.length || !right?.length) {
+    return false;
+  }
+  for (const offset of [-1, 1]) {
+    const slices = shiftedSequenceSlices(left, right, offset);
+    if (!slices) {
+      continue;
+    }
+    const frames = orderedSequenceSimilarity(slices.left, slices.right);
+    const motion = motionSimilarity(slices.left, slices.right);
+    if (
+      frames >= FRAME_SEQUENCE_SIMILARITY &&
+      motion >= MOTION_SIMILARITY &&
+      minPairSimilarity(slices.left, slices.right) >= SHIFTED_FRAME_FLOOR
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sequenceVisualMatch(
+  left: string[] | null | undefined,
+  right: string[] | null | undefined,
+): boolean {
+  if (!left?.length || !right?.length) {
+    return false;
+  }
+  const frames = orderedSequenceSimilarity(left, right);
+  const motion = motionSimilarity(left, right);
+  if (frames >= FRAME_SEQUENCE_SIMILARITY && motion >= MOTION_SIMILARITY) {
+    return true;
+  }
+  return shiftedSequenceMatch(left, right);
+}
+
+function bestSequenceSimilarity(
+  left: string[],
+  right: string[],
+): number {
+  let best = orderedSequenceSimilarity(left, right);
+  for (const offset of [-1, 1]) {
+    const slices = shiftedSequenceSlices(left, right, offset);
+    if (!slices) {
+      continue;
+    }
+    best = Math.max(best, orderedSequenceSimilarity(slices.left, slices.right));
+  }
+  return best;
+}
+
 function orderedMotionMatch(
   left: HighlightIdentityCandidate,
   right: HighlightIdentityCandidate,
 ): boolean {
   const leftFrames = visualSequence(left);
   const rightFrames = visualSequence(right);
-  const frames = orderedSequenceSimilarity(leftFrames, rightFrames);
-  const motion = motionSimilarity(leftFrames, rightFrames);
-  if (frames < FRAME_SEQUENCE_SIMILARITY || motion < MOTION_SIMILARITY) {
+  if (!sequenceVisualMatch(leftFrames, rightFrames)) {
     return false;
   }
   if (staticSequence(leftFrames) && staticSequence(rightFrames)) {
@@ -489,6 +579,12 @@ export function matchHighlightIdentity(
     const union = durationMs(left) + durationMs(right) - shared;
     const iou = union > 0 ? shared / union : 0;
     if ((contained || iou >= 0.72) && overlappingContent(left, right, contained)) {
+      return { duplicate: true, reason: "overlapping-window" };
+    }
+    if (
+      orderedMotionMatch(left, right) &&
+      !distinctCreatorEvents(left, right)
+    ) {
       return { duplicate: true, reason: "overlapping-window" };
     }
     return { duplicate: false, reason: null };
@@ -654,10 +750,8 @@ function sampledEvidence(
   moment: Moment,
   rangeEvidence: RangeEvidenceMap | undefined,
 ): HighlightIdentityEvidence | undefined {
-  if (!rangeEvidence) {
-    return undefined;
-  }
-  return rangeEvidence[rangeEvidenceKey(moment.mediaId, moment.startMs, moment.endMs)];
+  const key = rangeEvidenceKey(moment.mediaId, moment.startMs, moment.endMs);
+  return rangeEvidence?.[key] ?? readRangeEvidence(key) ?? undefined;
 }
 
 function mediaAudioSignature(

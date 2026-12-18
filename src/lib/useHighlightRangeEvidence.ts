@@ -113,6 +113,9 @@ export function useHighlightRangeEvidence(
       }) ?? null
     );
   }, [evidence, project, skipped]);
+  useEffect(() => {
+    setWindowRetry(0);
+  }, [pending?.key]);
   const media =
     project?.media.find((item) => item.mediaId === pending?.mediaId) ??
     project?.media[0] ??
@@ -153,12 +156,25 @@ export function useHighlightRangeEvidence(
     ) {
       return;
     }
-    void onRequestPreviewWindow(media.mediaId, pending.startMs, true).catch(
-      () => {
-        skipSample(pending.key);
-        setWindowRetry((current) => current + 1);
-      },
-    );
+    if (windowRetry >= 8) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onRequestPreviewWindow(media.mediaId, pending.startMs, true)
+        .catch(() => {
+          skipSample(pending.key);
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setWindowRetry((current) => current + 1);
+          }
+        });
+    }, windowRetry === 0 ? 0 : 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     media,
     onRequestPreviewWindow,

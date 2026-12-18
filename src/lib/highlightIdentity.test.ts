@@ -17,6 +17,11 @@ import {
 } from "./highlightIdentity";
 import { galleryThumbnailCacheKey } from "./galleryThumbnails";
 import {
+  clearRangeEvidenceCache,
+  rangeEvidenceKey,
+  writeRangeEvidence,
+} from "./highlightFrameEvidence";
+import {
   applyGalleryDecision,
   galleryCardsFromProject,
   persistGalleryEdit,
@@ -1082,6 +1087,191 @@ describe("highlight identity duplicate prevention", () => {
     const elapsed = performance.now() - started;
     expect(groups).toHaveLength(240);
     expect(elapsed).toBeLessThan(250);
+  });
+
+  it("uses session range hashes at read time without rewriting saved evidence", () => {
+    clearRangeEvidenceCache();
+    sessionStorage.clear();
+    const frames = [
+      "aa11bb22cc33dd44",
+      "bb22cc33dd44ee55",
+      "cc33dd44ee55ff66",
+      "dd44ee55ff667788",
+      "ee55ff6677889900",
+    ];
+    const saved = {
+      ...project(
+        [
+          moment({
+            momentId: "unseen-session-early",
+            startMs: 27_400,
+            endMs: 36_900,
+            quote: "Ridge hold",
+            previewPath: null,
+            scores: { ...SCORES, hookStrength: 0.41, payoff: 0.4 },
+          }),
+          moment({
+            momentId: "unseen-session-late",
+            startMs: 812_200,
+            endMs: 821_700,
+            quote: "Ridge hold",
+            previewPath: null,
+            scores: { ...SCORES, hookStrength: 0.93, payoff: 0.91 },
+          }),
+        ],
+        "",
+      ),
+      projectId: "proj_unseen_session",
+    };
+    writeRangeEvidence(
+      rangeEvidenceKey("media_1", 27_400, 36_900),
+      { frameHashes: frames },
+    );
+    writeRangeEvidence(
+      rangeEvidenceKey("media_1", 812_200, 821_700),
+      { frameHashes: frames },
+    );
+    const cards = galleryCardsFromProject(
+      saved,
+      readGalleryState("proj_unseen_session"),
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.momentId).toBe("unseen-session-late");
+    expect(JSON.stringify(saved.moments)).not.toContain("frameHashes");
+    expect(saved.moments).toHaveLength(2);
+    clearRangeEvidenceCache();
+    sessionStorage.clear();
+  });
+
+  it("keeps unseen distant ranges separate when ordered hashes differ", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-diff-a",
+        startMs: 19_800,
+        endMs: 29_200,
+        title: "Canal jump",
+        transcript: "",
+        frameHashes: [
+          "0102030405060708",
+          "1112131415161718",
+          "2122232425262728",
+          "3132333435363738",
+          "4142434445464748",
+        ],
+      }),
+      candidate({
+        id: "unseen-diff-b",
+        startMs: 640_100,
+        endMs: 649_500,
+        title: "Canal jump",
+        transcript: "",
+        frameHashes: [
+          "f0e0d0c0b0a09080",
+          "e1d1c1b1a1918171",
+          "d2c2b2a292827262",
+          "c3b3a39383736353",
+          "b4a4948474645444",
+        ],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("consolidates distant repeats when a one-sample boundary shift still matches", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-shift-a",
+        startMs: 33_150,
+        endMs: 42_650,
+        title: "Vault rush",
+        transcript: "",
+        frameHashes: [
+          "a1b2c3d4e5f60718",
+          "91a0b8c7d6e5f403",
+          "0f1e2d3c4b5a6978",
+          "13579bdf2468ace0",
+          "fedcba9876543210",
+        ],
+      }),
+      candidate({
+        id: "unseen-shift-b",
+        startMs: 905_400,
+        endMs: 914_900,
+        title: "Vault rush",
+        transcript: "",
+        frameHashes: [
+          "91a0b8c7d6e5f403",
+          "0f1e2d3c4b5a6978",
+          "13579bdf2468ace0",
+          "fedcba9876543210",
+          "0a1b2c3d4e5f6789",
+        ],
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
+  });
+
+  it("does not collapse similar scenery that only shares a repeated tail", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-scenery-a",
+        startMs: 48_200,
+        endMs: 57_700,
+        title: "Hall turn",
+        transcript: "",
+        frameHashes: [
+          "1111000011110000",
+          "2222000022220000",
+          "aaaaaaaaaaaaaaaa",
+          "aaaaaaaaaaaaaaab",
+          "aaaaaaaaaaaaaaac",
+        ],
+      }),
+      candidate({
+        id: "unseen-scenery-b",
+        startMs: 771_050,
+        endMs: 780_550,
+        title: "Hall turn",
+        transcript: "",
+        frameHashes: [
+          "ffff0000ffff0000",
+          "aaaaaaaaaaaaaaaa",
+          "aaaaaaaaaaaaaaab",
+          "aaaaaaaaaaaaaaac",
+          "0000ffff0000ffff",
+        ],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("consolidates overlapping unseen footage with slightly different boundaries", () => {
+    const frames = [
+      "aa11bb22cc33dd44",
+      "bb22cc33dd44ee55",
+      "cc33dd44ee55ff66",
+      "dd44ee55ff667788",
+      "ee55ff6677889900",
+    ];
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-overlap-a",
+        startMs: 72_000,
+        endMs: 82_000,
+        title: "Dock clear",
+        transcript: "",
+        frameHashes: frames,
+      }),
+      candidate({
+        id: "unseen-overlap-b",
+        startMs: 74_200,
+        endMs: 84_200,
+        title: "Dock clear",
+        transcript: "",
+        frameHashes: frames,
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "overlapping-window" });
   });
 
   it("keeps fixture names and expected counts out of production identity logic", async () => {

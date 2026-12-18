@@ -1,5 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   GALLERY_THUMBNAIL_PREP_LABEL,
@@ -58,7 +58,13 @@ export function ClipStillThumb({
   const [captured, setCaptured] = useState(
     () => readCachedGalleryStill(cacheKey) ?? "",
   );
-  const ready = captured || uniqueStill;
+  useEffect(() => {
+    const cached = readCachedGalleryStill(cacheKey);
+    if (cached) {
+      setCaptured(cached);
+    }
+  }, [cacheKey]);
+  const ready = captured || uniqueStill || readCachedGalleryStill(cacheKey) || "";
   if (ready) {
     return (
       <img

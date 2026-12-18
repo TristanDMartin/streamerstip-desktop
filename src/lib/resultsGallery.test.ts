@@ -373,6 +373,57 @@ describe("results gallery composition and playback bounds", () => {
     expect(second.sourcePath).not.toBe(first.sourcePath);
   });
 
+  it("asks for a covering window again after the previous window is evicted", () => {
+    const heavy = media({
+      previewPath: "C:\\data\\preview_window_v2_18400.mp4",
+      previewWindowStartMs: 18_400,
+      previewWindows: [
+        {
+          windowStartMs: 18_400,
+          path: "C:\\data\\preview_window_v2_18400.mp4",
+        },
+      ],
+      probe: {
+        durationMs: 3_600_000,
+        width: 1920,
+        height: 1080,
+        frameRate: 60,
+        videoCodec: "h264",
+        audioCodec: "aac",
+        sizeBytes: 9_000_000_000,
+      },
+      sourceBytes: 9_000_000_000,
+    });
+    const covered = resolveGalleryPlayback({
+      media: heavy,
+      startMs: 18_400,
+      endMs: 27_900,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    const evicted = resolveGalleryPlayback({
+      media: {
+        ...heavy,
+        previewPath: "C:\\data\\preview_window_v2_91000.mp4",
+        previewWindowStartMs: 91_000,
+        previewWindows: [
+          {
+            windowStartMs: 91_000,
+            path: "C:\\data\\preview_window_v2_91000.mp4",
+          },
+        ],
+      },
+      startMs: 18_400,
+      endMs: 27_900,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    expect(covered.needsPreviewWindow).toBe(false);
+    expect(evicted.needsPreviewWindow).toBe(true);
+    expect(evicted.src).toBe("");
+  });
+
+
   it("keeps still cache keys distinct for two cards on the same recording", () => {
     const left = galleryThumbnailCacheKey({
       projectId: "proj_unseen",

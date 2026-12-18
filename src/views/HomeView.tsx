@@ -19,6 +19,7 @@ import { formatWhen } from "../lib/format";
 import {
   gallerySeekCandidatesSec,
   galleryThumbnailCacheKey,
+  readCachedGalleryStill,
 } from "../lib/galleryThumbnails";
 import { isJobActive, summarizeProjectJobs } from "../lib/processingStages";
 import {
@@ -304,8 +305,28 @@ function HomeRecentClips({
   onOpenHighlights: () => void;
 }) {
   const [capturedIds, setCapturedIds] = useState<string[]>([]);
+  const [previewRetry, setPreviewRetry] = useState(0);
   const captureCard =
-    galleryCards.find((card) => !capturedIds.includes(card.momentId)) ?? null;
+    galleryCards.find((card) => {
+      if (capturedIds.includes(card.momentId)) {
+        return false;
+      }
+      const layout = galleryAssemblyLayout(card.edit, media, "vertical");
+      const cached = readCachedGalleryStill(
+        galleryThumbnailCacheKey({
+          projectId: project?.projectId ?? "home",
+          momentId: card.momentId,
+          aspect: "vertical",
+          startMs: card.startMs,
+          endMs: card.endMs,
+          layout: layout.layout,
+        }),
+      );
+      return !cached;
+    }) ?? null;
+  useEffect(() => {
+    setPreviewRetry(0);
+  }, [captureCard?.momentId]);
   const playback =
     media && captureCard
       ? resolveGalleryPlayback({
@@ -326,12 +347,29 @@ function HomeRecentClips({
     ) {
       return;
     }
-    void onRequestPreviewWindow(media.mediaId, captureCard.startMs, true);
+    if (previewRetry >= 8) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onRequestPreviewWindow(media.mediaId, captureCard.startMs, true).finally(
+        () => {
+          if (!cancelled) {
+            setPreviewRetry((current) => current + 1);
+          }
+        },
+      );
+    }, previewRetry === 0 ? 0 : 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     captureCard,
     media,
     onRequestPreviewWindow,
     playback?.needsPreviewWindow,
+    previewRetry,
   ]);
 
   const sharedStill =

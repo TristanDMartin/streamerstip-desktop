@@ -220,6 +220,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
   const pageSize = 24;
   const [page, setPage] = useState(0);
   const [capturedIds, setCapturedIds] = useState<string[]>([]);
+  const [previewRetry, setPreviewRetry] = useState(0);
   const [preview, setPreview] = useState<{ id: string; seek?: number } | null>(null);
   const pages = Math.max(1, Math.ceil((highlights ? items.length : clipGroups.length) / pageSize));
   const current = Math.min(page, pages - 1);
@@ -271,6 +272,9 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
           dataDir,
         })
       : null;
+  useEffect(() => {
+    setPreviewRetry(0);
+  }, [captureItem?.id]);
 
   useEffect(() => {
     if (
@@ -281,13 +285,30 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     ) {
       return;
     }
-    void onRequestPreviewWindow(captureMedia.mediaId, captureStartMs, true);
+    if (previewRetry >= 8) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onRequestPreviewWindow(captureMedia.mediaId, captureStartMs, true).finally(
+        () => {
+          if (!cancelled) {
+            setPreviewRetry((current) => current + 1);
+          }
+        },
+      );
+    }, previewRetry === 0 ? 0 : 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     captureItem?.id,
     captureMedia?.mediaId,
     capturePlayback?.needsPreviewWindow,
     captureStartMs,
     onRequestPreviewWindow,
+    previewRetry,
   ]);
 
   async function consolidateDuplicateHighlights() {

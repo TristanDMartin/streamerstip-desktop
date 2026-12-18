@@ -117,6 +117,8 @@ export function ResultsGalleryView({
   const [undoEdits, setUndoEdits] = useState<GalleryCardEdit[]>([]);
   const [redoEdits, setRedoEdits] = useState<GalleryCardEdit[]>([]);
   const [playheadMs, setPlayheadMs] = useState(0);
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const [captureRetry, setCaptureRetry] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stills, setStills] = useState<Record<string, string>>({});
@@ -304,15 +306,63 @@ export function ResultsGalleryView({
     },
     [],
   );
+  const rememberStillForCapture = useCallback(
+    (dataUrl: string) => {
+      if (!captureCard) {
+        return;
+      }
+      rememberStill(
+        galleryThumbnailCacheKey({
+          projectId: project.projectId,
+          momentId: captureCard.momentId,
+          aspect,
+          startMs: captureCard.startMs,
+          endMs: captureCard.endMs,
+          layout: galleryAssemblyLayout(captureCard.edit, media, aspect).layout,
+        }),
+        dataUrl,
+      );
+    },
+    [aspect, captureCard, media, project.projectId, rememberStill],
+  );
+
+  useEffect(() => {
+    setPreviewRetry(0);
+  }, [activeCard?.momentId]);
+  useEffect(() => {
+    setCaptureRetry(0);
+  }, [captureCard?.momentId]);
 
   useEffect(() => {
     if (!activeCard || !media || !onRequestPreviewWindow || !playback?.needsPreviewWindow) {
       return;
     }
-    void onRequestPreviewWindow(media.mediaId, activeCard.startMs).catch((err: unknown) => {
-      setNote(err instanceof Error ? err.message : String(err));
-    });
-  }, [activeCard, media, onRequestPreviewWindow, playback?.needsPreviewWindow]);
+    if (previewRetry >= 8) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onRequestPreviewWindow(media.mediaId, activeCard.startMs)
+        .catch((err: unknown) => {
+          setNote(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setPreviewRetry((current) => current + 1);
+          }
+        });
+    }, previewRetry === 0 ? 0 : 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeCard,
+    media,
+    onRequestPreviewWindow,
+    playback?.needsPreviewWindow,
+    previewRetry,
+  ]);
 
   useEffect(() => {
     if (
@@ -323,16 +373,33 @@ export function ResultsGalleryView({
     ) {
       return;
     }
-    void onRequestPreviewWindow(
-      media.mediaId,
-      captureCard.startMs,
-      true,
-    ).catch(() => {
-      // Capture stays in Preparing preview when a window cannot be admitted.
-    });
+    if (captureRetry >= 8) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onRequestPreviewWindow(
+        media.mediaId,
+        captureCard.startMs,
+        true,
+      )
+        .catch(() => {
+          // Capture stays in Preparing preview when a window cannot be admitted.
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setCaptureRetry((current) => current + 1);
+          }
+        });
+    }, captureRetry === 0 ? 0 : 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     captureCard,
     capturePlayback?.needsPreviewWindow,
+    captureRetry,
     media,
     onRequestPreviewWindow,
   ]);
@@ -917,19 +984,7 @@ export function ResultsGalleryView({
           rangeEndSec={capturePlayback.range.endSec}
           layout={galleryAssemblyLayout(captureCard.edit, media, aspect)}
           aspect={aspect}
-          onReady={(dataUrl) => {
-            rememberStill(
-              galleryThumbnailCacheKey({
-                projectId: project.projectId,
-                momentId: captureCard.momentId,
-                aspect,
-                startMs: captureCard.startMs,
-                endMs: captureCard.endMs,
-                layout: galleryAssemblyLayout(captureCard.edit, media, aspect).layout,
-              }),
-              dataUrl,
-            );
-          }}
+          onReady={rememberStillForCapture}
         />
       ) : null}
       <span hidden data-testid="gallery-active-player-count">
