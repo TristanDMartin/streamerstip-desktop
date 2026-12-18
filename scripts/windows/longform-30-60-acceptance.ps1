@@ -341,23 +341,29 @@ function Get-ProjectSnapshot([string]$data) {
   return [pscustomobject]@{ path = $projPath; project = $proj; jobs = $jobs; moments = $moments; media = $media }
 }
 function Get-Checkpoint([string]$data) {
+  # Engine tip writes longform-checkpoint.json / longform-stage.json (not always checkpoint.json).
   $hits = @(Get-ChildItem -Path $data -Recurse -Filter 'checkpoint.json' -ErrorAction SilentlyContinue)
+  $hits += @(Get-ChildItem -Path $data -Recurse -Filter 'longform-checkpoint.json' -ErrorAction SilentlyContinue)
+  $hits += @(Get-ChildItem -Path $data -Recurse -Filter 'longform-stage.json' -ErrorAction SilentlyContinue)
+  $best = $null
   foreach ($f in $hits) {
     try {
       $j = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json
-      if ($null -ne $j.lastCompletedIndex -or $j.status) {
-        return [pscustomobject]@{
-          path = $f.FullName
-          status = $j.status
-          lastCompletedIndex = $j.lastCompletedIndex
-          windowCount = $j.windowCount
-          windowsComplete = $j.windowsComplete
-          raw = $j
-        }
+      if ($null -eq $j.lastCompletedIndex -and -not $j.status) { continue }
+      $candidate = [pscustomobject]@{
+        path = $f.FullName
+        status = $j.status
+        lastCompletedIndex = $j.lastCompletedIndex
+        windowCount = $j.windowCount
+        windowsComplete = $j.windowsComplete
+        raw = $j
+      }
+      if (-not $best -or [int]$candidate.lastCompletedIndex -gt [int]$best.lastCompletedIndex) {
+        $best = $candidate
       }
     } catch {}
   }
-  return $null
+  return $best
 }
 function Get-WindowArtifactMtimes([string]$data) {
   $map = @{}
