@@ -247,7 +247,7 @@ mod tests {
         cancelled.message = "Cancelled".into();
         assert!(mark_resumed_from_user_cancel(&mut cancelled, true));
         assert_eq!(cancelled.state, JobState::Queued);
-        assert!((cancelled.progress - 0.45).abs() < f32::EPSILON);
+        assert!((cancelled.progress - 0.45).abs() < f64::EPSILON);
         assert!(cancelled.message.contains("checkpoint"));
         assert!(!mark_resumed_from_user_cancel(
             &mut bare_job(JobState::Paused),
