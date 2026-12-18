@@ -1408,6 +1408,49 @@ describe("highlight identity duplicate prevention", () => {
     expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
   });
 
+  it("consolidates a phase cut that ends and starts on the same hold", () => {
+    const hold = [
+      "abababababababab",
+      "abababababababac",
+      "abababababababad",
+      "abababababababae",
+      "abababababababaf",
+    ];
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-hold-edge-a",
+        startMs: 27_400,
+        endMs: 37_400,
+        title: "Corner hold",
+        transcript: "",
+        frameHashes: [
+          "1111000011110000",
+          "2222000022220000",
+          "3333000033330000",
+          "4444000044440000",
+          "5555000055550000",
+          ...hold,
+        ],
+      }),
+      candidate({
+        id: "unseen-hold-edge-b",
+        startMs: 812_600,
+        endMs: 822_600,
+        title: "Corner hold",
+        transcript: "",
+        frameHashes: [
+          ...hold,
+          "6666000066660000",
+          "7777000077770000",
+          "8888000088880000",
+          "9999000099990000",
+          "aaaa0000aaaa0000",
+        ],
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
+  });
+
   it("keeps clips separate when only a near-static hold is shared", () => {
     const hold = [
       "bbbbbbbbbbbbbbbb",

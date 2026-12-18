@@ -477,10 +477,23 @@ function staticOverlapSurroundingsAgree(
   if (leftSuffix.length && rightSuffix.length && !contextAgrees(leftSuffix, rightSuffix, false)) {
     return false;
   }
-  return (
+  if (
     (leftPrefix.length > 0 && rightPrefix.length > 0) ||
     (leftSuffix.length > 0 && rightSuffix.length > 0)
-  );
+  ) {
+    return true;
+  }
+  const leftEndsOnHold =
+    leftPrefix.length > 0 &&
+    leftSuffix.length === 0 &&
+    rightPrefix.length === 0 &&
+    rightSuffix.length > 0;
+  const rightEndsOnHold =
+    rightPrefix.length > 0 &&
+    rightSuffix.length === 0 &&
+    leftPrefix.length === 0 &&
+    leftSuffix.length > 0;
+  return leftEndsOnHold || rightEndsOnHold;
 }
 
 function alignedSequenceMatch(
@@ -505,7 +518,7 @@ function alignedSequenceMatch(
       overlap -= 1
     ) {
       const coverage = overlap / Math.min(left.length, right.length);
-      if (coverage <= MIN_ALIGN_COVERAGE) {
+      if (coverage < MIN_ALIGN_COVERAGE) {
         break;
       }
       const leftSlice = slices.left.slice(0, overlap);
