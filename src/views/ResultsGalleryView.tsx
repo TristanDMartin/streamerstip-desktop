@@ -46,7 +46,7 @@ import {
   galleryNeedsWebcamSelection,
   libraryDecisionForGallery,
   sanitizeGalleryCardEdit,
-  lookupGalleryPreviewCache,
+  lookupGalleryPreviewWindow,
   nextUndecidedCard,
   paginateGalleryCards,
   persistGalleryEdit,
@@ -235,7 +235,7 @@ export function ResultsGalleryView({
   const previewStartMs = liveEdit?.startMs ?? activeCard?.startMs ?? 0;
   const previewEndMs = liveEdit?.endMs ?? activeCard?.endMs ?? 0;
   const cachedPreview = activeCard
-    ? lookupGalleryPreviewCache(cacheRef.current, previewStartMs)
+    ? lookupGalleryPreviewWindow(cacheRef.current, previewStartMs, previewEndMs)
     : null;
   const playback =
     media && activeCard
@@ -245,7 +245,8 @@ export function ResultsGalleryView({
           endMs: previewEndMs,
           previewOrigin,
           dataDir,
-          cachedPreviewPath: cachedPreview,
+          cachedPreviewPath: cachedPreview?.path,
+          cachedPreviewWindowStartMs: cachedPreview?.windowStartMs,
         })
       : null;
   const captionFrame =
@@ -271,7 +272,11 @@ export function ResultsGalleryView({
     return !stills[key] && !readCachedGalleryStill(key);
   }) ?? null;
   const captureCached = captureCard
-    ? lookupGalleryPreviewCache(cacheRef.current, captureCard.startMs)
+    ? lookupGalleryPreviewWindow(
+        cacheRef.current,
+        captureCard.startMs,
+        captureCard.endMs,
+      )
     : null;
   const capturePlayback =
     media && captureCard
@@ -281,7 +286,8 @@ export function ResultsGalleryView({
           endMs: captureCard.endMs,
           previewOrigin,
           dataDir,
-          cachedPreviewPath: captureCached,
+          cachedPreviewPath: captureCached?.path,
+          cachedPreviewWindowStartMs: captureCached?.windowStartMs,
         })
       : null;
   const captureSeekSecs = capturePlayback
@@ -340,7 +346,14 @@ export function ResultsGalleryView({
       media.previewWindowStartMs,
       media.previewPath,
     );
-  }, [media?.previewPath, media?.previewWindowStartMs]);
+    for (const window of media.previewWindows ?? []) {
+      cacheRef.current = boundGalleryPreviewCache(
+        cacheRef.current,
+        window.windowStartMs,
+        window.path,
+      );
+    }
+  }, [media?.previewPath, media?.previewWindowStartMs, media?.previewWindows]);
 
   useEffect(() => {
     if (state.mode === "swipe" && swipeCard && activeMomentId !== swipeCard.momentId) {
@@ -883,8 +896,11 @@ export function ResultsGalleryView({
       ) : null}
       {rangeEvidence.sample ? (
         <HighlightRangeSampler
+          key={`${rangeEvidence.sample.key}:${rangeEvidence.sample.attempt}`}
           src={rangeEvidence.sample.src}
           seekSecs={rangeEvidence.sample.seekSecs}
+          rangeStartSec={rangeEvidence.sample.rangeStartSec}
+          rangeEndSec={rangeEvidence.sample.rangeEndSec}
           onReady={(frameHashes) =>
             rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
           }
@@ -897,6 +913,8 @@ export function ResultsGalleryView({
         <GalleryStillCapture
           src={capturePlayback.src}
           seekSecs={captureSeekSecs}
+          rangeStartSec={capturePlayback.range.startSec}
+          rangeEndSec={capturePlayback.range.endSec}
           layout={galleryAssemblyLayout(captureCard.edit, media, aspect)}
           aspect={aspect}
           onReady={(dataUrl) => {

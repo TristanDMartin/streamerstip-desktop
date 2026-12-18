@@ -561,4 +561,112 @@ describe("LibraryView", () => {
       /Preparing preview/i,
     );
   });
+
+  it("shows the same Recommended count as Highlights and hides observation titles", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:clip-unseen",
+          kind: "encounter",
+          title:
+            "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
+          sourcePath: "/tmp/source.mp4",
+          projectId: "proj_lib_counts",
+          mediaId: "media_unseen",
+          width: null,
+          height: null,
+          durationMs: 10_000,
+          sizeBytes: 50_000_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          thumbnailPath: "/tmp/recording-thumb.png",
+          encounter: {
+            id: "clip-unseen",
+            startSec: 41,
+            endSec: 51,
+            outcome: "recommended",
+            reason:
+              "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
+          },
+        },
+      ],
+    });
+    render(
+      <LibraryView
+        project={{
+          schemaVersion: 1,
+          projectId: "proj_lib_counts",
+          name: "Unseen library",
+          ownerId: "owner",
+          createdAt: "2026-12-18T00:00:00.000Z",
+          updatedAt: "2026-12-18T00:00:00.000Z",
+          media: [],
+          sequences: [],
+          transcript: { mediaId: "media_unseen", segments: [] },
+          jobs: [],
+          actions: [],
+          exports: [],
+          brandProfile: {},
+          tippyContext: { privacyMode: "local_first", versions: [] },
+          moments: [
+            {
+              momentId: "range-a",
+              mediaId: "media_unseen",
+              startMs: 41_000,
+              endMs: 51_000,
+              usableMs: 10_000,
+              category: "Recommended",
+              quote: "",
+              explanation:
+                "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
+              previewPath: null,
+              scores: {
+                hookStrength: 0.5,
+                emotion: 0.5,
+                clarity: 0.5,
+                payoff: 0.5,
+                pacing: 0.5,
+                standaloneContext: 0.5,
+              },
+            },
+            {
+              momentId: "range-b",
+              mediaId: "media_unseen",
+              startMs: 90_000,
+              endMs: 100_000,
+              usableMs: 10_000,
+              category: "Needs Review",
+              quote: "",
+              explanation: "Kept for review.",
+              previewPath: null,
+              scores: {
+                hookStrength: 0.5,
+                emotion: 0.5,
+                clarity: 0.5,
+                payoff: 0.5,
+                pacing: 0.5,
+                standaloneContext: 0.5,
+              },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(await screen.findByText("Clip at 0:41")).toBeTruthy();
+    expect(
+      screen.queryByText(
+        /The observation did not establish a built-in HUD event/i,
+      ),
+    ).toBeNull();
+    expect(screen.getByTestId("library-recommended-count").textContent).toMatch(
+      /1 recommended/,
+    );
+    expect(screen.getByTestId("library-review-count").textContent).toMatch(
+      /1 to review/,
+    );
+  });
 });

@@ -13,7 +13,7 @@ import { gallerySeekCandidatesSec } from "./galleryThumbnails";
 import { resolveGalleryPlayback } from "./resultsGallery";
 import type { Project } from "../types";
 
-function momentNeedsFrames(
+export function pendingHighlightSampleRanges(
   project: Project,
   evidence: Record<string, HighlightIdentityEvidence>,
 ): Array<{
@@ -24,11 +24,17 @@ function momentNeedsFrames(
 }> {
   const uncertain = new Set(momentsNeedingDeepEvidence(project, evidence));
   return project.moments
-    .filter(
-      (moment) =>
-        uncertain.has(moment.momentId) &&
-        !moment.identityEvidence?.frameHashes?.length,
-    )
+    .filter((moment) => {
+      const key = rangeEvidenceKey(moment.mediaId, moment.startMs, moment.endMs);
+      if (
+        moment.identityEvidence?.frameHashes?.length ||
+        evidence[key]?.frameHashes?.length
+      ) {
+        return false;
+      }
+      const recommended = !/needs review/i.test(moment.category);
+      return recommended || uncertain.has(moment.momentId);
+    })
     .map((moment) => ({
       mediaId: moment.mediaId,
       startMs: moment.startMs,
@@ -69,6 +75,9 @@ export function useHighlightRangeEvidence(
     | {
         src: string;
         seekSecs: number[];
+        rangeStartSec: number;
+        rangeEndSec: number;
+        attempt: number;
         key: string;
       }
     | null;
@@ -77,6 +86,8 @@ export function useHighlightRangeEvidence(
 } {
   const [revision, setRevision] = useState(0);
   const [skipped, setSkipped] = useState<string[]>([]);
+  const [failures, setFailures] = useState<Record<string, number>>({});
+  const [windowRetry, setWindowRetry] = useState(0);
   const evidence = useMemo(() => {
     if (!project) {
       return {};
@@ -94,7 +105,7 @@ export function useHighlightRangeEvidence(
       return null;
     }
     return (
-      momentNeedsFrames(project, evidence).find((range) => {
+      pendingHighlightSampleRanges(project, evidence).find((range) => {
         if (skipped.includes(range.key)) {
           return false;
         }
@@ -117,6 +128,22 @@ export function useHighlightRangeEvidence(
         })
       : null;
 
+  const rememberHashes = useCallback((key: string, frameHashes: string[]) => {
+    writeRangeEvidence(key, { frameHashes });
+    setRevision((current) => current + 1);
+  }, []);
+  const skipSample = useCallback((key: string) => {
+    setFailures((current) => {
+      const next = (current[key] ?? 0) + 1;
+      if (next >= 3) {
+        setSkipped((skippedKeys) =>
+          skippedKeys.includes(key) ? skippedKeys : [...skippedKeys, key],
+        );
+      }
+      return { ...current, [key]: next };
+    });
+  }, []);
+
   useEffect(() => {
     if (
       !pending ||
@@ -128,22 +155,18 @@ export function useHighlightRangeEvidence(
     }
     void onRequestPreviewWindow(media.mediaId, pending.startMs, true).catch(
       () => {
-        setSkipped((current) =>
-          current.includes(pending.key) ? current : [...current, pending.key],
-        );
+        skipSample(pending.key);
+        setWindowRetry((current) => current + 1);
       },
     );
-  }, [media, onRequestPreviewWindow, pending, playback?.needsPreviewWindow]);
-
-  const rememberHashes = useCallback((key: string, frameHashes: string[]) => {
-    writeRangeEvidence(key, { frameHashes });
-    setRevision((current) => current + 1);
-  }, []);
-  const skipSample = useCallback((key: string) => {
-    setSkipped((current) =>
-      current.includes(key) ? current : [...current, key],
-    );
-  }, []);
+  }, [
+    media,
+    onRequestPreviewWindow,
+    pending,
+    playback?.needsPreviewWindow,
+    skipSample,
+    windowRetry,
+  ]);
 
   const sample =
     pending && playback?.src && !playback.needsPreviewWindow
@@ -153,6 +176,9 @@ export function useHighlightRangeEvidence(
             playback.range.startSec,
             playback.range.endSec,
           ),
+          rangeStartSec: playback.range.startSec,
+          rangeEndSec: playback.range.endSec,
+          attempt: failures[pending.key] ?? 0,
           key: pending.key,
         }
       : null;

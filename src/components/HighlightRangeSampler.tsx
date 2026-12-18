@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { gallerySeeksInsideRange } from "../lib/galleryThumbnails";
 import { perceptualHash } from "../lib/highlightFrameEvidence";
 
 const SAMPLE_WIDTH = 96;
@@ -8,16 +9,24 @@ const SAMPLE_HEIGHT = 54;
 export function HighlightRangeSampler({
   src,
   seekSecs,
+  rangeStartSec,
+  rangeEndSec,
   onReady,
   onFailed,
 }: {
   src: string;
   seekSecs: number[];
+  rangeStartSec?: number;
+  rangeEndSec?: number;
   onReady: (frameHashes: string[]) => void;
   onFailed: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const candidates = seekSecs.filter((value) => Number.isFinite(value));
+  const rawCandidates = seekSecs.filter((value) => Number.isFinite(value));
+  const candidates =
+    rangeStartSec != null && rangeEndSec != null
+      ? gallerySeeksInsideRange(rawCandidates, rangeStartSec, rangeEndSec)
+      : rawCandidates;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -48,14 +57,13 @@ export function HighlightRangeSampler({
       }
     };
     const seekNext = () => {
-      const duration = Number.isFinite(video.duration)
-        ? video.duration
-        : candidates[index]!;
+      const duration = Number.isFinite(video.duration) ? video.duration : 0;
       const target = candidates[index] ?? 0;
-      video.currentTime = Math.max(
-        0,
-        Math.min(target, Math.max(0, duration - 0.05)),
-      );
+      if (!duration || target < 0 || target > duration - 0.05) {
+        onFailed();
+        return;
+      }
+      video.currentTime = target;
     };
     const finish = () => {
       if (hashes.length) {
@@ -93,7 +101,7 @@ export function HighlightRangeSampler({
       video.removeEventListener("error", onError);
       video.removeAttribute("src");
     };
-  }, [candidates.join(","), onFailed, onReady, src]);
+  }, [candidates.join(","), onFailed, onReady, rangeEndSec, rangeStartSec, src]);
 
   return (
     <video

@@ -1,6 +1,6 @@
 import type { GalleryAspect } from "./resultsGallery";
 
-export const GALLERY_THUMBNAIL_CACHE_PREFIX = "tippy-gallery-thumb:";
+export const GALLERY_THUMBNAIL_CACHE_PREFIX = "tippy-gallery-thumb-v2:";
 export const GALLERY_THUMBNAIL_PREP_LABEL = "Preparing preview";
 
 export type GalleryThumbnailState = "ready" | "preparing" | "missing";
@@ -135,6 +135,18 @@ export function gallerySeekCandidatesSec(
     Math.round(startSec * 1000),
     Math.round(endSec * 1000),
   ).map((value) => value / 1000);
+}
+
+export function gallerySeeksInsideRange(
+  seekSecs: readonly number[],
+  startSec: number,
+  endSec: number,
+): number[] {
+  const start = Math.max(0, startSec);
+  const end = Math.max(start, endSec);
+  return seekSecs.filter(
+    (value) => Number.isFinite(value) && value >= start && value <= end,
+  );
 }
 
 export function scoreStillPixels(data: Uint8ClampedArray): number {

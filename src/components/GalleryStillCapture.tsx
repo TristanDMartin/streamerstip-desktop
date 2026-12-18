@@ -1,6 +1,9 @@
 import { useEffect, useRef } from "react";
 
-import { scoreStillPixels } from "../lib/galleryThumbnails";
+import {
+  gallerySeeksInsideRange,
+  scoreStillPixels,
+} from "../lib/galleryThumbnails";
 import { previewAndRenderSpec } from "../lib/generateComposition";
 import {
   paintLightweightComposition,
@@ -16,6 +19,8 @@ export function GalleryStillCapture({
   src,
   seekSec,
   seekSecs,
+  rangeStartSec,
+  rangeEndSec,
   layout,
   aspect,
   onReady,
@@ -23,14 +28,20 @@ export function GalleryStillCapture({
   src: string;
   seekSec?: number;
   seekSecs?: number[];
+  rangeStartSec?: number;
+  rangeEndSec?: number;
   layout: AssemblyLayout;
   aspect: GalleryAspect;
   onReady: (dataUrl: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const candidates = (seekSecs?.length ? seekSecs : [seekSec ?? 0]).filter(
+  const rawCandidates = (seekSecs?.length ? seekSecs : [seekSec ?? 0]).filter(
     (value) => Number.isFinite(value),
   );
+  const candidates =
+    rangeStartSec != null && rangeEndSec != null
+      ? gallerySeeksInsideRange(rawCandidates, rangeStartSec, rangeEndSec)
+      : rawCandidates;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -74,9 +85,20 @@ export function GalleryStillCapture({
       }
     };
     const seekNext = () => {
-      const duration = Number.isFinite(video.duration) ? video.duration : candidates[index]!;
+      const duration = Number.isFinite(video.duration) ? video.duration : 0;
       const target = candidates[index] ?? 0;
-      video.currentTime = Math.max(0, Math.min(target, Math.max(0, duration - 0.05)));
+      if (!duration || target < 0 || target > duration - 0.05) {
+        index += 1;
+        if (index < candidates.length) {
+          seekNext();
+          return;
+        }
+        if (bestUrl) {
+          onReady(bestUrl);
+        }
+        return;
+      }
+      video.currentTime = target;
     };
     const onSeeked = () => {
       const captured = paint();
@@ -113,6 +135,8 @@ export function GalleryStillCapture({
     layout.gameplay,
     layout.layout,
     onReady,
+    rangeEndSec,
+    rangeStartSec,
     src,
   ]);
 

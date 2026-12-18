@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { MediaAsset, Moment, Project } from "../types";
+import { galleryThumbnailCacheKey } from "./galleryThumbnails";
 import {
   GALLERY_ACTIVE_PLAYER_CAP,
   GALLERY_PAGE_SIZE,
@@ -301,6 +302,7 @@ describe("results gallery composition and playback bounds", () => {
     expect(cache.entries).toHaveLength(GALLERY_PREVIEW_CACHE_CAP);
     expect(lookupGalleryPreviewCache(cache, 1000)).toBeNull();
     expect(lookupGalleryPreviewCache(cache, 91_000)).toBe("win-3.mp4");
+    expect(lookupGalleryPreviewCache(cache, 91_000, 121_000)).toBeNull();
   });
 
   it("requests a bounded preview window for heavy recordings", () => {
@@ -324,6 +326,71 @@ describe("results gallery composition and playback bounds", () => {
     });
     expect(playback.needsPreviewWindow).toBe(true);
     expect(playback.src).toBe("");
+  });
+
+  it("does not reuse a preview window that only covers a later card start", () => {
+    const heavy = media({
+      previewPath: "C:\\data\\preview_window_v2_12000.mp4",
+      previewWindowStartMs: 12_000,
+      previewWindows: [
+        {
+          windowStartMs: 12_000,
+          path: "C:\\data\\preview_window_v2_12000.mp4",
+        },
+      ],
+      probe: {
+        durationMs: 3_600_000,
+        width: 1920,
+        height: 1080,
+        frameRate: 60,
+        videoCodec: "h264",
+        audioCodec: "aac",
+        sizeBytes: 9_000_000_000,
+      },
+      sourceBytes: 9_000_000_000,
+    });
+    const first = resolveGalleryPlayback({
+      media: heavy,
+      startMs: 12_000,
+      endMs: 22_000,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    const second = resolveGalleryPlayback({
+      media: heavy,
+      startMs: 35_000,
+      endMs: 45_000,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+      cachedPreviewPath: heavy.previewPath,
+      cachedPreviewWindowStartMs: 12_000,
+    });
+    expect(first.needsPreviewWindow).toBe(false);
+    expect(first.src).toContain("preview_window_v2_12000.mp4");
+    expect(first.range.startSec).toBe(0);
+    expect(second.needsPreviewWindow).toBe(true);
+    expect(second.src).toBe("");
+    expect(second.sourcePath).not.toBe(first.sourcePath);
+  });
+
+  it("keeps still cache keys distinct for two cards on the same recording", () => {
+    const left = galleryThumbnailCacheKey({
+      projectId: "proj_unseen",
+      momentId: "card-a",
+      aspect: "horizontal",
+      startMs: 12_000,
+      endMs: 22_000,
+      layout: "full",
+    });
+    const right = galleryThumbnailCacheKey({
+      projectId: "proj_unseen",
+      momentId: "card-b",
+      aspect: "horizontal",
+      startMs: 35_000,
+      endMs: 45_000,
+      layout: "full",
+    });
+    expect(left).not.toBe(right);
   });
 });
 

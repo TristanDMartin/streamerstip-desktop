@@ -263,8 +263,11 @@ export function HomeView({
       ) : null}
       {rangeEvidence.sample ? (
         <HighlightRangeSampler
+          key={`${rangeEvidence.sample.key}:${rangeEvidence.sample.attempt}`}
           src={rangeEvidence.sample.src}
           seekSecs={rangeEvidence.sample.seekSecs}
+          rangeStartSec={rangeEvidence.sample.rangeStartSec}
+          rangeEndSec={rangeEvidence.sample.rangeEndSec}
           onReady={(frameHashes) =>
             rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
           }
@@ -382,6 +385,8 @@ function HomeRecentClips({
                               )
                             : []
                         }
+                        rangeStartSec={cardPlayback?.range.startSec}
+                        rangeEndSec={cardPlayback?.range.endSec}
                         layout={layout}
                         cacheKey={galleryThumbnailCacheKey({
                           projectId: project?.projectId ?? "home",

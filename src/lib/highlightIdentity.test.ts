@@ -1093,6 +1093,9 @@ describe("highlight identity duplicate prevention", () => {
       "src/lib/highlightDedupe.ts",
       "src/lib/useHighlightRangeEvidence.ts",
       "src/lib/highlightDedupe.ts",
+      "src/lib/resultsGallery.ts",
+      "src/lib/previewWindow.ts",
+      "src/lib/highlightClassification.ts",
       "src-tauri/src/highlight_identity.rs",
     ];
     const forbidden = [

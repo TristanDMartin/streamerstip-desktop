@@ -73,6 +73,10 @@ import {
 import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset, Project } from "../types";
 import { alignLibraryItemsToProjectHighlights } from "../lib/highlightIdentity";
 import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
+import {
+  homeHighlightCounts,
+  homeHighlightCountsFromProject,
+} from "../lib/creatorProjects";
 
 const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
 
@@ -204,6 +208,12 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     })) : groupLibraryClips(items)),
     [highlights, items],
   );
+  const highlightCounts = useMemo(() => {
+    if (project?.moments.length) {
+      return homeHighlightCountsFromProject(project, rangeEvidence.evidence);
+    }
+    return homeHighlightCounts(catalog.items);
+  }, [catalog.items, project, rangeEvidence.evidence]);
 
   // Keep bulk selection and filtering over the full catalog. Only materialize
   // one page of variable-height cards and one explicitly requested decoder.
@@ -510,6 +520,17 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
             Browse recordings and exports on this PC. Original files stay where they are.
           </p>
         )}
+        {highlightCounts.uniqueMoments > 0 ? (
+          <p data-testid="library-highlight-counts">
+            <span data-testid="library-recommended-count">
+              {highlightCounts.recommended} recommended
+            </span>
+            {" · "}
+            <span data-testid="library-review-count">
+              {highlightCounts.needsReview} to review
+            </span>
+          </p>
+        ) : null}
       </header>
       {error ? (
         <p className="banner" data-testid="library-error">
@@ -763,8 +784,11 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
       </div>
       {rangeEvidence.sample ? (
         <HighlightRangeSampler
+          key={`${rangeEvidence.sample.key}:${rangeEvidence.sample.attempt}`}
           src={rangeEvidence.sample.src}
           seekSecs={rangeEvidence.sample.seekSecs}
+          rangeStartSec={rangeEvidence.sample.rangeStartSec}
+          rangeEndSec={rangeEvidence.sample.rangeEndSec}
           onReady={(frameHashes) =>
             rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
           }
@@ -1194,6 +1218,8 @@ function LibraryCard({
                     )
                   : []
               }
+              rangeStartSec={cardPlayback?.range.startSec}
+              rangeEndSec={cardPlayback?.range.endSec}
               layout={sharedComposition}
               cacheKey={galleryThumbnailCacheKey({
                 projectId: item.projectId ?? "library",

@@ -92,6 +92,13 @@ describe("creator projects", () => {
         startMs: 164000,
       }),
     ).toBe("The door opens");
+    expect(
+      creatorClipTitle({
+        title:
+          "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
+        startMs: 41_000,
+      }),
+    ).toBe("Clip at 0:41");
   });
 
   it("counts Home highlights from the same gallery cards as Highlights", () => {

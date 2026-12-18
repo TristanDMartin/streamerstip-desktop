@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   galleryCardAspectRatio,
   gallerySeekCandidatesMs,
+  gallerySeekCandidatesSec,
   gallerySeekMs,
+  gallerySeeksInsideRange,
   galleryThumbnailCacheKey,
   isStillImagePath,
   readCachedGalleryStill,
@@ -98,6 +100,14 @@ describe("gallery thumbnails", () => {
       172800,
     ]);
     expect(gallerySeekCandidatesMs(164000, 174000)).not.toContain(167500);
+  });
+
+  it("drops still seeks that fall outside the card range", () => {
+    const inside = gallerySeekCandidatesSec(3, 13);
+    expect(gallerySeeksInsideRange(inside, 3, 13)).toEqual(inside);
+    expect(gallerySeeksInsideRange([2.9, 3, 8, 13, 13.1], 3, 13)).toEqual([
+      3, 8, 13,
+    ]);
   });
 
   it("persists captured stills in the session cache", () => {

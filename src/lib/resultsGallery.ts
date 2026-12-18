@@ -36,7 +36,10 @@ import {
 import { videoPlaybackSrc } from "./mediaPlaybackUrl";
 import { applySafeStudioLayout } from "./studioLayout";
 import { reliableWebcamCrop, validStoredCrop } from "./webcamGeometry";
-import { alignPreviewWindowStart, previewWindowCovers } from "./previewWindow";
+import {
+  PREVIEW_WINDOW_MS,
+  previewWindowCoversRange,
+} from "./previewWindow";
 
 export const GALLERY_STORAGE_PREFIX = "tippy-results-gallery:";
 export const GALLERY_PAGE_SIZE = 24;
@@ -646,8 +649,36 @@ export function createGalleryPreviewCache(): PreviewWindowCache {
 export function lookupGalleryPreviewCache(
   cache: PreviewWindowCache,
   sourceMs: number,
+  endMs?: number,
 ): string | null {
-  return lookupPreviewWindowCache(cache, sourceMs)?.path ?? null;
+  return lookupPreviewWindowCache(cache, sourceMs, PREVIEW_WINDOW_MS, endMs)?.path ?? null;
+}
+
+export function lookupGalleryPreviewWindow(
+  cache: PreviewWindowCache,
+  startMs: number,
+  endMs: number,
+): { path: string; windowStartMs: number } | null {
+  const hit = lookupPreviewWindowCache(cache, startMs, PREVIEW_WINDOW_MS, endMs);
+  return hit ? { path: hit.path, windowStartMs: hit.windowStartMs } : null;
+}
+
+function coveringMediaPreviewWindow(
+  media: MediaAsset,
+  startMs: number,
+  endMs: number,
+): { path: string; windowStartMs: number } | null {
+  const windows = [...(media.previewWindows ?? [])];
+  if (media.previewPath && media.previewWindowStartMs != null) {
+    windows.push({
+      windowStartMs: media.previewWindowStartMs,
+      path: media.previewPath,
+    });
+  }
+  const hit = windows.find((entry) =>
+    previewWindowCoversRange(startMs, endMs, entry.windowStartMs),
+  );
+  return hit ? { path: hit.path, windowStartMs: hit.windowStartMs } : null;
 }
 
 export function applyGalleryWebcamLayout(
@@ -713,6 +744,7 @@ export function resolveGalleryPlayback(input: {
   previewOrigin: string;
   dataDir: string;
   cachedPreviewPath?: string | null;
+  cachedPreviewWindowStartMs?: number | null;
 }): GalleryPlayback {
   const media = input.media;
   const heavySource = isHeavyProjectMedia({
@@ -729,16 +761,40 @@ export function resolveGalleryPlayback(input: {
       sizeBytes: media.probe?.sizeBytes ?? media.sourceBytes,
     });
   const cachedPath = input.cachedPreviewPath?.trim() || "";
-  const previewPath = cachedPath || media.previewPath || "";
-  const windowStartMs = cachedPath
-    ? alignPreviewWindowStart(input.startMs, media.probe?.durationMs ?? 0)
-    : (media.previewWindowStartMs ?? 0);
+  const cachedWindowStartMs =
+    input.cachedPreviewWindowStartMs ??
+    media.previewWindows?.find((entry) => entry.path === cachedPath)
+      ?.windowStartMs ??
+    (media.previewPath === cachedPath ? media.previewWindowStartMs : null);
+  const cachedWindow =
+    cachedPath && cachedWindowStartMs != null
+      ? {
+          path: cachedPath,
+          windowStartMs: cachedWindowStartMs,
+        }
+      : null;
+  const covering =
+    (cachedWindow &&
+    previewWindowCoversRange(
+      input.startMs,
+      input.endMs,
+      cachedWindow.windowStartMs,
+    )
+      ? cachedWindow
+      : null) ?? coveringMediaPreviewWindow(media, input.startMs, input.endMs);
+  const previewPath = covering?.path || "";
+  const windowStartMs = covering?.windowStartMs ?? 0;
   const hasProxy = Boolean(media.proxyPath);
   const hasPreviewWindow = Boolean(previewPath);
   const usesBoundedWindow = Boolean(
-    hasPreviewWindow && !hasProxy && !prefersDirectH264,
+    (hasPreviewWindow ||
+      Boolean(media.previewPath) ||
+      Boolean(media.previewWindows?.length)) &&
+      !hasProxy &&
+      !prefersDirectH264,
   );
-  const needsPreviewWindow = !prefersDirectH264 && !hasProxy && !hasPreviewWindow;
+  const needsPreviewWindow =
+    !prefersDirectH264 && !hasProxy && !hasPreviewWindow;
   const sourcePath = hasProxy
     ? media.proxyPath!
     : prefersDirectH264
@@ -750,7 +806,7 @@ export function resolveGalleryPlayback(input: {
     needsPreviewWindow || !sourcePath
       ? ""
       : videoPlaybackSrc(input.previewOrigin, sourcePath);
-  const bounded = usesBoundedWindow;
+  const bounded = usesBoundedWindow && hasPreviewWindow;
   const startSec = bounded
     ? Math.max(0, (input.startMs - windowStartMs) / 1000)
     : input.startMs / 1000;
@@ -758,13 +814,10 @@ export function resolveGalleryPlayback(input: {
     ? Math.max(startSec + 0.1, (input.endMs - windowStartMs) / 1000)
     : Math.max(startSec + 0.1, input.endMs / 1000);
   return {
-    sourcePath,
+    sourcePath: needsPreviewWindow ? "" : sourcePath,
     src,
     range: { startSec, endSec },
-    needsPreviewWindow:
-      needsPreviewWindow ||
-      (usesBoundedWindow &&
-        !previewWindowCovers(input.startMs, windowStartMs)),
+    needsPreviewWindow,
     usesBoundedWindow,
     windowStartMs,
   };
