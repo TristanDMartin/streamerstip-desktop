@@ -1532,6 +1532,18 @@ mod tests {
             eprintln!("skip: missing admission probe at {}", probe.display());
             return;
         }
+        let engine = std::env::var("TIPPY_STREAMERSTIP_REACT_ROOT").unwrap_or_else(|_| {
+            r"E:\streamerstipReact-longform-resume-pin-fc63404b".to_string()
+        });
+        let engine_guard = std::path::Path::new(&engine)
+            .join("services")
+            .join("tippy-vod-scanner")
+            .join("src")
+            .join("intensiveGuard.ts");
+        if !engine_guard.is_file() {
+            eprintln!("skip: missing engine Guard at {}", engine_guard.display());
+            return;
+        }
         let root = std::env::temp_dir().join(format!(
             "tippy-crash-manual-{}",
             std::time::SystemTime::now()
@@ -1557,6 +1569,7 @@ mod tests {
                 probe.to_str().unwrap(),
                 root.to_str().unwrap(),
             ])
+            .env("TIPPY_STREAMERSTIP_REACT_ROOT", &engine)
             .env_remove("TIPPY_MANUAL_INTENSIVE_RESUME")
             .output()
             .expect("spawn crash admission probe");
@@ -1567,6 +1580,7 @@ mod tests {
                 probe.to_str().unwrap(),
                 root.to_str().unwrap(),
             ])
+            .env("TIPPY_STREAMERSTIP_REACT_ROOT", &engine)
             .env("TIPPY_MANUAL_INTENSIVE_RESUME", "1")
             .output()
             .expect("spawn manual resume admission probe");

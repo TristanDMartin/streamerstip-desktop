@@ -5,6 +5,7 @@
  */
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
+import { resolveEngineRoot } from './guard-session-engine-root.mjs'
 
 const outDir = process.argv[2]
 if (!outDir) {
@@ -12,8 +13,11 @@ if (!outDir) {
   process.exit(2)
 }
 
-const root = process.env.TIPPY_STREAMERSTIP_REACT_ROOT
-  || 'E:\\streamerstipReact-longform-resume-pin-fc63404b'
+const root = resolveEngineRoot()
+if (!root) {
+  console.error('skip: engine Guard checkout is not available')
+  process.exit(2)
+}
 const scanner = join(root, 'services', 'tippy-vod-scanner', 'src')
 const { beginCanonicalProductionGuard, endCanonicalProductionGuard, isStaleCrashMarker, readIntensiveMarker } =
   await import(pathToFileURL(join(scanner, 'intensiveGuard.ts')).href)
