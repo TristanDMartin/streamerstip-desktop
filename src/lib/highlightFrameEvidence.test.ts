@@ -37,11 +37,12 @@ function splitFrame(width: number, height: number): Uint8ClampedArray {
 }
 
 describe("highlight frame evidence", () => {
-  it("hashes frames sampled inside the candidate range", () => {
-    expect(rangeSampleTimesMs(164000, 174000)).toEqual([
-      165200, 166800, 169000, 171200, 172800,
-    ]);
-    expect(rangeSampleTimesMs(164000, 174000)).not.toContain(167500);
+  it("samples identity frames densely inside an unseen candidate range", () => {
+    const times = rangeSampleTimesMs(52_400, 62_400);
+    expect(times.length).toBeGreaterThan(5);
+    expect(times[0]).toBeGreaterThan(52_400);
+    expect(times[times.length - 1]).toBeLessThan(62_400);
+    expect(times).toEqual([...times].sort((left, right) => left - right));
   });
 
   it("gives matching hashes to similar frames and different hashes to different frames", () => {

@@ -1245,6 +1245,125 @@ describe("highlight identity duplicate prevention", () => {
     expect(match.duplicate).toBe(false);
   });
 
+  it("consolidates a phase-shifted copy of the same unseen footage", () => {
+    const shared = [
+      "1020304050607080",
+      "2131415161718191",
+      "3242526272829303",
+      "435363738393a3b3",
+      "5464748494a4b4c4",
+      "65758595a5b5c5d5",
+      "768696a6b6c6d6e6",
+    ];
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-phase-a",
+        startMs: 41_600,
+        endMs: 51_600,
+        title: "Canal hold",
+        transcript: "",
+        frameHashes: [
+          "0f1e2d3c4b5a6978",
+          "89abcdef01234567",
+          ...shared,
+        ],
+      }),
+      candidate({
+        id: "unseen-phase-b",
+        startMs: 688_200,
+        endMs: 698_200,
+        title: "Canal hold",
+        transcript: "",
+        frameHashes: [
+          ...shared,
+          "fedcba9876543210",
+          "13579bdf2468ace0",
+        ],
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
+  });
+
+  it("keeps a same-room different-action pair separate", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-room-early",
+        startMs: 26_300,
+        endMs: 36_300,
+        title: "Atrium look",
+        transcript: "",
+        frameHashes: [
+          "0101010101010101",
+          "1212121212121212",
+          "2323232323232323",
+          "3434343434343434",
+          "4545454545454545",
+          "5656565656565656",
+          "6767676767676767",
+          "7878787878787878",
+          "8989898989898989",
+        ],
+      }),
+      candidate({
+        id: "unseen-room-later",
+        startMs: 418_700,
+        endMs: 428_700,
+        title: "Atrium look",
+        transcript: "",
+        frameHashes: [
+          "0101010101010101",
+          "9a9a9a9a9a9a9a9a",
+          "abababababababab",
+          "bcbcbcbcbcbcbcbc",
+          "cdcdcdcdcdcdcdcd",
+          "dededededededede",
+          "efefefefefefefef",
+          "f0f0f0f0f0f0f0f0",
+          "0e0e0e0e0e0e0e0e",
+        ],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("does not treat a shared prop hold as the same footage", () => {
+    const hold = [
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaab",
+      "aaaaaaaaaaaaaaac",
+      "aaaaaaaaaaaaaaad",
+    ];
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-prop-a",
+        startMs: 15_400,
+        endMs: 25_400,
+        title: "Relic hold",
+        transcript: "",
+        frameHashes: [
+          "1111111111111111",
+          "2222222222222222",
+          ...hold,
+          "3333333333333333",
+        ],
+      }),
+      candidate({
+        id: "unseen-prop-b",
+        startMs: 530_800,
+        endMs: 540_800,
+        title: "Relic hold",
+        transcript: "",
+        frameHashes: [
+          "4444444444444444",
+          "5555555555555555",
+          ...hold,
+          "6666666666666666",
+        ],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
   it("consolidates overlapping unseen footage with slightly different boundaries", () => {
     const frames = [
       "aa11bb22cc33dd44",

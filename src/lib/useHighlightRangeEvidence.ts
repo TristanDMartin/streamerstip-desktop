@@ -7,9 +7,10 @@ import {
 import {
   collectProjectRangeEvidence,
   rangeEvidenceKey,
+  rangeSampleTimesMs,
+  rangeSampleTimesSec,
   writeRangeEvidence,
 } from "./highlightFrameEvidence";
-import { gallerySeekCandidatesSec } from "./galleryThumbnails";
 import { resolveGalleryPlayback } from "./resultsGallery";
 import type { Project } from "../types";
 
@@ -26,9 +27,10 @@ export function pendingHighlightSampleRanges(
   return project.moments
     .filter((moment) => {
       const key = rangeEvidenceKey(moment.mediaId, moment.startMs, moment.endMs);
+      const expected = rangeSampleTimesMs(moment.startMs, moment.endMs).length;
       if (
-        moment.identityEvidence?.frameHashes?.length ||
-        evidence[key]?.frameHashes?.length
+        (moment.identityEvidence?.frameHashes?.length ?? 0) >= expected ||
+        (evidence[key]?.frameHashes?.length ?? 0) >= expected
       ) {
         return false;
       }
@@ -109,7 +111,8 @@ export function useHighlightRangeEvidence(
         if (skipped.includes(range.key)) {
           return false;
         }
-        return !evidence[range.key]?.frameHashes?.length;
+        const expected = rangeSampleTimesMs(range.startMs, range.endMs).length;
+        return (evidence[range.key]?.frameHashes?.length ?? 0) < expected;
       }) ?? null
     );
   }, [evidence, project, skipped]);
@@ -188,7 +191,7 @@ export function useHighlightRangeEvidence(
     pending && playback?.src && !playback.needsPreviewWindow
       ? {
           src: playback.src,
-          seekSecs: gallerySeekCandidatesSec(
+          seekSecs: rangeSampleTimesSec(
             playback.range.startSec,
             playback.range.endSec,
           ),

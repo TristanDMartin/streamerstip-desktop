@@ -1,5 +1,8 @@
 import type { HighlightIdentityEvidence } from "./highlightIdentity";
-import { gallerySeekCandidatesMs } from "./galleryThumbnails";
+
+export const IDENTITY_SAMPLE_STEP_MS = 1000;
+export const IDENTITY_SAMPLE_MIN = 5;
+export const IDENTITY_SAMPLE_MAX = 12;
 
 export const RANGE_EVIDENCE_PREFIX = "tippy-range-evidence:";
 const HASH_WIDTH = 8;
@@ -18,7 +21,23 @@ export function rangeEvidenceKey(
 }
 
 export function rangeSampleTimesMs(startMs: number, endMs: number): number[] {
-  return gallerySeekCandidatesMs(startMs, endMs);
+  const start = Math.max(0, startMs);
+  const end = Math.max(start + 200, endMs);
+  const span = end - start;
+  const count = Math.min(
+    IDENTITY_SAMPLE_MAX,
+    Math.max(IDENTITY_SAMPLE_MIN, Math.round(span / IDENTITY_SAMPLE_STEP_MS)),
+  );
+  return Array.from({ length: count }, (_, index) =>
+    Math.round(start + (span * (index + 0.5)) / count),
+  );
+}
+
+export function rangeSampleTimesSec(startSec: number, endSec: number): number[] {
+  return rangeSampleTimesMs(
+    Math.round(startSec * 1000),
+    Math.round(endSec * 1000),
+  ).map((value) => value / 1000);
 }
 
 export function perceptualHash(

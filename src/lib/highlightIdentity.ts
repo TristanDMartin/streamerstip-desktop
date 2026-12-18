@@ -18,8 +18,8 @@ export const DURATION_SIMILARITY = 0.82;
 export const TRANSCRIPT_SIMILARITY = 0.72;
 export const FRAME_SEQUENCE_SIMILARITY = 0.9;
 export const MOTION_SIMILARITY = 0.75;
-export const SHIFTED_FRAME_FLOOR = 0.85;
-export const MIN_SHIFT_OVERLAP = 4;
+export const ALIGNED_FRAME_FLOOR = 0.8;
+export const MIN_ALIGN_OVERLAP = 4;
 export const EMBEDDING_SIMILARITY = 0.92;
 export const TITLE_SIMILARITY = 0.34;
 export const STATIC_MOTION = 0.08;
@@ -409,19 +409,15 @@ function minPairSimilarity(
   return lowest;
 }
 
-function shiftedSequenceSlices(
+function alignedSequenceSlices(
   left: string[],
   right: string[],
   offset: number,
 ): { left: string[]; right: string[] } | null {
-  const minLen = Math.min(left.length, right.length);
-  if (minLen < MIN_SHIFT_OVERLAP) {
-    return null;
-  }
   const leftSlice = offset > 0 ? left.slice(offset) : left;
-  const rightSlice = offset > 0 ? right : right.slice(-offset);
+  const rightSlice = offset < 0 ? right.slice(-offset) : right;
   const overlap = Math.min(leftSlice.length, rightSlice.length);
-  if (overlap < Math.max(MIN_SHIFT_OVERLAP, minLen - 1)) {
+  if (overlap < MIN_ALIGN_OVERLAP) {
     return null;
   }
   return {
@@ -430,15 +426,26 @@ function shiftedSequenceSlices(
   };
 }
 
-function shiftedSequenceMatch(
+function alignedOverlapHasMotion(
+  left: string[],
+  right: string[],
+): boolean {
+  return !staticSequence(left) || !staticSequence(right);
+}
+
+function alignedSequenceMatch(
   left: string[] | null | undefined,
   right: string[] | null | undefined,
 ): boolean {
   if (!left?.length || !right?.length) {
     return false;
   }
-  for (const offset of [-1, 1]) {
-    const slices = shiftedSequenceSlices(left, right, offset);
+  const maxOffset = Math.max(left.length, right.length) - MIN_ALIGN_OVERLAP;
+  for (let offset = -maxOffset; offset <= maxOffset; offset += 1) {
+    if (offset === 0) {
+      continue;
+    }
+    const slices = alignedSequenceSlices(left, right, offset);
     if (!slices) {
       continue;
     }
@@ -447,7 +454,8 @@ function shiftedSequenceMatch(
     if (
       frames >= FRAME_SEQUENCE_SIMILARITY &&
       motion >= MOTION_SIMILARITY &&
-      minPairSimilarity(slices.left, slices.right) >= SHIFTED_FRAME_FLOOR
+      minPairSimilarity(slices.left, slices.right) >= ALIGNED_FRAME_FLOOR &&
+      alignedOverlapHasMotion(slices.left, slices.right)
     ) {
       return true;
     }
@@ -467,7 +475,7 @@ function sequenceVisualMatch(
   if (frames >= FRAME_SEQUENCE_SIMILARITY && motion >= MOTION_SIMILARITY) {
     return true;
   }
-  return shiftedSequenceMatch(left, right);
+  return alignedSequenceMatch(left, right);
 }
 
 function bestSequenceSimilarity(
@@ -475,8 +483,12 @@ function bestSequenceSimilarity(
   right: string[],
 ): number {
   let best = orderedSequenceSimilarity(left, right);
-  for (const offset of [-1, 1]) {
-    const slices = shiftedSequenceSlices(left, right, offset);
+  const maxOffset = Math.max(left.length, right.length) - MIN_ALIGN_OVERLAP;
+  for (let offset = -maxOffset; offset <= maxOffset; offset += 1) {
+    if (offset === 0) {
+      continue;
+    }
+    const slices = alignedSequenceSlices(left, right, offset);
     if (!slices) {
       continue;
     }

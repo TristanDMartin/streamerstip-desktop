@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import type { Moment, Project } from "../types";
-import { rangeEvidenceKey } from "./highlightFrameEvidence";
+import {
+  rangeEvidenceKey,
+  rangeSampleTimesMs,
+} from "./highlightFrameEvidence";
 import { pendingHighlightSampleRanges } from "./useHighlightRangeEvidence";
 
 function moment(
@@ -89,16 +92,24 @@ describe("pendingHighlightSampleRanges", () => {
     expect(firstPass.map((range) => range.startMs)).toEqual([
       12_000, 35_000, 88_000, 140_000, 210_000,
     ]);
+    const filled = (startMs: number, endMs: number) =>
+      rangeSampleTimesMs(startMs, endMs).map((_, index) => `h${startMs}-${index}`);
     const afterFirstTwo = pendingHighlightSampleRanges(saved, {
       [rangeEvidenceKey("media_unseen", 12_000, 22_000)]: {
-        frameHashes: ["aaa", "bbb"],
+        frameHashes: filled(12_000, 22_000),
       },
       [rangeEvidenceKey("media_unseen", 35_000, 45_000)]: {
-        frameHashes: ["ccc", "ddd"],
+        frameHashes: filled(35_000, 45_000),
       },
     });
     expect(afterFirstTwo.map((range) => range.startMs)).toEqual([
       88_000, 140_000, 210_000,
     ]);
+    const shortHashes = pendingHighlightSampleRanges(saved, {
+      [rangeEvidenceKey("media_unseen", 12_000, 22_000)]: {
+        frameHashes: ["aaa", "bbb", "ccc", "ddd", "eee"],
+      },
+    });
+    expect(shortHashes.map((range) => range.startMs)).toContain(12_000);
   });
 });
