@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   galleryCardAspectRatio,
+  gallerySeekCandidatesMs,
   gallerySeekMs,
   galleryThumbnailCacheKey,
   isStillImagePath,
@@ -88,7 +89,15 @@ describe("gallery thumbnails", () => {
     ).toContain("vertical");
     expect(galleryCardAspectRatio("vertical")).toBe("9 / 16");
     expect(galleryCardAspectRatio("horizontal")).toBe("16 / 9");
-    expect(gallerySeekMs(1000, 6000)).toBe(2750);
+    expect(gallerySeekMs(1000, 6000)).toBe(3500);
+    expect(gallerySeekCandidatesMs(164000, 174000)).toEqual([
+      165200,
+      166800,
+      169000,
+      171200,
+      172800,
+    ]);
+    expect(gallerySeekCandidatesMs(164000, 174000)).not.toContain(167500);
   });
 
   it("persists captured stills in the session cache", () => {

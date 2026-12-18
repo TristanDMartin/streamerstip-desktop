@@ -110,10 +110,55 @@ export function resolveGalleryThumbnail(
   return { state: "preparing", path: null };
 }
 
+export const GALLERY_SEEK_FRACTIONS = [0.12, 0.28, 0.5, 0.72, 0.88] as const;
+
 export function gallerySeekMs(startMs: number, endMs: number): number {
   const start = Math.max(0, startMs);
   const end = Math.max(start + 200, endMs);
-  return Math.round(start + (end - start) * 0.35);
+  return Math.round(start + (end - start) * 0.5);
+}
+
+export function gallerySeekCandidatesMs(startMs: number, endMs: number): number[] {
+  const start = Math.max(0, startMs);
+  const end = Math.max(start + 200, endMs);
+  const span = end - start;
+  return GALLERY_SEEK_FRACTIONS.map((fraction) =>
+    Math.round(start + span * fraction),
+  );
+}
+
+export function gallerySeekCandidatesSec(
+  startSec: number,
+  endSec: number,
+): number[] {
+  return gallerySeekCandidatesMs(
+    Math.round(startSec * 1000),
+    Math.round(endSec * 1000),
+  ).map((value) => value / 1000);
+}
+
+export function scoreStillPixels(data: Uint8ClampedArray): number {
+  if (data.length < 16) {
+    return 0;
+  }
+  let sum = 0;
+  let sumSq = 0;
+  let count = 0;
+  for (let i = 0; i < data.length; i += 16) {
+    const luminance =
+      0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!;
+    sum += luminance;
+    sumSq += luminance * luminance;
+    count += 1;
+  }
+  if (!count) {
+    return 0;
+  }
+  const mean = sum / count;
+  if (mean < 8) {
+    return 0;
+  }
+  return sumSq / count - mean * mean;
 }
 
 export function galleryCardAspectRatio(aspect: GalleryAspect): "9 / 16" | "16 / 9" {

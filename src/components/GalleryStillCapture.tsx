@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { scoreStillPixels } from "../lib/galleryThumbnails";
 import { previewAndRenderSpec } from "../lib/generateComposition";
 import {
   paintLightweightComposition,
@@ -14,27 +15,35 @@ const HORIZONTAL_STILL = { width: 480, height: 270 };
 export function GalleryStillCapture({
   src,
   seekSec,
+  seekSecs,
   layout,
   aspect,
   onReady,
 }: {
   src: string;
-  seekSec: number;
+  seekSec?: number;
+  seekSecs?: number[];
   layout: AssemblyLayout;
   aspect: GalleryAspect;
   onReady: (dataUrl: string) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const candidates = (seekSecs?.length ? seekSecs : [seekSec ?? 0]).filter(
+    (value) => Number.isFinite(value),
+  );
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !src) {
+    if (!video || !src || !candidates.length) {
       return;
     }
     let cancelled = false;
-    const capture = () => {
+    let index = 0;
+    let bestScore = -1;
+    let bestUrl = "";
+    const paint = (): { url: string; score: number } | null => {
       if (cancelled || video.videoWidth < 2) {
-        return;
+        return null;
       }
       const canvas = document.createElement("canvas");
       const size = aspect === "horizontal" ? HORIZONTAL_STILL : VERTICAL_STILL;
@@ -42,7 +51,7 @@ export function GalleryStillCapture({
       canvas.height = size.height;
       const ctx = canvas.getContext("2d");
       if (!ctx) {
-        return;
+        return null;
       }
       if (aspect === "horizontal") {
         ctx.drawImage(video, 0, 0, size.width, size.height);
@@ -55,26 +64,48 @@ export function GalleryStillCapture({
         );
       }
       try {
-        onReady(canvas.toDataURL("image/jpeg", 0.72));
+        const pixels = ctx.getImageData(0, 0, size.width, size.height).data;
+        return {
+          url: canvas.toDataURL("image/jpeg", 0.72),
+          score: scoreStillPixels(pixels),
+        };
       } catch {
-        // Tainted or empty canvas stays in the preparation state.
+        return null;
       }
     };
-    const onSeeked = () => capture();
+    const seekNext = () => {
+      const duration = Number.isFinite(video.duration) ? video.duration : candidates[index]!;
+      const target = candidates[index] ?? 0;
+      video.currentTime = Math.max(0, Math.min(target, Math.max(0, duration - 0.05)));
+    };
+    const onSeeked = () => {
+      const captured = paint();
+      if (captured && captured.score >= bestScore) {
+        bestScore = captured.score;
+        bestUrl = captured.url;
+      }
+      index += 1;
+      if (index < candidates.length) {
+        seekNext();
+        return;
+      }
+      if (bestUrl) {
+        onReady(bestUrl);
+      }
+    };
     video.addEventListener("seeked", onSeeked);
-    video.addEventListener("loadeddata", () => {
-      const duration = Number.isFinite(video.duration) ? video.duration : seekSec;
-      video.currentTime = Math.max(0, Math.min(seekSec, Math.max(0, duration - 0.05)));
-    });
+    video.addEventListener("loadeddata", seekNext);
     video.src = src;
     video.load();
     return () => {
       cancelled = true;
       video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("loadeddata", seekNext);
       video.removeAttribute("src");
     };
   }, [
     aspect,
+    candidates.join(","),
     layout.cameraSize,
     layout.cameraX,
     layout.cameraY,
@@ -82,7 +113,6 @@ export function GalleryStillCapture({
     layout.gameplay,
     layout.layout,
     onReady,
-    seekSec,
     src,
   ]);
 

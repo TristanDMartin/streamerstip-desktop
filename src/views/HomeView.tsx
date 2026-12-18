@@ -15,7 +15,10 @@ import {
   visibleCreatorProjects,
 } from "../lib/creatorProjects";
 import { formatWhen } from "../lib/format";
-import { galleryThumbnailCacheKey } from "../lib/galleryThumbnails";
+import {
+  gallerySeekCandidatesSec,
+  galleryThumbnailCacheKey,
+} from "../lib/galleryThumbnails";
 import { isJobActive, summarizeProjectJobs } from "../lib/processingStages";
 import {
   defaultGalleryComposition,
@@ -349,13 +352,13 @@ function HomeRecentClips({
                             ? cardPlayback.src
                             : ""
                         }
-                        seekSec={
+                        seekSecs={
                           cardPlayback
-                            ? cardPlayback.range.startSec +
-                              (cardPlayback.range.endSec -
-                                cardPlayback.range.startSec) *
-                                0.35
-                            : 0
+                            ? gallerySeekCandidatesSec(
+                                cardPlayback.range.startSec,
+                                cardPlayback.range.endSec,
+                              )
+                            : []
                         }
                         layout={layout}
                         cacheKey={galleryThumbnailCacheKey({

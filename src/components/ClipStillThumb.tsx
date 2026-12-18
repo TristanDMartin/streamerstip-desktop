@@ -30,6 +30,7 @@ export function ClipStillThumb({
   sharedStillPath = null,
   captureSrc = "",
   seekSec = 0,
+  seekSecs,
   layout,
   aspect = "vertical",
   cacheKey,
@@ -41,6 +42,7 @@ export function ClipStillThumb({
   sharedStillPath?: string | null;
   captureSrc?: string;
   seekSec?: number;
+  seekSecs?: number[];
   layout: AssemblyLayout;
   aspect?: GalleryAspect;
   cacheKey: string;
@@ -71,6 +73,7 @@ export function ClipStillThumb({
         <GalleryStillCapture
           src={captureSrc}
           seekSec={seekSec}
+          seekSecs={seekSecs}
           layout={layout}
           aspect={aspect}
           onReady={(dataUrl) => {

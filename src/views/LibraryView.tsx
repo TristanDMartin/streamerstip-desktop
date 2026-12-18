@@ -37,7 +37,7 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
-import { galleryThumbnailCacheKey, uniqueClipStillPath } from "../lib/galleryThumbnails";
+import { gallerySeekCandidatesSec, galleryThumbnailCacheKey, uniqueClipStillPath } from "../lib/galleryThumbnails";
 import { pathWithinDataDir, videoPlaybackSrc } from "../lib/mediaPlaybackUrl";
 import {
   previewAndRenderSpec,
@@ -1164,11 +1164,13 @@ function LibraryCard({
               stillPath={item.thumbnailPath ?? null}
               sharedStillPath={sharedStillPath}
               captureSrc={captureSrc}
-              seekSec={
+              seekSecs={
                 cardPlayback
-                  ? cardPlayback.range.startSec +
-                    (cardPlayback.range.endSec - cardPlayback.range.startSec) * 0.35
-                  : 0
+                  ? gallerySeekCandidatesSec(
+                      cardPlayback.range.startSec,
+                      cardPlayback.range.endSec,
+                    )
+                  : []
               }
               layout={sharedComposition}
               cacheKey={galleryThumbnailCacheKey({

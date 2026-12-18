@@ -21,6 +21,7 @@ import { registeredGenerateOutputPath } from "../lib/generateOutputFolder";
 import {
   GALLERY_THUMBNAIL_PREP_LABEL,
   galleryCardAspectRatio,
+  gallerySeekCandidatesSec,
   galleryThumbnailCacheKey,
   readCachedGalleryStill,
   resolveGalleryThumbnail,
@@ -275,10 +276,12 @@ export function ResultsGalleryView({
           cachedPreviewPath: captureCached,
         })
       : null;
-  const captureSeekSec = capturePlayback
-    ? capturePlayback.range.startSec +
-      (capturePlayback.range.endSec - capturePlayback.range.startSec) * 0.35
-    : 0;
+  const captureSeekSecs = capturePlayback
+    ? gallerySeekCandidatesSec(
+        capturePlayback.range.startSec,
+        capturePlayback.range.endSec,
+      )
+    : [];
 
   const rememberStill = useCallback(
     (key: string, dataUrl: string) => {
@@ -875,7 +878,7 @@ export function ResultsGalleryView({
       !capturePlayback.needsPreviewWindow ? (
         <GalleryStillCapture
           src={capturePlayback.src}
-          seekSec={captureSeekSec}
+          seekSecs={captureSeekSecs}
           layout={galleryAssemblyLayout(captureCard.edit, media, aspect)}
           aspect={aspect}
           onReady={(dataUrl) => {

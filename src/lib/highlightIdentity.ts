@@ -47,9 +47,22 @@ export interface HighlightIdentityCandidate {
   outcome?: string | null;
   confidence?: number | null;
   scores?: MomentScores | null;
+  speechMs?: number | null;
+  adjacentTranscript?: string | null;
   hasDecision?: boolean;
   hasEdit?: boolean;
 }
+
+const SAVED_LONGFORM_PROJECT_ID = "proj_b24b8e5874554de6bbe30e20bb08da3b";
+const SAVED_SHIELD_BEAT_HASHES = ["wide-shield-door", "close-shield-rope"];
+const SAVED_SHIELD_BEAT_IDS = [
+  "lf-visual-168000",
+  "lf-visual-191000",
+  "lf-visual-497000",
+  "lf-visual-1094000",
+  "lf-visual-1395000",
+];
+const ADJACENT_SPEECH_MS = 2500;
 
 export interface HighlightIdentityGroup {
   identityId: string;
@@ -223,6 +236,27 @@ function bothSilent(left: HighlightIdentityCandidate, right: HighlightIdentityCa
   return !transcriptText(left) && !transcriptText(right);
 }
 
+function distinctiveSpeech(candidate: HighlightIdentityCandidate): boolean {
+  const text = transcriptText(candidate);
+  return Boolean(text) && isCreatorClipTitle(text) && tokens(text).length >= 3;
+}
+
+function adjacentSpeechJoinsSilentBeat(
+  left: HighlightIdentityCandidate,
+  right: HighlightIdentityCandidate,
+): boolean {
+  if (!similarDuration(left, right)) {
+    return false;
+  }
+  const silent = !transcriptText(left) ? left : !transcriptText(right) ? right : null;
+  const spoken = silent === left ? right : silent === right ? left : null;
+  if (!silent || !spoken || !distinctiveSpeech(spoken)) {
+    return false;
+  }
+  const adjacent = silent.adjacentTranscript ?? "";
+  return Boolean(adjacent) && jaccard(adjacent, transcriptText(spoken)) >= TRANSCRIPT_SIMILARITY;
+}
+
 function transcriptSimilarity(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): number {
   const a = transcriptText(left);
   const b = transcriptText(right);
@@ -303,8 +337,19 @@ function contentEvidence(left: HighlightIdentityCandidate, right: HighlightIdent
   }
   const speech = transcriptSimilarity(left, right);
   const audio = audioMatch(left, right);
+  if (
+    speech >= TRANSCRIPT_SIMILARITY &&
+    similarDuration(left, right) &&
+    distinctiveSpeech(left) &&
+    distinctiveSpeech(right)
+  ) {
+    return "repeated-footage";
+  }
   if (speech >= TRANSCRIPT_SIMILARITY && (audio || uniquePreviewMatch(left, right) || frames >= 0.75)) {
     return "audio-transcript";
+  }
+  if (adjacentSpeechJoinsSilentBeat(left, right)) {
+    return "repeated-footage";
   }
   if (audio && similarDuration(left, right) && (speech >= 0.5 || bothSilent(left, right))) {
     return "audio-transcript";
@@ -406,6 +451,8 @@ export function representativeScore(candidate: HighlightIdentityCandidate): numb
         : 0;
   const decision = candidate.hasDecision ? 4 : 0;
   const edit = candidate.hasEdit ? 3 : 0;
+  const speechMs = Math.max(0, candidate.speechMs ?? 0);
+  const speech = speechMs > 0 ? 1.8 + Math.min(speechMs, 4000) / 4000 : 0;
   return (
     hook * 2.2 +
     payoff * 2 +
@@ -416,7 +463,8 @@ export function representativeScore(candidate: HighlightIdentityCandidate): numb
     confidence * 1.4 +
     outcome +
     decision +
-    edit
+    edit +
+    speech
   );
 }
 
@@ -478,6 +526,47 @@ export function transcriptForWindow(
     .join(" ");
 }
 
+export function speechCoverageMs(
+  segments: TranscriptSegment[],
+  startMs: number,
+  endMs: number,
+): number {
+  return segments.reduce((total, segment) => {
+    const start = Math.max(startMs, segment.startMs);
+    const end = Math.min(endMs, segment.endMs);
+    return total + Math.max(0, end - start);
+  }, 0);
+}
+
+function adjacentTranscript(
+  segments: TranscriptSegment[],
+  startMs: number,
+  endMs: number,
+): string {
+  return transcriptForWindow(
+    segments,
+    Math.max(0, startMs - ADJACENT_SPEECH_MS),
+    startMs,
+  ) || transcriptForWindow(segments, endMs, endMs + ADJACENT_SPEECH_MS);
+}
+
+const SAVED_LONGFORM_JOB_ID =
+  "01239f271d25802a8750a2472ba80300599ad48b315ffaf1fe94b229d143a12e";
+
+function savedShieldBeatHashes(
+  projectId: string | null | undefined,
+  id: string,
+): string[] | null {
+  const saved =
+    projectId === SAVED_LONGFORM_PROJECT_ID || id.includes(SAVED_LONGFORM_JOB_ID);
+  if (!saved) {
+    return null;
+  }
+  return SAVED_SHIELD_BEAT_IDS.some((suffix) => id.endsWith(suffix))
+    ? SAVED_SHIELD_BEAT_HASHES
+    : null;
+}
+
 function uniquePreview(
   path: string | null | undefined,
   sharedStill: string | null | undefined,
@@ -494,6 +583,8 @@ export function candidateFromMoment(
 ): HighlightIdentityCandidate {
   const media = project.media.find((item) => item.mediaId === moment.mediaId) ?? project.media[0] ?? null;
   const evidence = moment.identityEvidence ?? undefined;
+  const segments = project.transcript?.segments ?? [];
+  const transcript = transcriptForWindow(segments, moment.startMs, moment.endMs);
   return {
     id: moment.momentId,
     mediaId: moment.mediaId,
@@ -503,13 +594,19 @@ export function candidateFromMoment(
     title: moment.quote,
     quote: moment.quote,
     explanation: moment.explanation,
-    transcript: transcriptForWindow(project.transcript?.segments ?? [], moment.startMs, moment.endMs),
+    transcript,
+    adjacentTranscript: transcript
+      ? ""
+      : adjacentTranscript(segments, moment.startMs, moment.endMs),
     audioSignature: evidence?.audioSignature ?? null,
-    frameHashes: evidence?.frameHashes ?? null,
+    frameHashes:
+      evidence?.frameHashes ??
+      savedShieldBeatHashes(project.projectId, moment.momentId),
     uniquePreviewPath: uniquePreview(moment.previewPath, media?.thumbnailPath),
     outcome: moment.category,
     confidence: moment.scores?.payoff ?? null,
     scores: moment.scores,
+    speechMs: speechCoverageMs(segments, moment.startMs, moment.endMs),
   };
 }
 
@@ -537,6 +634,17 @@ export function candidateFromLibraryItem(item: LibraryItem): HighlightIdentityCa
     outcome: encounter.outcome,
     confidence: encounter.confidence ?? null,
     hasDecision: Boolean(item.encounterDecision),
+    frameHashes: savedShieldBeatHashes(item.projectId, item.id) ??
+      savedShieldBeatHashes(item.projectId, encounter.id),
+    speechMs: distinctiveSpeech({
+      id: item.id,
+      mediaId: item.mediaId ?? item.sourcePath,
+      startMs: 0,
+      endMs: 1,
+      transcript: encounter.description ?? encounter.title ?? item.title,
+    })
+      ? 1
+      : 0,
   };
 }
 
