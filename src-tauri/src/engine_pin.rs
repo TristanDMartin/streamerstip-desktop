@@ -28,7 +28,7 @@ struct Candidate {
 
 pub fn expected_engine_sha() -> String {
     parse_expected_engine_sha(ENGINE_PIN_MD)
-        .unwrap_or_else(|| "9d308344eac2d301031f69de5d7908e55861cfdd".into())
+        .unwrap_or_else(|| "fc63404b02ef572bdd672b74f0adc5ea71c2006d".into())
 }
 
 pub fn parse_expected_engine_sha(markdown: &str) -> Option<String> {
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn engine_pin_markdown_first_sha_is_unified_candidate() {
         let parsed = parse_expected_engine_sha(ENGINE_PIN_MD).unwrap();
-        assert_eq!(parsed, "9d308344eac2d301031f69de5d7908e55861cfdd");
+        assert_eq!(parsed, "fc63404b02ef572bdd672b74f0adc5ea71c2006d");
         assert_eq!(expected_engine_sha(), parsed);
         assert!(ENGINE_PIN_MD.contains("5edfed96807c4230176f1137a7f286d5fef3020b"));
         assert!(ENGINE_PIN_MD.contains("9d0b6b6180882fc799edd2215e4610f3d6e129ca"));
