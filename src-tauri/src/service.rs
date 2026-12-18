@@ -3009,6 +3009,38 @@ fn canonical_scanner_layout(layout: &str) -> Option<&'static str> {
     }
 }
 
+fn reliable_scanner_webcam(region: &str, geometry: Option<&WebcamGeometry>) -> bool {
+    let crop = region.trim();
+    if crop.is_empty() || is_forbidden_generic_facecam(crop) || parse_percent_rect_str(crop).is_none() {
+        return false;
+    }
+    let Some(geometry) = geometry else {
+        return true;
+    };
+    if geometry.source == "manual" {
+        return true;
+    }
+    if crop != geometry.crop.trim() {
+        return true;
+    }
+    matches!(geometry.confidence.as_str(), "high" | "medium")
+}
+
+fn resolve_vertical_scanner_layout(
+    layout: &str,
+    region: &str,
+    geometry: Option<&WebcamGeometry>,
+) -> &'static str {
+    let reliable = reliable_scanner_webcam(region, geometry);
+    match layout {
+        "gameplay" | "gameplay-only" => "gameplay",
+        "balanced" | "balanced-split" if reliable => "balanced",
+        "floating" | "floating-webcam" if reliable => "floating",
+        _ if reliable => "floating",
+        _ => "gameplay",
+    }
+}
+
 fn director_assembly_worker(checkout: &Path) -> PathBuf {
     checkout.join("services/tippy-vod-scanner/src/desktopAssembly.ts")
 }
@@ -3180,13 +3212,24 @@ fn run_director_worker(
     result
 }
 
-pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, settings: AssemblyLayout, preview_only: bool) -> DesktopResult<Project> {
+pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, mut settings: AssemblyLayout, preview_only: bool) -> DesktopResult<Project> {
     let error = |message: &str| DesktopError::Message(message.into());
     if !matches!(orientation, "horizontal" | "vertical") {
         return Err(error("Choose horizontal or vertical export."));
     }
     let run = DirectorRun::start(state, project_id)?;
-    let layout = if orientation == "horizontal" || settings.layout.is_empty() { "full" } else { &settings.layout };
+    let requested_layout = if orientation == "horizontal" || settings.layout.is_empty() {
+        "full".to_string()
+    } else {
+        settings.layout.clone()
+    };
+    let layout_owned = if orientation == "vertical" {
+        resolve_vertical_scanner_layout(&requested_layout, settings.facecam.as_str(), None).to_string()
+    } else {
+        requested_layout
+    };
+    settings.layout = layout_owned;
+    let layout = settings.layout.as_str();
     if !matches!(layout, "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred") {
         return Err(error("Choose a supported Director layout."));
     }
@@ -3485,7 +3528,7 @@ pub fn export_scanner_encounter(
         return Err(err("Invalid Director format or layout"));
     }
     let requested = if orientation == "horizontal" { "full" } else { layout };
-    let Some(canonical_layout) = canonical_scanner_layout(requested) else {
+    let Some(mut canonical_layout) = canonical_scanner_layout(requested) else {
         return Err(err("Choose Floating Webcam, Balanced Split, Gameplay Only, or Horizontal Full."));
     };
     let item = lock(&state.library).snapshot().items.into_iter()
@@ -3510,6 +3553,13 @@ pub fn export_scanner_encounter(
     let mut region = if region.trim().is_empty() { stored } else { region.trim().to_string() };
     if is_forbidden_generic_facecam(&region) {
         region.clear();
+    }
+    if orientation == "vertical" {
+        canonical_layout = resolve_vertical_scanner_layout(
+            canonical_layout,
+            &region,
+            inherited.as_ref(),
+        );
     }
     if layout_needs_facecam(canonical_layout) && (region.is_empty() || is_forbidden_generic_facecam(&region)) {
         return Err(err(WEBCAM_MISSING_MESSAGE));
@@ -5128,6 +5178,19 @@ mod tests {
         assert_eq!(canonical_scanner_layout("floating"), Some("floating"));
         assert_eq!(canonical_scanner_layout("gameplay-only"), Some("gameplay"));
         assert_eq!(canonical_scanner_layout("reaction"), None);
+        assert_eq!(resolve_vertical_scanner_layout("full", "", None), "gameplay");
+        assert_eq!(
+            resolve_vertical_scanner_layout("full", "78,8,18,24", None),
+            "floating"
+        );
+        assert_eq!(
+            resolve_vertical_scanner_layout("balanced", "78,8,18,24", None),
+            "balanced"
+        );
+        assert_eq!(
+            resolve_vertical_scanner_layout("horizontal-full", "", None),
+            "gameplay"
+        );
         assert!(is_forbidden_generic_facecam("70,5,28,32"));
         assert!(is_forbidden_generic_facecam("70, 5, 28, 32"));
         assert!(!is_forbidden_generic_facecam("75,0,25,25"));

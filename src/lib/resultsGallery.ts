@@ -15,7 +15,10 @@ import {
   isHeavyProjectMedia,
 } from "./clipPlayback";
 import { defaultAssemblyLayout } from "./exportCompositionSpec";
-import { recommendedGenerateLayout } from "./generateComposition";
+import {
+  recommendedGenerateLayout,
+  resolvePortraitLayout,
+} from "./generateComposition";
 import {
   PREVIEW_WINDOW_CACHE_CAP,
   createPreviewWindowCache,
@@ -25,7 +28,7 @@ import {
 } from "./previewWindowCache";
 import { videoPlaybackSrc } from "./mediaPlaybackUrl";
 import { applySafeStudioLayout } from "./studioLayout";
-import { validStoredCrop } from "./webcamGeometry";
+import { reliableWebcamCrop, validStoredCrop } from "./webcamGeometry";
 import { alignPreviewWindowStart, previewWindowCovers } from "./previewWindow";
 
 export const GALLERY_STORAGE_PREFIX = "tippy-results-gallery:";
@@ -117,7 +120,11 @@ export function libraryItemIdForMoment(momentId: string): string | null {
 }
 
 export function defaultGalleryComposition(media: MediaAsset | null): AssemblyLayout {
-  const storedCrop = validStoredCrop(media?.webcamGeometry?.crop ?? "") ?? "";
+  const storedCrop =
+    reliableWebcamCrop({
+      crop: media?.webcamGeometry?.crop,
+      geometry: media?.webcamGeometry,
+    }) ?? "";
   const layoutId = recommendedGenerateLayout({
     hasReliableWebcam: Boolean(storedCrop),
     orientation: "vertical",
@@ -127,6 +134,27 @@ export function defaultGalleryComposition(media: MediaAsset | null): AssemblyLay
     facecam: storedCrop,
     gameplay: layoutId === "gameplay-only" ? "0,0,100,100" : "",
   });
+}
+
+export function sanitizeGalleryCardEdit(
+  edit: GalleryCardEdit,
+  media: MediaAsset | null,
+): GalleryCardEdit {
+  const facecam =
+    reliableWebcamCrop({
+      crop: edit.facecam,
+      geometry: media?.webcamGeometry,
+    }) ?? "";
+  const layout = resolvePortraitLayout({
+    requested: edit.layout,
+    facecam: edit.facecam,
+    geometry: media?.webcamGeometry,
+  });
+  return {
+    ...edit,
+    layout,
+    facecam,
+  };
 }
 
 export function defaultCardEdit(
@@ -213,10 +241,11 @@ export function persistGalleryEdit(
   state: GalleryPersistedState,
   momentId: string,
   edit: GalleryCardEdit,
+  media: MediaAsset | null = null,
 ): GalleryPersistedState {
   return {
     ...state,
-    edits: { ...state.edits, [momentId]: edit },
+    edits: { ...state.edits, [momentId]: sanitizeGalleryCardEdit(edit, media) },
   };
 }
 
@@ -227,7 +256,10 @@ export function galleryCardsFromProject(
   const mediaById = new Map(project.media.map((item) => [item.mediaId, item]));
   return project.moments.map((moment) => {
     const media = mediaById.get(moment.mediaId) ?? project.media[0] ?? null;
-    const edit = state.edits[moment.momentId] ?? defaultCardEdit(moment, media);
+    const edit = sanitizeGalleryCardEdit(
+      state.edits[moment.momentId] ?? defaultCardEdit(moment, media),
+      media,
+    );
     return {
       momentId: moment.momentId,
       mediaId: moment.mediaId,
@@ -331,14 +363,21 @@ export function applyGalleryWebcamLayout(
     Boolean(validStoredCrop(edit.facecam) || validStoredCrop(recordingCrop)),
     recordingCrop,
   );
-  return {
-    edit: {
+  const sanitized = sanitizeGalleryCardEdit(
+    {
       ...edit,
       layout: applied.settings.layout,
-      facecam: applied.settings.facecam,
+      facecam: applied.settings.facecam || recordingCrop,
     },
+    null,
+  );
+  return {
+    edit: sanitized,
     note: applied.note,
-    canPreview: applied.canGenerate || nextLayout === "gameplay" || nextLayout === "full",
+    canPreview:
+      applied.canGenerate ||
+      sanitized.layout === "gameplay" ||
+      nextLayout === "gameplay",
   };
 }
 
@@ -443,17 +482,17 @@ export function resolveGalleryPlayback(input: {
 export function galleryExportLayout(
   layout: AssemblyLayout["layout"],
   aspect: GalleryAspect,
+  facecam = "",
+  geometry: MediaAsset["webcamGeometry"] = null,
 ): "full" | "balanced" | "floating" | "gameplay" {
   if (aspect === "horizontal") {
     return "full";
   }
-  if (layout === "balanced") {
-    return "balanced";
-  }
-  if (layout === "gameplay") {
-    return "gameplay";
-  }
-  return "floating";
+  return resolvePortraitLayout({
+    requested: layout,
+    facecam,
+    geometry,
+  });
 }
 
 export function galleryBatchExportIds(

@@ -10,7 +10,10 @@ import {
 } from "../api";
 import { captionPreviewTokens } from "../lib/captionPreview";
 import { formatDuration } from "../lib/format";
-import { previewAndRenderSpec } from "../lib/generateComposition";
+import {
+  previewAndRenderSpec,
+  resolvePortraitLayout,
+} from "../lib/generateComposition";
 import { registeredGenerateOutputPath } from "../lib/generateOutputFolder";
 import {
   GALLERY_ACTIVE_PLAYER_CAP,
@@ -26,6 +29,7 @@ import {
   galleryCardsFromProject,
   galleryExportLayout,
   libraryDecisionForGallery,
+  sanitizeGalleryCardEdit,
   lookupGalleryPreviewCache,
   nextUndecidedCard,
   paginateGalleryCards,
@@ -121,11 +125,17 @@ export function ResultsGalleryView({
     null;
   const editingCard = cards.find((card) => card.momentId === editingId) ?? null;
   const composition = defaultGalleryComposition(media);
+  const portraitLayout = resolvePortraitLayout({
+    requested: activeCard?.edit.layout ?? composition.layout,
+    facecam: activeCard?.edit.facecam ?? composition.facecam,
+    geometry: media?.webcamGeometry,
+  });
   const activeLayout: AssemblyLayout = {
     ...composition,
     ...(activeCard
-      ? { layout: activeCard.edit.layout, facecam: activeCard.edit.facecam }
-      : {}),
+      ? { layout: portraitLayout, facecam: activeCard.edit.facecam }
+      : { layout: portraitLayout }),
+    gameplay: portraitLayout === "gameplay" ? "0,0,100,100" : composition.gameplay,
   };
   const exportSpec = previewAndRenderSpec(
     aspect === "horizontal" ? { ...activeLayout, layout: "full" } : activeLayout,
@@ -225,7 +235,7 @@ export function ResultsGalleryView({
   }
 
   async function saveEdit(card: GalleryCard, edit: GalleryCard["edit"]) {
-    persist(persistGalleryEdit(state, card.momentId, edit));
+    persist(persistGalleryEdit(state, card.momentId, edit, media));
     if (card.libraryItemId) {
       try {
         await saveHighlightBounds(card.libraryItemId, {
@@ -256,7 +266,12 @@ export function ResultsGalleryView({
           await exportScannerEncounter({
             itemId: card.libraryItemId,
             orientation: orientation === "horizontal" ? "horizontal" : "vertical",
-            layout: galleryExportLayout(card.edit.layout, orientation),
+            layout: galleryExportLayout(
+              card.edit.layout,
+              orientation,
+              card.edit.facecam,
+              media?.webcamGeometry,
+            ),
             region: card.edit.facecam,
             captions: card.edit.captionsEnabled,
             version: null,
@@ -267,7 +282,15 @@ export function ResultsGalleryView({
           orientation === "horizontal" ? "horizontal" : "vertical",
           {
             ...composition,
-            layout: orientation === "horizontal" ? "full" : card.edit.layout,
+            layout:
+              orientation === "horizontal"
+                ? "full"
+                : galleryExportLayout(
+                    card.edit.layout,
+                    "vertical",
+                    card.edit.facecam,
+                    media?.webcamGeometry,
+                  ),
             facecam: card.edit.facecam,
           },
           false,
@@ -409,6 +432,7 @@ export function ResultsGalleryView({
               <div className="results-gallery-swipe-meta">
                 <strong>{swipeCard.title}</strong>
                 <span>{formatDuration(swipeCard.durationMs)}</span>
+                <span>{portraitLayoutLabel(swipeCard, media, aspect)}</span>
               </div>
               <div className="results-gallery-actions">
                 <button
@@ -490,6 +514,9 @@ export function ResultsGalleryView({
                 <div className="results-gallery-card-meta">
                   <strong>{card.title}</strong>
                   <span>{formatDuration(card.durationMs)}</span>
+                  <span data-testid={`gallery-layout-${card.momentId}`}>
+                    {portraitLayoutLabel(card, media, aspect)}
+                  </span>
                 </div>
                 <div className="results-gallery-card-actions">
                   <button
@@ -578,7 +605,9 @@ export function ResultsGalleryView({
           card={editingCard}
           recordingCrop={media?.webcamGeometry?.crop ?? ""}
           onCancel={() => setEditingId(null)}
-          onSave={(edit) => void saveEdit(editingCard, edit)}
+          onSave={(edit) =>
+            void saveEdit(editingCard, sanitizeGalleryCardEdit(edit, media))
+          }
         />
       ) : null}
       <span hidden data-testid="gallery-active-player-count">
@@ -586,6 +615,25 @@ export function ResultsGalleryView({
       </span>
       <span hidden>{GALLERY_ACTIVE_PLAYER_CAP}</span>
     </section>
+  );
+}
+
+function portraitLayoutLabel(
+  card: GalleryCard,
+  media: Project["media"][number] | null,
+  aspect: GalleryAspect,
+): string {
+  if (aspect === "horizontal") {
+    return "Horizontal Full";
+  }
+  const portrait = resolvePortraitLayout({
+    requested: card.edit.layout,
+    facecam: card.edit.facecam,
+    geometry: media?.webcamGeometry,
+  });
+  return (
+    DIRECTOR_PRESETS.find((preset) => preset.layout === portrait)?.label ??
+    "Gameplay Only"
   );
 }
 

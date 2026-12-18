@@ -18,6 +18,7 @@ import {
   previewAndRenderSpec,
   recommendedGenerateLayout,
   recommendedGenerateLayoutForDetection,
+  resolvePortraitLayout,
   scannerExportWorker,
 } from "./generateComposition";
 import { DIRECTOR_PRESETS } from "./studioLayout";
@@ -208,6 +209,53 @@ describe("generateComposition", () => {
     }
     expect(generated.spec.layout).toBe("gameplay");
     expect(generated.spec.webcam?.hasFacecam).toBe(false);
+  });
+
+  it("resolves vertical export to an accepted portrait layout", () => {
+    expect(resolvePortraitLayout({ requested: "full" })).toBe("gameplay");
+    expect(
+      resolvePortraitLayout({
+        requested: "full",
+        facecam: "75,0,25,25",
+        geometry: {
+          crop: "75,0,25,25",
+          confidence: "high",
+          source: "detected",
+        },
+      }),
+    ).toBe("floating");
+    expect(
+      resolvePortraitLayout({
+        requested: "balanced",
+        facecam: "75,0,25,25",
+        geometry: {
+          crop: "75,0,25,25",
+          confidence: "medium",
+          source: "stored",
+        },
+      }),
+    ).toBe("balanced");
+    expect(
+      resolvePortraitLayout({
+        requested: "floating",
+        facecam: "75,0,25,25",
+        geometry: {
+          crop: "75,0,25,25",
+          confidence: "low",
+          source: "detected",
+        },
+      }),
+    ).toBe("gameplay");
+    const generated = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({ layout: "full" }),
+    });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.settings.layout).toBe("gameplay");
+    expect(generated.spec.layout).toBe("gameplay");
   });
 
   it("recommends Gameplay Only when the recording has no reliable webcam", () => {

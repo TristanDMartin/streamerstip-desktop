@@ -34,6 +34,7 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
+import { resolvePortraitLayout } from "../lib/generateComposition";
 import {
   ASPECT_FILTERS,
   canMoveFolder,
@@ -899,17 +900,32 @@ function LibraryCard({
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
   const [exporting, setExporting] = useState(false);
-  const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">("full");
+  const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">(
+    () =>
+      resolvePortraitLayout({
+        requested: null,
+        facecam: item.webcamGeometry?.crop,
+        geometry: item.webcamGeometry,
+      }),
+  );
   const [region, setRegion] = useState(item.webcamGeometry?.crop ?? "");
   const [captions, setCaptions] = useState(true);
   const exportAs = async (orientation: "horizontal" | "vertical") => {
     setExporting(true);
     try {
       const stored = item.webcamGeometry?.crop ?? "";
+      const crop = region.trim() || stored;
       await onExport({
         orientation,
-        layout: orientation === "horizontal" ? "full" : layout,
-        region: region.trim() || stored,
+        layout:
+          orientation === "horizontal"
+            ? "full"
+            : resolvePortraitLayout({
+                requested: layout,
+                facecam: crop,
+                geometry: item.webcamGeometry,
+              }),
+        region: crop,
         captions,
         version: versionId && versionId !== "evidence" ? versionId : null,
       });

@@ -218,4 +218,87 @@ describe("ResultsGalleryView", () => {
       }),
     );
   });
+
+  it("previews and exports Gameplay Only when webcam geometry is missing", async () => {
+    const project = galleryProject();
+    project.media[0]!.webcamGeometry = null;
+    render(
+      <ResultsGalleryView
+        project={project}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onExportAssembly={async () => project}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
+    expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
+      "gameplay",
+    );
+    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Gameplay Only");
+    fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
+    await waitFor(() => {
+      expect(exportScannerEncounter).toHaveBeenCalledWith(
+        expect.objectContaining({
+          itemId: "encounter:rec",
+          orientation: "vertical",
+          layout: "gameplay",
+        }),
+      );
+    });
+  });
+
+  it("does not preview a persisted Horizontal Full layout as a vertical clip", () => {
+    localStorage.setItem(
+      "tippy-results-gallery:proj_gallery_view",
+      JSON.stringify({
+        decisions: {},
+        undoStack: [],
+        edits: {
+          enc_rec: {
+            startMs: 1000,
+            endMs: 6000,
+            captionsEnabled: true,
+            layout: "full",
+            facecam: "",
+          },
+        },
+        mode: "grid",
+        queue: "recommended",
+      }),
+    );
+    render(
+      <ResultsGalleryView
+        project={galleryProject()}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onExportAssembly={async () => galleryProject()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
+    expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).not.toBe(
+      "full",
+    );
+    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Floating Webcam");
+  });
+
+  it("keeps Horizontal Full as the explicit horizontal export choice", async () => {
+    render(
+      <ResultsGalleryView
+        project={galleryProject()}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onExportAssembly={async () => galleryProject()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("gallery-aspect-toggle"));
+    fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
+    await waitFor(() => {
+      expect(exportScannerEncounter).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orientation: "horizontal",
+          layout: "full",
+        }),
+      );
+    });
+  });
 });

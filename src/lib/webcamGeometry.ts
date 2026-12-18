@@ -124,6 +124,35 @@ export function validStoredCrop(value: string | null | undefined): string | null
   return normalizePercentCrop(value);
 }
 
+export function isReliableWebcamConfidence(
+  confidence: string | null | undefined,
+): boolean {
+  return confidence === "high" || confidence === "medium";
+}
+
+export function reliableWebcamCrop(input: {
+  crop?: string | null;
+  geometry?: Pick<WebcamGeometry, "crop" | "confidence" | "source"> | null;
+}): string | null {
+  const typedCrop = validStoredCrop(input.crop ?? "");
+  const geometry = input.geometry ?? null;
+  const storedCrop = validStoredCrop(geometry?.crop ?? "");
+  if (typedCrop && typedCrop !== storedCrop) {
+    return typedCrop;
+  }
+  const crop = typedCrop || storedCrop;
+  if (!crop) {
+    return null;
+  }
+  if (!geometry) {
+    return crop;
+  }
+  if (geometry.source === "manual") {
+    return crop;
+  }
+  return isReliableWebcamConfidence(geometry.confidence) ? crop : null;
+}
+
 export function resolveWebcamGeometry(input: {
   stored?: WebcamGeometry | null;
   detectedCrop?: string | null;

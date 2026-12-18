@@ -213,6 +213,21 @@ describe("results gallery composition and playback bounds", () => {
     expect(composition.layout).toBe("gameplay");
   });
 
+  it("falls back to Gameplay Only when stored webcam confidence is unreliable", () => {
+    const composition = defaultGalleryComposition(
+      media({
+        webcamGeometry: {
+          crop: "78,8,18,24",
+          shape: "circular",
+          corner: "top-right",
+          confidence: "low",
+          source: "detected",
+        },
+      }),
+    );
+    expect(composition.layout).toBe("gameplay");
+  });
+
   it("applies captions from existing sourceWords", () => {
     const frame = galleryCaptionFrame({
       segments: project([]).transcript.segments,
@@ -308,8 +323,47 @@ describe("results gallery quick edit and export plan", () => {
     );
     const balanced = applyGalleryWebcamLayout(start, "balanced", "78,8,18,24");
     expect(balanced.edit.layout).toBe("balanced");
-    expect(galleryExportLayout(balanced.edit.layout, "vertical")).toBe("balanced");
+    expect(
+      galleryExportLayout(
+        balanced.edit.layout,
+        "vertical",
+        balanced.edit.facecam,
+        media().webcamGeometry,
+      ),
+    ).toBe("balanced");
     expect(galleryExportLayout(balanced.edit.layout, "horizontal")).toBe("full");
+  });
+
+  it("never exports Horizontal Full as a vertical clip", () => {
+    expect(galleryExportLayout("full", "vertical", "78,8,18,24", media().webcamGeometry)).toBe(
+      "floating",
+    );
+    expect(galleryExportLayout("full", "vertical", "", null)).toBe("gameplay");
+    expect(
+      galleryExportLayout("full", "vertical", "78,8,18,24", {
+        crop: "78,8,18,24",
+        shape: "circular",
+        corner: "top-right",
+        confidence: "low",
+        source: "detected",
+      }),
+    ).toBe("gameplay");
+    const persisted = galleryCardsFromProject(
+      project([moment({ momentId: "enc_a", category: "Recommended" })]),
+      persistGalleryEdit(
+        readGalleryState("proj_gallery", memoryStorage()),
+        "enc_a",
+        {
+          startMs: 1000,
+          endMs: 8000,
+          captionsEnabled: true,
+          layout: "full",
+          facecam: "",
+        },
+        media(),
+      ),
+    );
+    expect(persisted[0]?.edit.layout).toBe("floating");
   });
 
   it("exports the selection, otherwise approved clips", () => {
