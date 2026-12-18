@@ -604,6 +604,47 @@ function Invoke-LongformSession([string]$sessionKey) {
   Log 'Find AI started'
   $null = Cap $hwnd "$label-04-findai.png"
 
+  # Long-form under streaming_safe defers automatic discovery; creator Resume is mandatory
+  # (Guard admission, not auto-admit / not threshold weaken).
+  $deferDeadline = (Get-Date).AddMinutes(5)
+  while ((Get-Date) -lt $deferDeadline) {
+    $snapDefer = Get-ProjectSnapshot $data
+    $pausedCanon = @($snapDefer.jobs | Where-Object {
+      $_.jobType -match 'canonical' -and $_.state -match 'paused'
+    })
+    $runningCanon = @($snapDefer.jobs | Where-Object {
+      $_.jobType -match 'canonical' -and $_.state -match 'running|queued|ready|active'
+    })
+    if ($runningCanon.Count -gt 0) {
+      Log 'canonical running after Find AI (no deferral resume needed)'
+      break
+    }
+    if ($pausedCanon.Count -eq 0) { Start-Sleep 2; continue }
+    Log "canonical paused after Find AI — opening progress + Guard Resume"
+    $root = Get-Root $hwnd
+    # Processing surface may be behind Home; open paused card / View Progress first.
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Button)
+    $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+    for ($i = 0; $i -lt $btns.Count; $i++) {
+      $el = $btns.Item($i)
+      $n = [string]$el.Current.Name
+      if ($n -and $n -match 'Paused|View Progress') {
+        try { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {}
+        Start-Sleep 2
+        break
+      }
+    }
+    $root = Get-Root $hwnd
+    if (Invoke-NamedButton $root 'Resume' 20) {
+      Log 'Resume clicked for deferred long-form discovery'
+      Start-Sleep 8
+      break
+    }
+    Start-Sleep 2
+  }
+
   $cancelDone = $false
   $resumeDone = $false
   $preCancelMtimes = $null
