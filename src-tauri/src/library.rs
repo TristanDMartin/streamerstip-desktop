@@ -179,9 +179,22 @@ impl LibraryStore {
     pub fn snapshot(&mut self) -> LibrarySnapshot {
         self.refresh_missing();
         self.refresh_aspects();
+        let catalog = self.catalog.items.clone();
+        let items = catalog
+            .iter()
+            .map(|item| {
+                let mut hydrated = item.clone();
+                if hydrated.webcam_geometry.is_none() {
+                    if let Some(geometry) = inherited_webcam_geometry(item, &catalog) {
+                        hydrated.webcam_geometry = Some(geometry.clone());
+                    }
+                }
+                hydrated
+            })
+            .collect();
         LibrarySnapshot {
             folders: self.catalog.folders.clone(),
-            items: self.catalog.items.clone(),
+            items,
             memberships: self.catalog.memberships.clone(),
         }
     }
@@ -1681,6 +1694,14 @@ mod tests {
         let inherited = inherited_webcam_geometry(&encounter, &catalog).unwrap();
         assert_eq!(inherited.crop, "82.5,10,12.5,13.3333");
         assert_eq!(inherited.shape, "circular");
+        let dir = std::env::temp_dir().join(format!("tippy-inherit-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut store = LibraryStore::open(&dir).unwrap();
+        store.catalog.items = catalog.to_vec();
+        let snapshot = store.snapshot();
+        let hydrated = snapshot.items.iter().find(|item| item.id == encounter.id).unwrap();
+        assert_eq!(hydrated.webcam_geometry.as_ref().map(|geometry| geometry.crop.as_str()), Some("82.5,10,12.5,13.3333"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -12,6 +12,7 @@ import { layoutNeedsFacecam } from "./studioLayout";
 import {
   WEBCAM_MISSING_PROMPT,
   isGenericTopRightFallback,
+  validStoredCrop,
   type WebcamGeometry,
 } from "./webcamGeometry";
 
@@ -82,6 +83,62 @@ export function recommendedGenerateLayout(input: {
     return "horizontal-full";
   }
   return input.hasReliableWebcam ? "floating-webcam" : "gameplay-only";
+}
+
+export function hasReliableWebcamGeometry(input: {
+  facecam?: string | null;
+  geometry?: WebcamGeometry | null;
+}): boolean {
+  const stored = validStoredCrop(input.facecam ?? "") ||
+    validStoredCrop(input.geometry?.crop ?? "");
+  if (!stored) {
+    return false;
+  }
+  const confidence = input.geometry?.confidence;
+  return confidence !== "none" && confidence !== "low";
+}
+
+/** Vertical Export must not keep Horizontal Full / Fit as the portrait layout. */
+export function resolveScannerExportLayout(input: {
+  orientation: "horizontal" | "vertical";
+  layout: string;
+  facecam?: string | null;
+  webcamGeometry?: WebcamGeometry | null;
+}): AssemblyLayout["layout"] {
+  if (input.orientation === "horizontal") {
+    return "full";
+  }
+  const canonical = canonicalScannerLayout(input.layout);
+  if (canonical && canonical !== "full") {
+    return canonical;
+  }
+  const recommended = recommendedGenerateLayout({
+    hasReliableWebcam: hasReliableWebcamGeometry({
+      facecam: input.facecam,
+      geometry: input.webcamGeometry,
+    }),
+    orientation: "vertical",
+  });
+  return canonicalScannerLayout(recommended) ?? "gameplay";
+}
+
+/** 1080×1920 is not a finished portrait clip when the 16:9 frame is letterboxed. */
+export function isFinishedPortraitClip(input: {
+  width?: number;
+  height?: number;
+  orientation?: "horizontal" | "vertical";
+  layout: string;
+  letterboxed?: boolean;
+}): boolean {
+  const canvasPortrait = input.orientation === "vertical" ||
+    (typeof input.width === "number" &&
+      typeof input.height === "number" &&
+      input.height > input.width);
+  if (!canvasPortrait || input.letterboxed) {
+    return false;
+  }
+  const layout = canonicalScannerLayout(input.layout) ?? input.layout;
+  return layout === "floating" || layout === "balanced" || layout === "gameplay";
 }
 
 export function recommendedGenerateLayoutForDetection(input: {
@@ -194,10 +251,16 @@ export function prepareGenerate(input: {
       worker: DIRECTOR_ASSEMBLY_WORKER,
     };
   }
+  const facecam = input.settings.facecam.trim() || storedCrop;
   const settings: AssemblyLayout = {
     ...input.settings,
-    layout: input.orientation === "horizontal" ? "full" : input.settings.layout,
-    facecam: input.settings.facecam.trim() || storedCrop,
+    layout: resolveScannerExportLayout({
+      orientation: input.orientation,
+      layout: input.settings.layout,
+      facecam,
+      webcamGeometry: input.storedGeometry,
+    }),
+    facecam,
   };
   const spec = previewAndRenderSpec(settings);
   if (layoutNeedsFacecam(settings.layout) && !spec.webcam?.hasFacecam) {

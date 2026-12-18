@@ -34,6 +34,7 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
+import { resolveScannerExportLayout } from "../lib/generateComposition";
 import {
   ASPECT_FILTERS,
   canMoveFolder,
@@ -899,7 +900,13 @@ function LibraryCard({
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
   const [exporting, setExporting] = useState(false);
-  const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">("full");
+  const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">(
+    () => resolveScannerExportLayout({
+      orientation: "vertical",
+      layout: "full",
+      webcamGeometry: item.webcamGeometry,
+    }) as "full" | "balanced" | "floating" | "gameplay",
+  );
   const [region, setRegion] = useState(item.webcamGeometry?.crop ?? "");
   const [captions, setCaptions] = useState(true);
   const exportAs = async (orientation: "horizontal" | "vertical") => {
@@ -908,7 +915,12 @@ function LibraryCard({
       const stored = item.webcamGeometry?.crop ?? "";
       await onExport({
         orientation,
-        layout: orientation === "horizontal" ? "full" : layout,
+        layout: resolveScannerExportLayout({
+          orientation,
+          layout,
+          facecam: region.trim() || stored,
+          webcamGeometry: item.webcamGeometry,
+        }) as "full" | "balanced" | "floating" | "gameplay",
         region: region.trim() || stored,
         captions,
         version: versionId && versionId !== "evidence" ? versionId : null,
@@ -1108,6 +1120,9 @@ function LibraryCard({
                 <option value="gameplay">Gameplay Only</option>
                 <option value="full">Horizontal Full</option>
               </select></label>
+              {layout === "full" && (
+                <p className="notice">Horizontal Full / Fit is not a finished vertical clip. Export vertical uses a portrait layout.</p>
+              )}
               {layout !== "full" && <label>Facecam region (%) <input value={region} placeholder="x,y,width,height"
                 onChange={(event) => setRegion(event.target.value)} /></label>}
               <label><input type="checkbox" checked={captions} onChange={(event) => setCaptions(event.target.checked)} /> Captions</label>
