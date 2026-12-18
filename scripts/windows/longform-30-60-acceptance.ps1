@@ -10,9 +10,9 @@ $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $freeze = Join-Path $desktop 'src-tauri\target-unified-longform-recovery-cc9c\frozen-candidate'
 $exe = Join-Path $freeze 'tippy-studio-longform-candidate.exe'
-$pinRoot = 'E:\streamerstipReact-longform-speech-evidence-20261214'
-$expectedExeSha = 'B2E7FBCEAB078A4E998C19B196604E8FB1467D62FF85324551FEC97433977F13'
-$expectedEngine = '9d308344eac2d301031f69de5d7908e55861cfdd'
+$pinRoot = 'E:\streamerstipReact-longform-resume-pin-fc63404b'
+$expectedExeSha = '8A60C7EB85740D972C445992F0C76E5967CB42AB25F845FD75266C39572DC64E'
+$expectedEngine = 'fc63404b02ef572bdd672b74f0adc5ea71c2006d'
 $procName = 'tippy-studio-longform-candidate'
 $storeMedia = 'C:\Users\Gaming\AppData\Local\Cursor\AgentStores\cursor_agent_stores\bc-a66b173d-b85b-4d96-bac0-47d1fc41d1b3\files\media\longform-playback-recovery-acceptance'
 $storeInternal = 'C:\Users\Gaming\AppData\Local\Cursor\AgentStores\cursor_agent_stores\bc-a66b173d-b85b-4d96-bac0-47d1fc41d1b3\files\internal'
@@ -64,6 +64,7 @@ function Stop-CandidateOnly {
         $_.Path -like '*tippy-vod-tools*' -or
         $_.Path -like '*tippy-runtime*' -or
         $_.Path -like '*streamerstipReact-longform-speech-evidence-20261214*' -or
+        $_.Path -like '*streamerstipReact-longform-resume-pin-fc63404b*' -or
         $_.Path -like '*streamerstipReact-df86e-boundary-pin*'
       )
     } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -476,7 +477,7 @@ function Invoke-LongformSession([string]$sessionKey) {
   if ($pf.selectedEngine -ne 'canonical' -or -not $pf.effectiveFlags.desktopVodIntelligence -or -not $pf.canonicalIntelligence.canRun) {
     throw "FAIL: canonical not ready (engine=$($pf.selectedEngine) vod=$($pf.effectiveFlags.desktopVodIntelligence) canRun=$($pf.canonicalIntelligence.canRun) blocked=$($pf.canonicalIntelligence.blockedReason))"
   }
-  if ($pf.dependencies.scannerCli -notmatch 'longform-speech-evidence-20261214|df86e-boundary-pin') {
+  if ($pf.dependencies.scannerCli -notmatch 'longform-resume-pin-fc63404b|longform-speech-evidence-20261214|df86e-boundary-pin') {
     throw "FAIL: scanner not from recovery engine pin: $($pf.dependencies.scannerCli)"
   }
   # Wait until resource monitor records healthy telemetry (required for intensive admit).

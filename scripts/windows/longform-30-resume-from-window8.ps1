@@ -1,13 +1,13 @@
-﻿# Phase 2.9: resume preserved Recovery 30min job from window 8 (lastCompletedIndex=7).
-# No re-import. No auto-retry of analysis. Auto-admit OFF. Frozen B2E7FBCE only.
+﻿# Checkpoint recovery: resume preserved Recovery 30min job from window 8 (lastCompletedIndex=7).
+# No re-import. No auto-retry of analysis. Auto-admit OFF. Frozen 8A60C7EB only.
 # Does not touch founder 5E656414 / tippy28 / vertical pins.
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $freeze = Join-Path $desktop 'src-tauri\target-unified-longform-recovery-cc9c\frozen-candidate'
 $exe = Join-Path $freeze 'tippy-studio-longform-candidate.exe'
-$pinRoot = 'E:\streamerstipReact-longform-speech-evidence-20261214'
-$expectedExeSha = 'B2E7FBCEAB078A4E998C19B196604E8FB1467D62FF85324551FEC97433977F13'
-$expectedEngine = '9d308344eac2d301031f69de5d7908e55861cfdd'
+$pinRoot = 'E:\streamerstipReact-longform-resume-pin-fc63404b'
+$expectedExeSha = '8A60C7EB85740D972C445992F0C76E5967CB42AB25F845FD75266C39572DC64E'
+$expectedEngine = 'fc63404b02ef572bdd672b74f0adc5ea71c2006d'
 $procName = 'tippy-studio-longform-candidate'
 $expectedLastCompleted = 7
 $expectedWindows = 42
@@ -41,7 +41,8 @@ function Stop-CandidateOnly {
       $_.Path -and (
         $_.Path -like '*tippy-vod-tools*' -or
         $_.Path -like '*tippy-runtime*' -or
-        $_.Path -like '*streamerstipReact-longform-speech-evidence-20261214*'
+        $_.Path -like '*streamerstipReact-longform-speech-evidence-20261214*' -or
+        $_.Path -like '*streamerstipReact-longform-resume-pin-fc63404b*'
       )
     } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
@@ -287,6 +288,16 @@ function Sample([string]$phase) {
 $wallStart = Get-Date
 $exeSha = Assert-FreezeIdentity
 if (-not (Test-Path -LiteralPath $data)) { throw "Preserved data dir missing: $data" }
+$guardPath = Join-Path $data 'tippy-guard-state.json'
+if (-not (Test-Path -LiteralPath $guardPath)) { throw 'FAIL: tippy-guard-state.json missing' }
+$guardState = Get-Content -LiteralPath $guardPath -Raw | ConvertFrom-Json
+$hostBefore = Get-HostMetrics $data
+Log ("prelaunch Guard pressure=$($guardState.pressureLevel) crash=$($guardState.crashRecovery) emergency=$($guardState.emergencyActive) hostBand=$($hostBefore.pressureBand) mem=$($hostBefore.memPct)%")
+if ($guardState.pressureLevel -ne 'normal') { throw "STOP: Guard pressureLevel=$($guardState.pressureLevel) (need Normal)" }
+if ($guardState.crashRecovery -or $guardState.emergencyActive -or $guardState.restartLoopBlocked) {
+  throw "STOP: Guard lock crash=$($guardState.crashRecovery) emergency=$($guardState.emergencyActive) restartLoop=$($guardState.restartLoopBlocked)"
+}
+if ($hostBefore.pressureBand -ne 'normal') { throw "STOP: host Guard band $($hostBefore.pressureBand) (need Normal)" }
 $cp0 = Get-Checkpoint $data
 if (-not $cp0) { throw 'Preserved longform-checkpoint.json missing' }
 if ([int]$cp0.lastCompletedIndex -ne $expectedLastCompleted) {
@@ -319,12 +330,17 @@ $env:HF_HUB_CACHE = $env:HUGGINGFACE_HUB_CACHE
 Remove-Item Env:TIPPY_GUARD_CUSTOMER_AUTO_ADMIT -ErrorAction SilentlyContinue
 Remove-Item Env:TIPPY_SAFE_STARTUP -ErrorAction SilentlyContinue
 
-Log 'launching Phase 2.9 freeze on preserved Recovery 30min'
+Log 'launching checkpoint-recovery freeze on preserved Recovery 30min'
 Start-Process -FilePath $exe -WorkingDirectory $freeze
 Start-Sleep 6
 $hwnd = Get-Hwnd 90
 $null = Cap $hwnd 'resume-w8-00-launch.png'
 $null = Sample 'launch'
+$root = Get-Root $hwnd
+if (Invoke-NamedButton $root 'Resume in Safe Mode' 8) {
+  Log 'Guard Resume in Safe Mode clicked after launch'
+  Start-Sleep 4
+}
 
 # Open existing project (Home → Open Project / project card)
 $root = Get-Root $hwnd
