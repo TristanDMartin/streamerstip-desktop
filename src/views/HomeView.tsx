@@ -1,14 +1,17 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
 import { TippyMascot } from "../components/TippyMascot";
-import {
-  IconProjects,
-  IconSparkles,
-  IconUpload,
-} from "../components/Icons";
+import { IconSparkles, IconUpload } from "../components/Icons";
 import { listLibrary } from "../api";
+import {
+  creatorProjectName,
+  homeHighlightCounts,
+  projectThumbnailPath,
+  recentHomeClips,
+  visibleCreatorProjects,
+} from "../lib/creatorProjects";
 import { formatWhen } from "../lib/format";
-import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
 import { isJobActive, summarizeProjectJobs } from "../lib/processingStages";
 import type { JobListItem, LibraryItem, ProjectCard } from "../types";
 
@@ -23,45 +26,30 @@ interface HomeViewProps {
   onViewProgress: (projectId: string) => void;
 }
 
-function highlightCount(items: LibraryItem[]): number {
-  return applyCanonicalMediaContract(
-    items.filter((item) => item.encounter && !item.trashedAt && !item.missing),
-  ).length;
-}
-
-function uniqueHighlightsForProject(
-  items: LibraryItem[],
-  projectId: string,
-): number {
-  return applyCanonicalMediaContract(
-    items.filter(
-      (item) =>
-        item.projectId === projectId &&
-        item.encounter &&
-        !item.trashedAt &&
-        !item.missing,
-    ),
-  ).length;
-}
-
 export function HomeView({
   projects,
   jobs,
   onOpen,
   onOpenProjects,
   onOpenHighlights,
-  onNewProject,
   onImportVideo,
   onViewProgress,
 }: HomeViewProps) {
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
-  const recentProjects = useMemo(
-    () =>
-      [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6),
+  const creatorProjects = useMemo(
+    () => visibleCreatorProjects(projects),
     [projects],
   );
-  const highlightsTotal = useMemo(() => highlightCount(libraryItems), [libraryItems]);
+  const recentProjects = useMemo(
+    () =>
+      [...creatorProjects]
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 6),
+    [creatorProjects],
+  );
+  const counts = useMemo(() => homeHighlightCounts(libraryItems), [libraryItems]);
+  const recentClips = useMemo(() => recentHomeClips(libraryItems), [libraryItems]);
 
   useEffect(() => {
     let active = true;
@@ -101,7 +89,7 @@ export function HomeView({
         </p>
       ) : null}
 
-      <section className="home-action-cards" aria-label="Add content">
+      <section className="home-action-cards home-action-primary" aria-label="Add content">
         <button
           type="button"
           className="home-feature-card tone-import"
@@ -113,41 +101,22 @@ export function HomeView({
           </span>
           <strong>Add content</strong>
           <span className="home-feature-sub">
-            Import a recording. Processing continues if you leave this page.
+            Import a recording. Tippy finds highlights in the background.
           </span>
-          <em>Import Video</em>
-        </button>
-        <button
-          type="button"
-          className="home-feature-card tone-ai"
-          data-testid="home-new-project"
-          onClick={onNewProject}
-        >
-          <span className="home-feature-icon" aria-hidden="true">
-            <IconProjects />
-          </span>
-          <strong>New Project</strong>
-          <span className="home-feature-sub">
-            Start a local project and add a recording when you are ready.
-          </span>
-          <em>Create</em>
         </button>
       </section>
 
-      <section className="home-count-row" aria-label="Creator overview">
-        <button type="button" className="home-count-card accent-projects" onClick={onOpenProjects}>
-          <span className="home-count-icon" aria-hidden="true">
-            <IconProjects />
-          </span>
-          <span className="section-label">Projects</span>
-          <strong>{projects.length}</strong>
-        </button>
+      <section className="home-count-row home-count-compact" aria-label="Creator overview">
         <button type="button" className="home-count-card accent-highlights" onClick={onOpenHighlights}>
           <span className="home-count-icon" aria-hidden="true">
             <IconSparkles />
           </span>
-          <span className="section-label">Highlights</span>
-          <strong>{highlightsTotal}</strong>
+          <span className="section-label">Recommended</span>
+          <strong data-testid="home-recommended-count">{counts.recommended}</strong>
+        </button>
+        <button type="button" className="home-count-card accent-projects" onClick={onOpenHighlights}>
+          <span className="section-label">Needs Review</span>
+          <strong data-testid="home-review-count">{counts.needsReview}</strong>
         </button>
       </section>
 
@@ -160,13 +129,10 @@ export function HomeView({
         </div>
         {recentProjects.length === 0 ? (
           <div className="home-empty home-empty-compact" data-testid="home-empty-projects">
-            <span className="home-empty-art" aria-hidden="true">
-              <IconProjects />
-            </span>
-            <strong>Create your first project</strong>
+            <strong>Add your first recording</strong>
             <p>Import a recording and let Tippy find your best moments.</p>
-            <button type="button" className="primary" onClick={onNewProject}>
-              New Project
+            <button type="button" className="primary" onClick={onImportVideo}>
+              Add content
             </button>
           </div>
         ) : (
@@ -178,14 +144,11 @@ export function HomeView({
                 project.name,
                 jobs,
               );
-              const highlightHits = uniqueHighlightsForProject(
-                libraryItems,
-                project.projectId,
-              );
+              const thumb = projectThumbnailPath(project.projectId, libraryItems);
               const status = project.error
                 ? "Needs attention"
                 : summary.tone === "complete"
-                  ? "Completed"
+                  ? "Ready to review"
                   : summary.active || summary.tone === "paused"
                     ? `${summary.statusLabel}${
                         summary.percent == null ? "" : ` · ${summary.percent}%`
@@ -206,13 +169,12 @@ export function HomeView({
                       else onOpen(project.projectId);
                     }}
                   >
-                    <span className="home-project-thumb" aria-hidden="true" />
-                    <strong>{project.name}</strong>
+                    <span className="home-project-thumb" aria-hidden="true">
+                      {thumb ? <img src={convertFileSrc(thumb)} alt="" /> : null}
+                    </span>
+                    <strong>{creatorProjectName(project, libraryItems)}</strong>
                     <span>
                       {formatWhen(project.updatedAt)} · {status}
-                      {highlightHits > 0
-                        ? ` · ${highlightHits} highlight${highlightHits === 1 ? "" : "s"}`
-                        : ""}
                     </span>
                   </button>
                 </li>
@@ -221,6 +183,36 @@ export function HomeView({
           </ul>
         )}
       </section>
+
+      {recentClips.length > 0 ? (
+        <section className="panel home-section home-section-compact" data-testid="home-recent-clips">
+          <div className="home-section-head">
+            <h2>Recent clips</h2>
+            <button type="button" className="text-button" onClick={onOpenHighlights}>
+              Highlights
+            </button>
+          </div>
+          <ul className="home-project-grid">
+            {recentClips.map((clip) => (
+              <li key={clip.id}>
+                <button
+                  type="button"
+                  className="home-project-tile"
+                  onClick={onOpenHighlights}
+                >
+                  <span className="home-project-thumb" aria-hidden="true">
+                    {clip.thumbnailPath ? (
+                      <img src={convertFileSrc(clip.thumbnailPath)} alt="" />
+                    ) : null}
+                  </span>
+                  <strong>{clip.title}</strong>
+                  <span>Recommended</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </section>
   );
 }

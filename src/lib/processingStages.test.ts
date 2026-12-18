@@ -55,8 +55,8 @@ describe("processingStages", () => {
     ];
     const summary = summarizeProjectJobs("p1", "Clip", "Clip.mp4", jobs);
     expect(summary.percent).toBe(25);
-    expect(summary.statusLabel).toBe("Reading media metadata");
-    expect(activityStatusLabel(jobs)).toBe("Reading media metadata");
+    expect(summary.statusLabel).toBe("Preparing recording");
+    expect(activityStatusLabel(jobs)).toBe("Preparing recording");
     expect(summary.etaMs).toBeNull();
   });
 
@@ -113,7 +113,7 @@ describe("processingStages", () => {
     const summary = summarizeProjectJobs("p1", "Clip", "Clip.mp4", jobs, detail);
     expect(summary.tone).toBe("recovery");
     expect(summary.percent).toBeNull();
-    expect(summary.statusLabel).toBe("Recovery — waiting for you");
+    expect(summary.statusLabel).toBe("Paused");
   });
 
   it("prefers preferred project over stale failed jobs from another import", () => {
@@ -224,6 +224,29 @@ describe("processingStages", () => {
       },
     ];
     expect(activityStatusLabel(jobs)).toBe("Editor ready");
+  });
+
+  it("uses creator processing labels without engineering phrasing", () => {
+    expect(processingHeadline("queued")).toBe("Preparing recording");
+    expect(processingHeadline("running")).toBe("Finding highlights");
+    expect(processingHeadline("complete")).toBe("Ready to review");
+    expect(processingHeadline("paused")).toBe("Paused");
+    expect(processingHeadline("cancelled")).toBe("Cancelled");
+    expect(processingHeadline("failed")).toBe("Failed and recoverable");
+    expect(
+      activityStatusLabel([
+        {
+          jobId: "1",
+          projectId: "p1",
+          projectName: "Clip",
+          jobType: "create_proxy",
+          state: "running",
+          progress: 0.4,
+          error: null,
+          message: "",
+        },
+      ]),
+    ).toBe("Preparing previews");
   });
 
   it("treats cancelled never-started stages as cancelled, not failed", () => {

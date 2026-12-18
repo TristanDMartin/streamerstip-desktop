@@ -81,14 +81,13 @@ export const FOUNDER_NAV: readonly FounderNavItem[] = [
   },
 ] as const;
 
-/** Phase 3.0 primary sidebar. Planner, Approvals, Recordings, Twitch, and Live Clips stay off the rail. */
+/** Phase 3.1 primary sidebar. Ask Tippy stays available outside the rail. */
 const SHELL_PRIMARY_ORDER = [
   "overview",
   "projects",
   "ai-highlights",
   "capture",
   "library",
-  "tippy-ai",
 ] as const;
 
 export const SHELL_NAV: readonly FounderNavItem[] = SHELL_PRIMARY_ORDER.map(

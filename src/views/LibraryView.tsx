@@ -44,6 +44,7 @@ import {
   librarySharedComposition,
   persistLibraryGalleryCamera,
 } from "../lib/resultsGallery";
+import { groupLibraryClips, libraryClipFormats } from "../lib/libraryClipGroups";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 import {
   ASPECT_FILTERS,
@@ -162,13 +163,23 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     // One shared media contract for AI Highlights, All Videos, folders, and filters.
     return applyCanonicalMediaContract(sorted);
   }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
+  const clipGroups = useMemo(
+    () => (highlights ? items.map((item) => ({
+      key: item.id,
+      item,
+      horizontal: null,
+      vertical: null,
+      extras: [],
+    })) : groupLibraryClips(items)),
+    [highlights, items],
+  );
 
   // Keep bulk selection and filtering over the full catalog. Only materialize
   // one page of variable-height cards and one explicitly requested decoder.
   const pageSize = 24;
   const [page, setPage] = useState(0);
   const [preview, setPreview] = useState<{ id: string; seek?: number } | null>(null);
-  const pages = Math.max(1, Math.ceil(items.length / pageSize));
+  const pages = Math.max(1, Math.ceil((highlights ? items.length : clipGroups.length) / pageSize));
   const current = Math.min(page, pages - 1);
   const offset = current * pageSize;
   const grid = useRef<HTMLUListElement>(null);
@@ -177,10 +188,13 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     setPreview(null);
   }, [filter, query, sort, highlights, classificationFilter]);
   useEffect(() => {
-    if (preview && !items.slice(offset, offset + pageSize).some(item => item.id === preview.id)) {
+    const pageItems = highlights
+      ? items.slice(offset, offset + pageSize)
+      : clipGroups.slice(offset, offset + pageSize).map((group) => group.item);
+    if (preview && !pageItems.some(item => item.id === preview.id)) {
       setPreview(null);
     }
-  }, [items, offset, preview]);
+  }, [clipGroups, highlights, items, offset, preview]);
   function changePage(next: number) {
     setPreview(null);
     setPage(next);
@@ -563,10 +577,19 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
           ) : (
             <>
             <ul ref={grid} className="library-grid" data-testid="library-grid">
-              {items.slice(offset, offset + pageSize).map((item, index) => (
+              {(highlights ? items.map((item) => ({
+                key: item.id,
+                item,
+                horizontal: null,
+                vertical: null,
+                extras: [],
+              })) : clipGroups).slice(offset, offset + pageSize).map((group, index) => {
+                const item = group.item;
+                return (
                 <LibraryCard
                   key={item.id}
                   item={item}
+                  clipGroup={highlights ? undefined : group}
                   showEvidence={highlights}
                   active={preview?.id === item.id}
                   initialSeek={preview?.id === item.id ? preview.seek : undefined}
@@ -635,7 +658,8 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                     });
                   }}
                 />
-              ))}
+                );
+              })}
             </ul>
             {pages > 1 && (
               <nav aria-label="Media pages" className="clip-range-controls">
@@ -858,6 +882,7 @@ function LibraryCard({
   active, activate, initialSeek,
   onExport,
   item,
+  clipGroup,
   showEvidence,
   useApprovedRange,
   folders,
@@ -877,6 +902,10 @@ function LibraryCard({
   onOpenFolder,
 }: {
   item: LibraryItem;
+  clipGroup?: {
+    horizontal: LibraryItem | null;
+    vertical: LibraryItem | null;
+  };
   active: boolean;
   activate: (seek?: number) => void;
   initialSeek?: number;
@@ -1072,7 +1101,48 @@ function LibraryCard({
           </span>
         ) : null}
       </div>
-      {encounter && (
+      {encounter && !showEvidence && (
+        <div onClick={(event) => event.stopPropagation()} data-testid={`library-clip-${item.id}`}>
+          <p>
+            {formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))}
+            {" · "}
+            {(clipGroup ? libraryClipFormats({
+              key: item.id,
+              item,
+              horizontal: clipGroup.horizontal,
+              vertical: clipGroup.vertical,
+              extras: [],
+            }) : ["Horizontal", "Vertical"]).join(" · ")}
+          </p>
+          <div className="library-card-actions">
+            {onOpenEditor && canPreview && !trashed ? (
+              <button type="button" className="ghost" onClick={() => void onOpenEditor(null)}>
+                Edit again
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="ghost"
+              disabled={exporting}
+              onClick={() => void exportAs("horizontal")}
+            >
+              Download horizontal
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={exporting}
+              onClick={() => void exportAs("vertical")}
+            >
+              Download vertical
+            </button>
+            <button type="button" className="ghost" onClick={onOpenFolder}>
+              Open Folder
+            </button>
+          </div>
+        </div>
+      )}
+      {encounter && showEvidence && (
         <div onClick={(event) => event.stopPropagation()}>
           <p data-testid="highlight-classification">
             <strong>{highlightClassification(encounter)}</strong>
@@ -1224,6 +1294,8 @@ function LibraryCard({
           Large original stays offline until a Guard-admitted preview copy exists.
         </p>
       ) : null}
+      {showEvidence || !encounter ? (
+      <>
       <p className="notice library-path" title={item.sourcePath}>
         {item.sourcePath}
       </p>
@@ -1327,6 +1399,8 @@ function LibraryCard({
           </button>
         ) : null}
       </div>
+      </>
+      ) : null}
     </li>
   );
 }

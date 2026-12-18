@@ -17,6 +17,7 @@ import {
 } from "./clipPlayback";
 import { defaultAssemblyLayout } from "./exportCompositionSpec";
 import {
+  canonicalScannerLayout,
   recommendedGenerateLayout,
   resolvePortraitLayout,
 } from "./generateComposition";
@@ -43,16 +44,22 @@ export type GalleryMode = "grid" | "swipe";
 export type GalleryDecision = "approved" | "passed";
 export type GalleryAspect = "vertical" | "horizontal";
 
+export type GalleryCaptionStyle = "dynamic" | "classic";
+export type GalleryGameplayFraming = "left" | "center" | "right";
+
 export interface GalleryCardEdit {
   startMs: number;
   endMs: number;
   captionsEnabled: boolean;
+  captionStyle?: GalleryCaptionStyle;
   layout: AssemblyLayout["layout"];
   facecam: string;
+  facecamSource?: "manual" | "stored";
   cameraSize?: number;
   cameraX?: number;
   cameraY?: number;
   placementMode?: AssemblyLayout["placementMode"];
+  gameplayFraming?: GalleryGameplayFraming;
 }
 
 export interface GalleryDecisionRecord {
@@ -272,29 +279,83 @@ export function defaultGalleryComposition(media: MediaAsset | null): AssemblyLay
   });
 }
 
+export function galleryEditGeometry(
+  edit: GalleryCardEdit,
+  media: MediaAsset | null,
+): MediaAsset["webcamGeometry"] {
+  if (edit.facecamSource === "manual" && validStoredCrop(edit.facecam)) {
+    return {
+      crop: validStoredCrop(edit.facecam) ?? edit.facecam,
+      shape: "circular",
+      corner: "unknown",
+      confidence: "high",
+      source: "manual",
+    };
+  }
+  return media?.webcamGeometry ?? null;
+}
+
+export function galleryNeedsWebcamSelection(
+  edit: GalleryCardEdit,
+  media: MediaAsset | null,
+): boolean {
+  const requested = canonicalScannerLayout(edit.layout);
+  if (requested !== "floating" && requested !== "balanced") {
+    return false;
+  }
+  return !reliableWebcamCrop({
+    crop: edit.facecam,
+    geometry: galleryEditGeometry(edit, media),
+  });
+}
+
+export function gameplayCropForFraming(
+  framing: GalleryGameplayFraming | undefined,
+): string {
+  if (framing === "left") {
+    return "0,0,72,100";
+  }
+  if (framing === "right") {
+    return "28,0,72,100";
+  }
+  return "";
+}
+
 export function sanitizeGalleryCardEdit(
   edit: GalleryCardEdit,
   media: MediaAsset | null,
 ): GalleryCardEdit {
+  const geometry = galleryEditGeometry(edit, media);
   const facecam =
     reliableWebcamCrop({
       crop: edit.facecam,
-      geometry: media?.webcamGeometry,
+      geometry,
     }) ?? "";
-  const layout = resolvePortraitLayout({
-    requested: edit.layout,
-    facecam: edit.facecam,
-    geometry: media?.webcamGeometry,
-  });
+  const requested = canonicalScannerLayout(edit.layout);
+  const layout =
+    requested === "floating" || requested === "balanced" || requested === "gameplay"
+      ? requested
+      : resolvePortraitLayout({
+          requested: edit.layout,
+          facecam: edit.facecam,
+          geometry,
+        });
   const defaults = defaultGalleryComposition(media);
   return {
     ...edit,
     layout,
     facecam,
+    facecamSource: edit.facecamSource === "manual" ? "manual" : "stored",
+    captionsEnabled: edit.captionsEnabled,
+    captionStyle: edit.captionStyle === "classic" ? "classic" : "dynamic",
     cameraSize: finiteCamera(edit.cameraSize, defaults.cameraSize, 15, 55),
     cameraX: finiteCamera(edit.cameraX, defaults.cameraX, 0, 100),
     cameraY: finiteCamera(edit.cameraY, defaults.cameraY, 0, 100),
     placementMode: edit.placementMode === "manual" ? "manual" : "automatic",
+    gameplayFraming:
+      edit.gameplayFraming === "left" || edit.gameplayFraming === "right"
+        ? edit.gameplayFraming
+        : "center",
   };
 }
 
@@ -319,12 +380,15 @@ export function defaultCardEdit(
     startMs: moment.startMs,
     endMs: moment.endMs,
     captionsEnabled: true,
+    captionStyle: "dynamic",
     layout: composition.layout,
     facecam: composition.facecam,
+    facecamSource: "stored",
     cameraSize: composition.cameraSize,
     cameraX: composition.cameraX,
     cameraY: composition.cameraY,
     placementMode: composition.placementMode,
+    gameplayFraming: "center",
   };
 }
 
@@ -411,7 +475,7 @@ export function galleryCardsFromProject(
   state: GalleryPersistedState,
 ): GalleryCard[] {
   const mediaById = new Map(project.media.map((item) => [item.mediaId, item]));
-  return project.moments.map((moment) => {
+  const cards = project.moments.map((moment) => {
     const media = mediaById.get(moment.mediaId) ?? project.media[0] ?? null;
     const edit = sanitizeGalleryCardEdit(
       state.edits[moment.momentId] ?? defaultCardEdit(moment, media),
@@ -431,6 +495,42 @@ export function galleryCardsFromProject(
       edit,
     };
   });
+  return consolidateGalleryCards(cards, state);
+}
+
+function sameGalleryWindow(left: GalleryCard, right: GalleryCard): boolean {
+  return (
+    left.mediaId === right.mediaId &&
+    left.title.trim().toLowerCase() === right.title.trim().toLowerCase() &&
+    Math.abs(left.startMs - right.startMs) <= 350 &&
+    Math.abs(left.endMs - right.endMs) <= 350
+  );
+}
+
+function galleryCardRank(card: GalleryCard, state: GalleryPersistedState): number {
+  const recommended = card.queue === "recommended" ? 4 : 0;
+  const edited = state.edits[card.momentId] ? 2 : 0;
+  const decided = card.decision ? 1 : 0;
+  return recommended + edited + decided;
+}
+
+export function consolidateGalleryCards(
+  cards: GalleryCard[],
+  state: GalleryPersistedState,
+): GalleryCard[] {
+  const kept: GalleryCard[] = [];
+  for (const card of cards) {
+    const index = kept.findIndex((existing) => sameGalleryWindow(existing, card));
+    if (index < 0) {
+      kept.push(card);
+      continue;
+    }
+    const existing = kept[index]!;
+    if (galleryCardRank(card, state) > galleryCardRank(existing, state)) {
+      kept[index] = card;
+    }
+  }
+  return kept;
 }
 
 export function visibleGalleryCards(
@@ -520,11 +620,12 @@ export function applyGalleryWebcamLayout(
     Boolean(validStoredCrop(edit.facecam) || validStoredCrop(recordingCrop)),
     recordingCrop,
   );
+  const requested = canonicalScannerLayout(nextLayout) ?? applied.settings.layout;
   const sanitized = sanitizeGalleryCardEdit(
     {
       ...edit,
-      layout: applied.settings.layout,
-      facecam: applied.settings.facecam || recordingCrop,
+      layout: requested === "full" ? "gameplay" : requested,
+      facecam: applied.settings.facecam || edit.facecam || recordingCrop,
     },
     null,
   );
@@ -544,7 +645,7 @@ export function galleryCaptionFrame(input: {
   endMs: number;
   timeMs: number;
   captionsEnabled: boolean;
-  fallbackText: string;
+  fallbackText?: string;
 }): CaptionFrame | null {
   if (!input.captionsEnabled) {
     return null;
@@ -555,21 +656,10 @@ export function galleryCaptionFrame(input: {
     sourceOutMs: input.endMs,
   });
   const timeSec = Math.max(0, (input.timeMs - input.startMs) / 1000);
-  if (words.length > 0) {
-    return captionFrameAt(words, timeSec);
-  }
-  const text = input.fallbackText.trim();
-  if (!text) {
+  if (words.length === 0) {
     return null;
   }
-  return {
-    style: "classic",
-    timeSec,
-    phrase: text,
-    activeIndex: -1,
-    activeWord: null,
-    text,
-  };
+  return captionFrameAt(words, timeSec);
 }
 
 export function resolveGalleryPlayback(input: {
@@ -643,12 +733,14 @@ export function galleryAssemblyLayout(
 ): AssemblyLayout {
   const composition = defaultGalleryComposition(media);
   const sanitized = sanitizeGalleryCardEdit(edit, media);
+  const geometry = galleryEditGeometry(sanitized, media);
   const portraitLayout = resolvePortraitLayout({
     requested: sanitized.layout,
     facecam: sanitized.facecam,
-    geometry: media?.webcamGeometry,
+    geometry,
   });
   const layout = aspect === "horizontal" ? "full" : portraitLayout;
+  const framingCrop = gameplayCropForFraming(sanitized.gameplayFraming);
   return {
     ...composition,
     layout,
@@ -657,7 +749,11 @@ export function galleryAssemblyLayout(
     cameraX: sanitized.cameraX ?? composition.cameraX,
     cameraY: sanitized.cameraY ?? composition.cameraY,
     placementMode: sanitized.placementMode ?? composition.placementMode,
-    gameplay: layout === "gameplay" ? "0,0,100,100" : composition.gameplay,
+    gameplay:
+      layout === "gameplay"
+        ? framingCrop || "0,0,100,100"
+        : framingCrop || composition.gameplay,
+    captionPosition: composition.captionPosition,
   };
 }
 
@@ -673,7 +769,14 @@ export function galleryExportLayout(
   return resolvePortraitLayout({
     requested: layout,
     facecam,
-    geometry,
+    geometry:
+      validStoredCrop(facecam) && !geometry
+        ? {
+            crop: validStoredCrop(facecam) ?? facecam,
+            confidence: "high",
+            source: "manual",
+          }
+        : geometry,
   });
 }
 

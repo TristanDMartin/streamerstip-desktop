@@ -121,7 +121,7 @@ export function coverSampleRect(
 
 export function planLightweightComposition(
   spec: ExportCompositionSpec,
-  canvas = VERTICAL_PREVIEW_CANVAS,
+  canvas: { width: number; height: number } = VERTICAL_PREVIEW_CANVAS,
 ): LightweightCompositionPlan {
   const layout = spec.layout;
   const gameplaySource = spec.gameplayCrop ?? FULL_FRAME;

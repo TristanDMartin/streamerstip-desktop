@@ -17,12 +17,12 @@ import { exportScannerEncounter } from "../api";
 import { ResultsGalleryView } from "./ResultsGalleryView";
 import type { Moment, Project } from "../types";
 
-function moment(id: string, category: string, quote: string): Moment {
+function moment(id: string, category: string, quote: string, startMs = 1000): Moment {
   return {
     momentId: id,
     mediaId: "media_1",
-    startMs: 1000,
-    endMs: 6000,
+    startMs,
+    endMs: startMs + 5000,
     usableMs: 5000,
     category,
     quote,
@@ -80,10 +80,26 @@ function galleryProject(): Project {
       },
     ],
     sequences: [],
-    transcript: { mediaId: "media_1", segments: [] },
+    transcript: {
+      mediaId: "media_1",
+      segments: [
+        {
+          segmentId: "s1",
+          startMs: 1000,
+          endMs: 4000,
+          text: "wait what",
+          speaker: null,
+          profanity: false,
+          words: [
+            { startMs: 1000, endMs: 1800, text: "wait" },
+            { startMs: 1800, endMs: 2600, text: "what" },
+          ],
+        },
+      ],
+    },
     moments: [
-      moment("enc_rec", "Recommended", "Clutch finish"),
-      moment("enc_need", "Needs Review", "Maybe later"),
+      moment("enc_rec", "Recommended", "Clutch finish", 1000),
+      moment("enc_need", "Needs Review", "Maybe later", 20000),
     ],
     jobs: [],
     actions: [],
@@ -93,9 +109,21 @@ function galleryProject(): Project {
   };
 }
 
+function renderGallery(project: Project = galleryProject()) {
+  return render(
+    <ResultsGalleryView
+      project={project}
+      previewOrigin="http://127.0.0.1:9"
+      dataDir="C:\\data"
+      onExportAssembly={async () => project}
+    />,
+  );
+}
+
 describe("ResultsGalleryView", () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
@@ -106,54 +134,56 @@ describe("ResultsGalleryView", () => {
     cleanup();
     vi.restoreAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it("defaults to a recommended grid and keeps Needs Review optional", () => {
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    renderGallery();
     expect(screen.getByTestId("results-gallery")).toBeTruthy();
     expect(screen.getByTestId("gallery-grid")).toBeTruthy();
     expect(screen.getByTestId("gallery-card-enc_rec")).toBeTruthy();
     expect(screen.queryByTestId("gallery-card-enc_need")).toBeNull();
+    expect(screen.queryByText("One active player")).toBeNull();
+    expect(screen.queryByText(/accepted portrait layouts/i)).toBeNull();
     fireEvent.click(screen.getByTestId("gallery-queue-needs-review"));
     expect(screen.getByTestId("gallery-card-enc_need")).toBeTruthy();
     expect(screen.queryByTestId("gallery-card-enc_rec")).toBeNull();
   });
 
-  it("mounts only one active player and applies vertical composition", () => {
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
+  it("shows a preparation state instead of a black placeholder", () => {
+    renderGallery();
+    expect(screen.getByTestId("gallery-thumb-preparing-enc_rec").textContent).toMatch(
+      /Preparing preview/i,
     );
-    expect(document.querySelectorAll("video")).toHaveLength(0);
+  });
+
+  it("mounts only one active player and applies vertical composition", () => {
+    renderGallery();
+    expect(document.querySelectorAll("[data-testid='gallery-active-preview'] video")).toHaveLength(0);
     fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
-    expect(document.querySelectorAll("video")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-testid='gallery-active-preview'] video")).toHaveLength(1);
     expect(screen.getByTestId("gallery-active-player-count").textContent).toBe("1");
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
       "floating",
     );
     expect(screen.getByTestId("gallery-caption")).toBeTruthy();
+    expect(screen.getByTestId("gallery-grid").getAttribute("data-aspect")).toBe("vertical");
+  });
+
+  it("switches card geometry to 16:9 and keeps the selected clip", () => {
+    renderGallery();
+    fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
+    fireEvent.click(screen.getByTestId("gallery-browse-horizontal"));
+    expect(screen.getByTestId("gallery-grid").getAttribute("data-aspect")).toBe("horizontal");
+    expect(screen.getByTestId("gallery-active-preview").className).toContain("is-horizontal");
+    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Horizontal");
+    fireEvent.click(screen.getByTestId("gallery-browse-vertical"));
+    expect(screen.getByTestId("gallery-active-preview").className).toContain("is-vertical");
+    expect(screen.getByTestId("gallery-card-enc_rec").className).toContain("is-active");
   });
 
   it("supports swipe approve, pass, undo, and persisted decisions", () => {
-    const view = render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    const view = renderGallery();
     fireEvent.click(screen.getByTestId("gallery-mode-swipe"));
     expect(screen.getByTestId("gallery-swipe")).toBeTruthy();
     fireEvent.click(screen.getByTestId("gallery-swipe-approve"));
@@ -164,28 +194,14 @@ describe("ResultsGalleryView", () => {
     fireEvent.click(screen.getByTestId("gallery-mode-swipe"));
     fireEvent.click(screen.getByTestId("gallery-swipe-pass"));
     view.unmount();
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    renderGallery();
     fireEvent.click(screen.getByTestId("gallery-mode-grid"));
     fireEvent.click(screen.getByTestId("gallery-queue-passed"));
     expect(screen.getByTestId("gallery-card-enc_rec")).toBeTruthy();
   });
 
   it("keeps Quick Edit webcam drag on the shared floating preview", () => {
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    renderGallery();
     fireEvent.click(screen.getByTestId("gallery-edit-enc_rec"));
     const preview = screen.queryByTestId("editor-vertical-preview");
     if (preview) {
@@ -194,20 +210,14 @@ describe("ResultsGalleryView", () => {
     } else {
       expect(screen.getByTestId("gallery-preview-waiting")).toBeTruthy();
     }
-    expect(screen.getByTestId("gallery-quick-edit").textContent).toMatch(
-      /same composition/i,
-    );
+    expect(screen.getByTestId("gallery-trim-labels").textContent).toMatch(/0:01/);
+    expect(screen.getByTestId("gallery-trim-timeline")).toBeTruthy();
+    expect(screen.queryByText(/Start \(ms\)/)).toBeNull();
+    expect(screen.queryByText(/\(ms\)/)).toBeNull();
   });
 
   it("opens Quick Edit for trim, captions, and webcam layouts", async () => {
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    renderGallery();
     fireEvent.click(screen.getByTestId("gallery-edit-enc_rec"));
     expect(screen.getByTestId("gallery-quick-edit")).toBeTruthy();
     fireEvent.change(screen.getByTestId("gallery-trim-start"), { target: { value: "1500" } });
@@ -220,16 +230,28 @@ describe("ResultsGalleryView", () => {
     expect(screen.queryByTestId("gallery-caption")).toBeNull();
   });
 
-  it("exports through the existing Director encounter path", async () => {
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+  it("keeps Floating Webcam selected when detection is uncertain and asks for a webcam", () => {
+    const project = galleryProject();
+    project.media[0]!.webcamGeometry = {
+      crop: "78,8,18,24",
+      shape: "circular",
+      corner: "top-right",
+      confidence: "low",
+      source: "detected",
+    };
+    renderGallery(project);
+    fireEvent.click(screen.getByTestId("gallery-edit-enc_rec"));
+    fireEvent.click(screen.getByTestId("gallery-layout-floating-webcam"));
+    expect(screen.getByTestId("gallery-layout-floating-webcam").className).toContain("primary");
+    expect(screen.getByTestId("gallery-webcam-needed").textContent).toMatch(/Select the webcam/i);
+  });
+
+  it("reaches export confirmation before starting an encode", async () => {
+    renderGallery();
     fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
+    expect(screen.getByTestId("gallery-export-confirm")).toBeTruthy();
+    expect(exportScannerEncounter).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("gallery-export-confirm-go"));
     await waitFor(() => {
       expect(exportScannerEncounter).toHaveBeenCalled();
     });
@@ -269,15 +291,9 @@ describe("ResultsGalleryView", () => {
         queue: "recommended",
       }),
     );
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    renderGallery();
     fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
+    fireEvent.click(screen.getByTestId("gallery-export-confirm-go"));
     await waitFor(() => {
       expect(exportScannerEncounter).toHaveBeenCalled();
     });
@@ -297,20 +313,14 @@ describe("ResultsGalleryView", () => {
   it("previews and exports Gameplay Only when webcam geometry is missing", async () => {
     const project = galleryProject();
     project.media[0]!.webcamGeometry = null;
-    render(
-      <ResultsGalleryView
-        project={project}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => project}
-      />,
-    );
+    renderGallery(project);
     fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
       "gameplay",
     );
     expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Gameplay Only");
     fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
+    fireEvent.click(screen.getByTestId("gallery-export-confirm-go"));
     await waitFor(() => {
       expect(exportScannerEncounter).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -341,14 +351,7 @@ describe("ResultsGalleryView", () => {
         queue: "recommended",
       }),
     );
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    renderGallery();
     fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).not.toBe(
       "full",
@@ -357,36 +360,23 @@ describe("ResultsGalleryView", () => {
   });
 
   it("browses vertical and horizontal playable clips", () => {
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
-    expect(screen.getByRole("heading", { name: "Playable clips" })).toBeTruthy();
+    renderGallery();
+    expect(screen.getByRole("heading", { name: "Highlights" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
       "floating",
     );
     fireEvent.click(screen.getByTestId("gallery-browse-horizontal"));
-    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Horizontal Full");
+    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Horizontal");
     fireEvent.click(screen.getByTestId("gallery-browse-vertical"));
     expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Floating Webcam");
   });
 
   it("keeps Horizontal Full as the explicit horizontal export choice", async () => {
-    render(
-      <ResultsGalleryView
-        project={galleryProject()}
-        previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
-        onExportAssembly={async () => galleryProject()}
-      />,
-    );
+    renderGallery();
     fireEvent.click(screen.getByTestId("gallery-browse-horizontal"));
     fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
+    fireEvent.click(screen.getByTestId("gallery-export-confirm-go"));
     await waitFor(() => {
       expect(exportScannerEncounter).toHaveBeenCalledWith(
         expect.objectContaining({

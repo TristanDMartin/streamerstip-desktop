@@ -353,12 +353,14 @@ describe("LibraryView", () => {
     });
     render(<LibraryView />);
     expect(screen.getByRole("heading", { name: "Media Library" })).toBeTruthy();
-    expect(await screen.findByText(/Unconfirmed/)).toBeTruthy();
+    expect(await screen.findByText("Source encounter")).toBeTruthy();
+    expect(screen.queryByLabelText("Director layout")).toBeNull();
+    expect(screen.queryByText(/Facecam region/)).toBeNull();
     fireEvent.click(screen.getByText("Play"));
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
       "floating",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    fireEvent.click(screen.getByRole("button", { name: "Download vertical" }));
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
       itemId: "encounter:fixture",
       orientation: "vertical",
@@ -371,6 +373,37 @@ describe("LibraryView", () => {
       cameraY: 70,
       placementMode: "manual",
     }));
+  });
+
+  it("hides raw facecam numbers on Media Library cards", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [], memberships: [],
+      items: [{
+        id: "encounter:fixture", kind: "encounter", title: "Source encounter",
+        sourcePath: "/tmp/source.mp4", projectId: "proj_lib", mediaId: "media_1", width: null,
+        height: null, durationMs: 4000, sizeBytes: 50_000_000, favorite: false, trashedAt: null,
+        createdAt: "2026-11-30T00:00:00.000Z", missing: false,
+        thumbnailPath: "/tmp/frame.jpg",
+        webcamGeometry: {
+          crop: "82.5,3.3333,15,20",
+          shape: "circular",
+          corner: "top-right",
+          confidence: "medium",
+          source: "detected",
+        },
+        encounter: {
+          id: "fixture", startSec: 10, endSec: 14, outcome: "needs-review", reason: "Unconfirmed",
+        },
+      }],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByText("Source encounter")).toBeTruthy();
+    expect(screen.queryByText(/Facecam region/)).toBeNull();
+    expect(screen.queryByText("Director layout")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download vertical" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open Folder" })).toBeTruthy();
+    expect(screen.queryByText("Copy path")).toBeNull();
+    expect(screen.queryByText(/source recording/)).toBeNull();
   });
 
   it("DF-86c: needs-review with stale top-highlight tier shows Needs Review and collapses overlaps", async () => {

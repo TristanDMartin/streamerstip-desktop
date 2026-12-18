@@ -1,4 +1,5 @@
 import { IconPlus } from "../components/Icons";
+import { visibleCreatorProjects } from "../lib/creatorProjects";
 import {
   processingHeadline,
   summarizeProjectJobs,
@@ -53,7 +54,7 @@ function projectToneLabel(
   if (summary.tone === "complete") {
     return {
       tone: "complete",
-      label: "Completed",
+      label: "Ready to review",
       percent: 100,
       canResume: false,
     };
@@ -76,6 +77,7 @@ export function ProjectsView({
   onResume,
   onFindHighlights,
 }: ProjectsViewProps) {
+  const creatorProjects = visibleCreatorProjects(projects);
   return (
     <section className="workspace" data-testid="projects-board">
       <header className="page-head projects-head">
@@ -83,9 +85,8 @@ export function ProjectsView({
           <p className="eyebrow">Projects</p>
           <h1>Your projects</h1>
           <p className="lede">
-            Processing continues in the background if you leave this page.
-            Resume paused work, then open playable highlights when a project is
-            completed.
+            Processing continues if you leave this page. Open highlights when a
+            project is ready to review.
           </p>
         </div>
         <button
@@ -103,7 +104,7 @@ export function ProjectsView({
           {error}
         </p>
       ) : null}
-      {projects.length === 0 ? (
+      {creatorProjects.length === 0 ? (
         <div className="panel empty-destination" data-testid="projects-empty">
           <h2>No projects yet</h2>
           <p className="lede">Import a recording to start background processing.</p>
@@ -113,7 +114,7 @@ export function ProjectsView({
         </div>
       ) : (
         <ul className="projects-status-list" data-testid="projects-status-list">
-          {projects.map((project) => {
+          {visibleCreatorProjects(projects).map((project) => {
             const status = projectToneLabel(project, jobs);
             return (
               <li key={project.projectId} className="panel projects-status-card">

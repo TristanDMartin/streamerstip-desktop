@@ -183,8 +183,8 @@ describe("results gallery review persistence", () => {
     expect(restored.decisions).toEqual({ enc_a: "approved", enc_b: "passed" });
     const cards = galleryCardsFromProject(
       project([
-        moment({ momentId: "enc_a", category: "Recommended" }),
-        moment({ momentId: "enc_b", category: "Recommended" }),
+        moment({ momentId: "enc_a", category: "Recommended", startMs: 1000, endMs: 8000 }),
+        moment({ momentId: "enc_b", category: "Recommended", startMs: 12000, endMs: 18000 }),
       ]),
       restored,
     );
@@ -249,6 +249,16 @@ describe("results gallery composition and playback bounds", () => {
         timeMs: 1200,
         captionsEnabled: false,
         fallbackText: "Shield hold",
+      }),
+    ).toBeNull();
+    expect(
+      galleryCaptionFrame({
+        segments: [],
+        startMs: 1000,
+        endMs: 8000,
+        timeMs: 1200,
+        captionsEnabled: true,
+        fallbackText: "A significant visual change",
       }),
     ).toBeNull();
   });
@@ -518,13 +528,57 @@ describe("results gallery quick edit and export plan", () => {
     );
     const cards = galleryCardsFromProject(
       project([
-        moment({ momentId: "enc_a", category: "Recommended" }),
-        moment({ momentId: "enc_b", category: "Recommended" }),
+        moment({ momentId: "enc_a", category: "Recommended", startMs: 1000, endMs: 8000 }),
+        moment({ momentId: "enc_b", category: "Recommended", startMs: 12000, endMs: 18000 }),
       ]),
       state,
     );
     expect(galleryBatchExportIds(cards, ["enc_b"])).toEqual(["enc_b"]);
     expect(galleryBatchExportIds(cards, [])).toEqual(["enc_a"]);
+  });
+
+  it("keeps Floating Webcam selected when webcam extraction is uncertain", () => {
+    const start = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media({ webcamGeometry: null }),
+    );
+    const next = applyGalleryWebcamLayout(start, "floating", "");
+    expect(next.edit.layout).toBe("floating");
+    expect(
+      galleryAssemblyLayout(next.edit, media({ webcamGeometry: null }), "vertical").layout,
+    ).toBe("gameplay");
+  });
+
+  it("consolidates near-identical windows without dropping distinct events", () => {
+    const cards = galleryCardsFromProject(
+      project([
+        moment({ momentId: "enc_a", category: "Needs Review", startMs: 1000, endMs: 8000 }),
+        moment({ momentId: "enc_b", category: "Recommended", startMs: 1100, endMs: 8050 }),
+        moment({ momentId: "enc_c", category: "Recommended", startMs: 20000, endMs: 26000 }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards.map((card) => card.momentId)).toEqual(["enc_b", "enc_c"]);
+    const distinct = galleryCardsFromProject(
+      project([
+        moment({
+          momentId: "enc_keep_a",
+          category: "Recommended",
+          quote: "Clutch",
+          startMs: 1000,
+          endMs: 8000,
+        }),
+        moment({
+          momentId: "enc_keep_b",
+          category: "Needs Review",
+          quote: "Maybe",
+          startMs: 1000,
+          endMs: 8000,
+        }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(distinct.map((card) => card.momentId)).toEqual(["enc_keep_a", "enc_keep_b"]);
   });
 
   it("pages a 310-moment gallery without mounting every card player", () => {
