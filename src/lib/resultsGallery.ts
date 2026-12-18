@@ -1,5 +1,6 @@
 import type {
   AssemblyLayout,
+  LibraryItem,
   MediaAsset,
   Moment,
   Project,
@@ -121,6 +122,137 @@ export function libraryItemIdForMoment(momentId: string): string | null {
   }
   const encounterId = momentId.slice(4).trim();
   return encounterId ? `encounter:${encounterId}` : null;
+}
+
+export function momentIdForLibraryItem(
+  item: Pick<LibraryItem, "id" | "encounterId" | "encounter">,
+): string | null {
+  const encounterId =
+    item.encounter?.id?.trim() ||
+    item.encounterId?.trim() ||
+    (item.id.startsWith("encounter:") ? item.id.slice("encounter:".length).trim() : "");
+  return encounterId ? `enc_${encounterId}` : null;
+}
+
+export function libraryGalleryProjectKey(
+  item: Pick<LibraryItem, "id" | "projectId">,
+): string {
+  return item.projectId?.trim() || `library:${item.id}`;
+}
+
+export function mediaFromLibraryItem(item: LibraryItem): MediaAsset {
+  return {
+    mediaId: item.mediaId ?? item.id,
+    originalPath: item.sourcePath,
+    fileName: item.title,
+    proxyPath: null,
+    audioPath: null,
+    thumbnailPath: item.thumbnailPath ?? null,
+    waveform: [],
+    probe: null,
+    importedAt: item.createdAt,
+    scenes: [],
+    silences: [],
+    webcamGeometry: item.webcamGeometry ?? null,
+  };
+}
+
+export function findGalleryEditForLibraryItem(
+  item: LibraryItem,
+  storage: Pick<Storage, "getItem" | "key" | "length"> = localStorage,
+): GalleryCardEdit | null {
+  const momentId = momentIdForLibraryItem(item);
+  if (!momentId) {
+    return null;
+  }
+  const preferred = [
+    item.projectId?.trim() ?? "",
+    libraryGalleryProjectKey(item),
+  ].filter(Boolean);
+  for (const projectId of preferred) {
+    const edit = readGalleryState(projectId, storage).edits[momentId];
+    if (edit) {
+      return edit;
+    }
+  }
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (!key?.startsWith(GALLERY_STORAGE_PREFIX)) {
+      continue;
+    }
+    const projectId = key.slice(GALLERY_STORAGE_PREFIX.length);
+    const edit = readGalleryState(projectId, storage).edits[momentId];
+    if (edit) {
+      return edit;
+    }
+  }
+  return null;
+}
+
+export function librarySharedComposition(input: {
+  item: LibraryItem;
+  layout: AssemblyLayout["layout"];
+  facecam: string;
+  aspect: GalleryAspect;
+  storage?: Pick<Storage, "getItem" | "key" | "length">;
+}): AssemblyLayout {
+  const media = mediaFromLibraryItem(input.item);
+  const stored = findGalleryEditForLibraryItem(input.item, input.storage);
+  const defaults = defaultGalleryComposition(media);
+  const edit = sanitizeGalleryCardEdit(
+    {
+      startMs: stored?.startMs ?? Math.round((input.item.encounter?.startSec ?? 0) * 1000),
+      endMs: stored?.endMs ?? Math.round((input.item.encounter?.endSec ?? 0) * 1000),
+      captionsEnabled: stored?.captionsEnabled ?? true,
+      layout: input.layout,
+      facecam: input.facecam || stored?.facecam || defaults.facecam,
+      cameraSize: stored?.cameraSize ?? defaults.cameraSize,
+      cameraX: stored?.cameraX ?? defaults.cameraX,
+      cameraY: stored?.cameraY ?? defaults.cameraY,
+      placementMode: stored?.placementMode ?? defaults.placementMode,
+    },
+    media,
+  );
+  return galleryAssemblyLayout(edit, media, input.aspect);
+}
+
+export function persistLibraryGalleryCamera(
+  item: LibraryItem,
+  camera: {
+    cameraSize: number;
+    cameraX: number;
+    cameraY: number;
+  },
+  current: AssemblyLayout,
+  storage: Pick<Storage, "getItem" | "setItem" | "key" | "length"> = localStorage,
+): GalleryCardEdit {
+  const media = mediaFromLibraryItem(item);
+  const momentId = momentIdForLibraryItem(item);
+  const projectKey = libraryGalleryProjectKey(item);
+  const stored = findGalleryEditForLibraryItem(item, storage);
+  const edit = sanitizeGalleryCardEdit(
+    {
+      startMs: stored?.startMs ?? Math.round((item.encounter?.startSec ?? 0) * 1000),
+      endMs: stored?.endMs ?? Math.round((item.encounter?.endSec ?? 0) * 1000),
+      captionsEnabled: stored?.captionsEnabled ?? true,
+      layout: current.layout,
+      facecam: current.facecam,
+      cameraSize: camera.cameraSize,
+      cameraX: camera.cameraX,
+      cameraY: camera.cameraY,
+      placementMode: "manual",
+    },
+    media,
+  );
+  if (!momentId) {
+    return edit;
+  }
+  writeGalleryState(
+    projectKey,
+    persistGalleryEdit(readGalleryState(projectKey, storage), momentId, edit, media),
+    storage,
+  );
+  return edit;
 }
 
 export function defaultGalleryComposition(media: MediaAsset | null): AssemblyLayout {
