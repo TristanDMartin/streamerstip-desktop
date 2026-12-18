@@ -811,6 +811,41 @@ export function App() {
               emergency={tippyGuard.emergency}
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
               onOpenProject={(projectId) => void handleOpen(projectId)}
+              onResumeAnalysis={(projectId) => {
+                void (async () => {
+                  if (resumeInFlight.current) return;
+                  resumeInFlight.current = true;
+                  try {
+                    const opened =
+                      project?.projectId === projectId
+                        ? project
+                        : await openProject(projectId);
+                    setProject(opened);
+                    const cancelled = opened.jobs.find(
+                      (job) =>
+                        job.state === "cancelled" &&
+                        job.type === "canonical_vod_job",
+                    );
+                    if (!cancelled) {
+                      setRoute({ name: "home" });
+                      return;
+                    }
+                    const next = await resumeJob(opened.projectId, cancelled.jobId);
+                    setProject(next);
+                    setRoute({
+                      name: "new-project",
+                      phase: "processing",
+                      projectId: opened.projectId,
+                    });
+                    await refreshWorkspace();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err));
+                    setRoute({ name: "home" });
+                  } finally {
+                    resumeInFlight.current = false;
+                  }
+                })();
+              }}
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
               onAskTippy={() => setRoute({ name: "tippy" })}
@@ -963,6 +998,37 @@ export function App() {
                     }
                   : undefined
               }
+              onResumeAnalysis={
+                project
+                  ? async () => {
+                      if (resumeInFlight.current) return;
+                      resumeInFlight.current = true;
+                      try {
+                        const cancelled = project.jobs.find(
+                          (job) =>
+                            job.state === "cancelled" &&
+                            job.type === "canonical_vod_job",
+                        );
+                        if (!cancelled) {
+                          throw new Error("No cancelled analysis checkpoint to resume.");
+                        }
+                        const next = await resumeJob(
+                          project.projectId,
+                          cancelled.jobId,
+                        );
+                        setProject(next);
+                        setRoute({
+                          name: "new-project",
+                          phase: "processing",
+                          projectId: project.projectId,
+                        });
+                        await refreshWorkspace();
+                      } finally {
+                        resumeInFlight.current = false;
+                      }
+                    }
+                  : undefined
+              }
               onExportAssembly={async (orientation, settings, previewOnly) => {
                 if (!project) {
                   throw new Error("Open a project before generating.");
@@ -1039,9 +1105,14 @@ export function App() {
                 resumeInFlight.current = true;
                 try {
                   const paused = project.jobs.filter((job) => job.state === "paused");
-                  if (paused.length === 0) return;
-                  // Resume the first paused job only; pipeline deps unlock the rest.
-                  const next = await resumeJob(project.projectId, paused[0].jobId);
+                  const cancelledCanonical = project.jobs.filter(
+                    (job) =>
+                      job.state === "cancelled" && job.type === "canonical_vod_job",
+                  );
+                  const target = paused[0] ?? cancelledCanonical[0];
+                  if (!target) return;
+                  // Resume one job only; pipeline deps unlock the rest. Same job id (no duplicate).
+                  const next = await resumeJob(project.projectId, target.jobId);
                   setProject(next);
                   setRoute({
                     name: "new-project",

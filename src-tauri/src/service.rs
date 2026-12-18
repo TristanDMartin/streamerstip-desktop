@@ -1193,12 +1193,29 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
     };
     let job_type = project.jobs[index].job_type.clone();
     let media_id = project.jobs[index].media_id.clone();
+    let job_state = project.jobs[index].state;
     refuse_if_job_restart_forbidden(&project, &media_id).map_err(|err| {
         DesktopError::Message(
             err.to_string()
                 .replace("too large to retry", "too large to resume"),
         )
     })?;
+    if job_message_forbids_restart(
+        &project.jobs[index].message,
+        &project.jobs[index].error,
+    ) {
+        return Err(DesktopError::Message(
+            "This recording is too large to resume. Tippy will not reopen or process it.".into(),
+        ));
+    }
+    let cancel_resume = job_state == JobState::Cancelled
+        && job_type == "canonical_vod_job"
+        && cancelled_canonical_has_user_checkpoint(store.root(), project_id, &media_id);
+    if job_state == JobState::Cancelled && !cancel_resume {
+        return Err(DesktopError::Message(
+            "This cancelled analysis cannot resume (crash recovery or missing checkpoint). Start a new Find AI only if Guard allows.".into(),
+        ));
+    }
     // User authorization is the resume click; Guard admission is still required.
     // Never treat resume as an auto-restart after emergency/crash.
     if crate::runtime::is_intensive_discovery(&job_type) {
@@ -1215,6 +1232,7 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
                 "Tippy Guard restart-loop lock is active. Intensive resume is blocked.".into(),
             ));
         }
+        // Fresh Guard admit on every resume (paused or user-cancelled checkpoint).
         crate::guard::admit_media_spawn(&job_type).map_err(|err| {
             DesktopError::Message(format!(
                 "Tippy Guard refused resume until resources clear: {err}"
@@ -1222,13 +1240,150 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
         })?;
     }
     let dependencies_met = crate::jobs::dependencies_satisfied(&project.jobs, &project.jobs[index]);
-    if !crate::team::mark_resumed(&mut project.jobs[index], dependencies_met) {
+    let marked = if cancel_resume {
+        crate::team::mark_resumed_from_user_cancel(&mut project.jobs[index], dependencies_met)
+    } else {
+        crate::team::mark_resumed(&mut project.jobs[index], dependencies_met)
+    };
+    if !marked {
         return Ok(project);
+    }
+    if cancel_resume {
+        record_action(
+            &mut project,
+            "resume_cancelled_checkpoint",
+            json!({ "jobId": job_id, "mediaId": media_id }),
+        );
     }
     refresh_dependency_states(&mut project.jobs);
     project.touch();
     store.save_project(&project, true)?;
     Ok(project)
+}
+
+/// User-cancelled long-form: durable stage/checkpoint + exitReason=user-cancelled.
+/// Crash markers (unclean, no exitReason) are not resumable here.
+fn cancelled_canonical_has_user_checkpoint(
+    store_root: &std::path::Path,
+    project_id: &str,
+    media_id: &str,
+) -> bool {
+    let work = crate::canonical::scanner_work_dir(store_root, project_id, media_id);
+    if !work.join("jobs").is_dir() {
+        return false;
+    }
+    let mut saw_user_cancel = false;
+    let mut last_completed = -1_i64;
+    for dir in crate::sidecar::resolve_intensive_artifact_dirs(&work) {
+        let marker_path = dir.join("intensive-work.marker.json");
+        if let Ok(raw) = std::fs::read_to_string(&marker_path) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if value.get("exitReason").and_then(|v| v.as_str()) == Some("user-cancelled") {
+                    saw_user_cancel = true;
+                }
+            }
+        }
+        let stage_path = dir.join("longform-stage.json");
+        if let Ok(raw) = std::fs::read_to_string(&stage_path) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                    last_completed = last_completed.max(index);
+                }
+            }
+        }
+        let cache = dir.join("analysis-cache");
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            for entry in entries.flatten() {
+                let cp = entry.path().join("longform-checkpoint.json");
+                if let Ok(raw) = std::fs::read_to_string(&cp) {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                            last_completed = last_completed.max(index);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    saw_user_cancel && last_completed >= 0
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongformCheckpointProgressDto {
+    pub last_completed_index: i64,
+    pub window_count: i64,
+    pub status: String,
+    pub exit_reason: Option<String>,
+    pub next_window_index: i64,
+}
+
+pub fn longform_checkpoint_progress(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Option<LongformCheckpointProgressDto>> {
+    let store = lock(&state.store);
+    let work = crate::canonical::scanner_work_dir(store.root(), project_id, media_id);
+    if !work.exists() {
+        return Ok(None);
+    }
+    let mut last_completed = -1_i64;
+    let mut window_count = 0_i64;
+    let mut status = String::new();
+    let mut exit_reason: Option<String> = None;
+    for dir in crate::sidecar::resolve_intensive_artifact_dirs(&work) {
+        let marker_path = dir.join("intensive-work.marker.json");
+        if let Ok(raw) = std::fs::read_to_string(&marker_path) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(reason) = value.get("exitReason").and_then(|v| v.as_str()) {
+                    exit_reason = Some(reason.to_string());
+                }
+            }
+        }
+        let stage_path = dir.join("longform-stage.json");
+        if let Ok(raw) = std::fs::read_to_string(&stage_path) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                    last_completed = last_completed.max(index);
+                }
+                if let Some(count) = value.get("windowCount").and_then(|v| v.as_i64()) {
+                    window_count = window_count.max(count);
+                }
+                if let Some(st) = value.get("status").and_then(|v| v.as_str()) {
+                    status = st.to_string();
+                }
+            }
+        }
+        let cache = dir.join("analysis-cache");
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            for entry in entries.flatten() {
+                let cp = entry.path().join("longform-checkpoint.json");
+                if let Ok(raw) = std::fs::read_to_string(&cp) {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                            last_completed = last_completed.max(index);
+                        }
+                        if let Some(st) = value.get("status").and_then(|v| v.as_str()) {
+                            if status.is_empty() {
+                                status = st.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if last_completed < 0 && window_count <= 0 && exit_reason.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(LongformCheckpointProgressDto {
+        last_completed_index: last_completed,
+        window_count,
+        status,
+        exit_reason,
+        next_window_index: last_completed + 1,
+    }))
 }
 
 const FORBIDDEN_OVERSIZED_MESSAGE: &str =

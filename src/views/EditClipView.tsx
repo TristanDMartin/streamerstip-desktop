@@ -21,6 +21,7 @@ interface EditClipViewProps {
   onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
+  onResumeAnalysis?: () => Promise<void>;
   onExportAssembly: (
     orientation: "horizontal" | "vertical",
     settings: AssemblyLayout,
@@ -84,6 +85,7 @@ export function EditClipView({
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
   onFindAiHighlights,
+  onResumeAnalysis,
   onExportAssembly,
   onBrowseFiles,
   onConnectObs,
@@ -101,6 +103,7 @@ export function EditClipView({
             onRequestPreviewWindow={onRequestPreviewWindow}
             onRequestPlaybackProxy={onRequestPlaybackProxy}
             onFindAiHighlights={onFindAiHighlights}
+            onResumeAnalysis={onResumeAnalysis}
             onExportAssembly={onExportAssembly}
             engineIdentity={engineIdentity}
             studio

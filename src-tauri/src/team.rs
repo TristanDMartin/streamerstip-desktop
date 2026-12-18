@@ -46,6 +46,24 @@ pub fn mark_resumed(job: &mut Job, dependencies_met: bool) -> bool {
     true
 }
 
+/// User-cancelled long-form: requeue the same job id without wiping progress.
+/// Does not treat ED-031 forbidden cancels (caller must refuse those first).
+pub fn mark_resumed_from_user_cancel(job: &mut Job, dependencies_met: bool) -> bool {
+    if job.state != JobState::Cancelled {
+        return false;
+    }
+    job.state = if dependencies_met {
+        JobState::Queued
+    } else {
+        JobState::WaitingForDependency
+    };
+    job.message = "Resuming from checkpoint…".into();
+    job.error = None;
+    job.completed_at = None;
+    // Keep job.progress so the UI still shows prior window coverage.
+    true
+}
+
 pub fn mark_retried(job: &mut Job) -> bool {
     if !matches!(job.state, JobState::Failed | JobState::Cancelled) {
         return false;
@@ -223,6 +241,18 @@ mod tests {
         assert!(failed.error.is_none());
         assert_eq!(failed.progress, 0.0);
         assert!(!mark_paused(&mut bare_job(JobState::Completed)));
+
+        let mut cancelled = bare_job(JobState::Cancelled);
+        cancelled.progress = 0.45;
+        cancelled.message = "Cancelled".into();
+        assert!(mark_resumed_from_user_cancel(&mut cancelled, true));
+        assert_eq!(cancelled.state, JobState::Queued);
+        assert!((cancelled.progress - 0.45).abs() < f32::EPSILON);
+        assert!(cancelled.message.contains("checkpoint"));
+        assert!(!mark_resumed_from_user_cancel(
+            &mut bare_job(JobState::Paused),
+            true
+        ));
     }
 
     #[test]

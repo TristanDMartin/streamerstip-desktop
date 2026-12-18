@@ -296,6 +296,24 @@ export function resumeJob(projectId: string, jobId: string): Promise<Project> {
   return invoke<Project>("resume_job", { projectId, jobId });
 }
 
+export interface LongformCheckpointProgressDto {
+  lastCompletedIndex: number;
+  windowCount: number;
+  status: string;
+  exitReason?: string | null;
+  nextWindowIndex: number;
+}
+
+export function longformCheckpointProgress(
+  projectId: string,
+  mediaId: string,
+): Promise<LongformCheckpointProgressDto | null> {
+  return invoke<LongformCheckpointProgressDto | null>("longform_checkpoint_progress", {
+    projectId,
+    mediaId,
+  });
+}
+
 export function retryJob(projectId: string, jobId: string): Promise<Project> {
   return invoke<Project>("retry_job", { projectId, jobId });
 }

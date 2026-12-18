@@ -546,6 +546,16 @@ fn resume_job(
 }
 
 #[tauri::command]
+fn longform_checkpoint_progress(
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Option<service::LongformCheckpointProgressDto>, String> {
+    service::longform_checkpoint_progress(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn retry_job(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1715,6 +1725,7 @@ pub fn run() {
             cancel_job,
             pause_job,
             resume_job,
+            longform_checkpoint_progress,
             retry_job,
             submit_tippy,
             create_short,

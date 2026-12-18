@@ -172,7 +172,12 @@ export function NewProjectView({
   const videosReady = project?.exports.filter((item) => Boolean(item.path)).length ?? 0;
   const moments = project?.moments.length ?? 0;
   const needReview = moments;
-  const activeJob = projectJobs.find((job) => isJobActive(job.state) || job.state === "paused");
+  const activeJob = projectJobs.find(
+    (job) =>
+      isJobActive(job.state) ||
+      job.state === "paused" ||
+      (job.state === "cancelled" && job.jobType === "canonical_vod_job"),
+  );
   const failedJob = projectJobs.find((job) => job.state === "failed");
   const restartForbidden = Boolean(
     project &&
@@ -189,7 +194,12 @@ export function NewProjectView({
     !jobForbidsRestart(failedJob ?? {}) &&
     !(activeJob?.state === "paused" && jobForbidsRestart(activeJob));
   const canResumeActive =
-    activeJob?.state === "paused" && !restartForbidden && !jobForbidsRestart(activeJob);
+    Boolean(activeJob) &&
+    !restartForbidden &&
+    !jobForbidsRestart(activeJob ?? {}) &&
+    (activeJob?.state === "paused" ||
+      (activeJob?.state === "cancelled" &&
+        activeJob?.jobType === "canonical_vod_job"));
 
   async function startImport(path: string) {
     if (!isVideoFile(path)) {
@@ -466,9 +476,13 @@ export function NewProjectView({
                   .finally(() => setResumeBusy(false));
               }}
             >
-              {resumeBusy ? "Resuming…" : "Resume"}
+              {resumeBusy
+                ? "Resuming…"
+                : activeJob?.state === "cancelled"
+                  ? "Resume Analysis"
+                  : "Resume"}
             </button>
-          ) : activeJob && activeJob.state !== "paused" ? (
+          ) : activeJob && activeJob.state !== "paused" && activeJob.state !== "cancelled" ? (
             <button type="button" className="ghost" onClick={() => void onPauseActive()} disabled={resumeBusy}>
               Pause
             </button>

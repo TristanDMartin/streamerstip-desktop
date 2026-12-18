@@ -695,7 +695,8 @@ function Invoke-LongformSession([string]$sessionKey) {
         }
         $root = Get-Root $hwnd
         $resumed = $false
-        if (Invoke-NamedButton $root 'Resume' 20) { $resumed = $true }
+        if (Invoke-NamedButton $root 'Resume Analysis' 20) { $resumed = $true }
+        elseif (Invoke-NamedButton $root 'Resume' 20) { $resumed = $true }
         elseif (Invoke-NamedButton $root 'Find AI Highlights' 10) { $resumed = $true }
         if (-not $resumed) { throw 'FAIL: could not Resume after Cancel' }
         $resumeDone = $true

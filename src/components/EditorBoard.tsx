@@ -139,6 +139,14 @@ import {
   sourceValidatedAllowsFindAi,
 } from "../lib/recordingPlaybackReadiness";
 import {
+  cancelledCanonicalIsResumable,
+  formatCancelledResumeProgress,
+  formatResumeAnalysisLabel,
+  type LongformCheckpointProgress,
+} from "../lib/longformCancelResume";
+import { longformCheckpointProgress } from "../api";
+import { jobForbidsRestart } from "../lib/mediaRestartPolicy";
+import {
   SHOW_ADVANCED_EDITOR,
   V1_RECORDING_REVIEW,
   isV1StudioTool,
@@ -167,6 +175,8 @@ interface EditorBoardProps {
   onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
+  /** Resume user-cancelled long-form from durable checkpoint (same job id). */
+  onResumeAnalysis?: () => Promise<void>;
   onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<Project>;
   engineIdentity?: EngineIdentity | null;
   /** Full Edit Clip workspace chrome (dual previews + side tools). */
@@ -181,6 +191,7 @@ export function EditorBoard({
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
   onFindAiHighlights,
+  onResumeAnalysis,
   onExportAssembly,
   engineIdentity = null,
   studio = false,
@@ -270,7 +281,10 @@ export function EditorBoard({
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
   const [findAiBusy, setFindAiBusy] = useState(false);
+  const [resumeAnalysisBusy, setResumeAnalysisBusy] = useState(false);
   const [longformProgressLabel, setLongformProgressLabel] = useState("");
+  const [checkpointProgress, setCheckpointProgress] =
+    useState<LongformCheckpointProgress | null>(null);
   const [playbackVerified, setPlaybackVerified] = useState(false);
   const [playbackElementFailed, setPlaybackElementFailed] = useState(false);
   const handleSourcePlaybackVerified = useCallback((verified: boolean) => {
@@ -281,6 +295,41 @@ export function EditorBoard({
   }, []);
   const mediaDurationSec = (media?.probe?.durationMs ?? 0) / 1000;
   const usesLongformFindAi = shouldUseLongformFindAi(mediaDurationSec);
+  const cancelledCanonical = project.jobs.find(
+    (job) => job.type === "canonical_vod_job" && job.state === "cancelled",
+  );
+  const canResumeCancelledAnalysis = Boolean(
+    onResumeAnalysis &&
+      cancelledCanonical &&
+      cancelledCanonicalIsResumable({
+        job: cancelledCanonical,
+        progress: checkpointProgress,
+      }) &&
+      !jobForbidsRestart(cancelledCanonical),
+  );
+  useEffect(() => {
+    if (!media || !cancelledCanonical) {
+      setCheckpointProgress(null);
+      return;
+    }
+    let cancelled = false;
+    void longformCheckpointProgress(project.projectId, media.mediaId)
+      .then((dto) => {
+        if (cancelled || !dto) return;
+        setCheckpointProgress({
+          lastCompletedIndex: dto.lastCompletedIndex,
+          windowCount: dto.windowCount,
+          status: dto.status,
+          exitReason: dto.exitReason,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setCheckpointProgress(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [media?.mediaId, project.projectId, cancelledCanonical?.jobId, cancelledCanonical?.state]);
   useEffect(() => {
     if (!findAiBusy || !usesLongformFindAi) {
       setLongformProgressLabel("");
@@ -1989,7 +2038,35 @@ export function EditorBoard({
                           </button>
                         </>
                       ) : null}
-                      {onFindAiHighlights && project.moments.length === 0 ? (
+                      {canResumeCancelledAnalysis ? (
+                        <button
+                          type="button"
+                          className="ai-feature-card more"
+                          data-testid="resume-analysis"
+                          disabled={resumeAnalysisBusy || importPreparing}
+                          title="Resume cancelled long-form analysis from the saved checkpoint"
+                          onClick={() => {
+                            if (resumeAnalysisBusy || !onResumeAnalysis) return;
+                            setResumeAnalysisBusy(true);
+                            setNote(
+                              formatCancelledResumeProgress(checkpointProgress),
+                            );
+                            void onResumeAnalysis()
+                              .catch((err: unknown) => {
+                                const message = err instanceof Error ? err.message : String(err);
+                                setNote(formatFindAiGuardRefusal(message) ?? message);
+                              })
+                              .finally(() => setResumeAnalysisBusy(false));
+                          }}
+                        >
+                          <strong>
+                            {resumeAnalysisBusy
+                              ? "Resuming…"
+                              : formatResumeAnalysisLabel(checkpointProgress)}
+                          </strong>
+                          <span>{formatCancelledResumeProgress(checkpointProgress)}</span>
+                        </button>
+                      ) : onFindAiHighlights && project.moments.length === 0 ? (
                         <button
                           type="button"
                           className="ai-feature-card more"
@@ -2795,7 +2872,29 @@ export function EditorBoard({
                 >
                   Create Manual Clip
                 </button>
-                {onFindAiHighlights && project.moments.length === 0 ? (
+                {canResumeCancelledAnalysis ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="resume-analysis"
+                    disabled={resumeAnalysisBusy || importPreparing}
+                    onClick={() => {
+                      if (resumeAnalysisBusy || !onResumeAnalysis) return;
+                      setResumeAnalysisBusy(true);
+                      setNote(formatCancelledResumeProgress(checkpointProgress));
+                      void onResumeAnalysis()
+                        .catch((err: unknown) => {
+                          const message = err instanceof Error ? err.message : String(err);
+                          setNote(formatFindAiGuardRefusal(message) ?? message);
+                        })
+                        .finally(() => setResumeAnalysisBusy(false));
+                    }}
+                  >
+                    {resumeAnalysisBusy
+                      ? "Resuming…"
+                      : formatResumeAnalysisLabel(checkpointProgress)}
+                  </button>
+                ) : onFindAiHighlights && project.moments.length === 0 ? (
                   <button
                     type="button"
                     className="secondary"
