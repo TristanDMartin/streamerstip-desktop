@@ -1,13 +1,14 @@
 ﻿# Checkpoint recovery: resume preserved Recovery 30min job from window 8 (lastCompletedIndex=7).
-# No re-import. No auto-retry of analysis. Auto-admit OFF. Frozen 41E4A391 only.
+# No re-import. No auto-retry of analysis. Auto-admit OFF. Frozen 8D8172EF only.
 # Does not touch founder 5E656414 / tippy28 / vertical pins.
 $ErrorActionPreference = 'Stop'
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $freeze = Join-Path $desktop 'src-tauri\target-unified-longform-recovery-cc9c\frozen-candidate'
 $exe = Join-Path $freeze 'tippy-studio-longform-candidate.exe'
 $pinRoot = 'E:\streamerstipReact-longform-resume-pin-fc63404b'
-$expectedExeSha = '41E4A391848C4C186AD431820958776519A64D29F1D3A2646F4AD13E4CBAF67A'
+$expectedExeSha = '8D8172EF12B1C06440888C428969F9B9DFF2095085C21F55CAB52F31D5B72FE1'
 $expectedEngine = 'fc63404b02ef572bdd672b74f0adc5ea71c2006d'
+$expectedJobId = 'job_166a0f44fadb4e83b6ba6a4846e8d585'
 $procName = 'tippy-studio-longform-candidate'
 $expectedLastCompleted = 7
 $expectedWindows = 42
@@ -273,6 +274,43 @@ function Get-WindowArtifactMtimes([string]$dataDir) {
     }
   return $map
 }
+function Get-PreservedWindowHashes([string]$dataDir) {
+  $cache = Join-Path $dataDir 'projects\proj_b24b8e5874554de6bbe30e20bb08da3b\derived\media_2314a3efb2f6498292b7df8a693012d0\scanner-work\jobs\01239f271d25802a8750a2472ba80300599ad48b315ffaf1fe94b229d143a12e\analysis-cache\3d95dc98bb215d0db1c0f4d4bd5a157deb34ea7d5f1371783dff126d71290afa'
+  $map = @{}
+  0..7 | ForEach-Object {
+    $path = Join-Path $cache ("window-{0}.json" -f $_)
+    if (-not (Test-Path -LiteralPath $path)) { throw "FAIL: preserved window-$_ missing" }
+    $map[$_] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+  }
+  if (Test-Path -LiteralPath (Join-Path $cache 'window-8.json')) {
+    throw 'FAIL: window-8 already exists before resume'
+  }
+  return $map
+}
+function Assert-PreservedWindowsUntouched([hashtable]$before, [string]$dataDir) {
+  $after = Get-PreservedWindowHashesAllowWindow8 $dataDir
+  foreach ($idx in 0..7) {
+    if ($after[$idx] -ne $before[$idx]) {
+      throw "FAIL: window-$idx was reprocessed ($($before[$idx]) -> $($after[$idx]))"
+    }
+  }
+}
+function Get-PreservedWindowHashesAllowWindow8([string]$dataDir) {
+  $cache = Join-Path $dataDir 'projects\proj_b24b8e5874554de6bbe30e20bb08da3b\derived\media_2314a3efb2f6498292b7df8a693012d0\scanner-work\jobs\01239f271d25802a8750a2472ba80300599ad48b315ffaf1fe94b229d143a12e\analysis-cache\3d95dc98bb215d0db1c0f4d4bd5a157deb34ea7d5f1371783dff126d71290afa'
+  $map = @{}
+  0..7 | ForEach-Object {
+    $path = Join-Path $cache ("window-{0}.json" -f $_)
+    if (-not (Test-Path -LiteralPath $path)) { throw "FAIL: preserved window-$_ missing after resume" }
+    $map[$_] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+  }
+  return $map
+}
+function Get-CanonicalJobId([string]$dataDir) {
+  $snap = Get-ProjectSnapshot $dataDir
+  $job = @($snap.jobs | Where-Object { $_.jobType -eq 'canonical_vod_job' }) | Select-Object -First 1
+  if (-not $job) { throw 'FAIL: canonical job missing' }
+  return [string]$job.jobId
+}
 
 $samples = [System.Collections.Generic.List[object]]::new()
 function Sample([string]$phase) {
@@ -306,8 +344,12 @@ if ([int]$cp0.lastCompletedIndex -ne $expectedLastCompleted) {
 if ($cp0.status -ne 'cancelled') {
   throw "Unexpected checkpoint status=$($cp0.status) expected=cancelled"
 }
+$preJobId = Get-CanonicalJobId $data
+if ($preJobId -ne $expectedJobId) { throw "FAIL: unexpected job id $preJobId" }
+$preHashes = Get-PreservedWindowHashes $data
 $preMtimes = Get-WindowArtifactMtimes $data
-Log "pre_resume checkpoint last=$($cp0.lastCompletedIndex) status=$($cp0.status) artifacts=$($preMtimes.Count)"
+Log "pre_resume job=$preJobId checkpoint last=$($cp0.lastCompletedIndex) status=$($cp0.status) artifacts=$($preMtimes.Count)"
+0..7 | ForEach-Object { Log ("pre_window_{0} {1}" -f $_, $preHashes[$_]) }
 $preMtimesPath = Join-Path $storeMedia 'resume-window8-pre-mtimes.json'
 $preMtimes.GetEnumerator() | ForEach-Object {
   [pscustomobject]@{ path = $_.Key; ticks = $_.Value }
@@ -370,6 +412,9 @@ Log 'Resume Analysis issued'
 $null = Cap $hwnd 'resume-w8-01-resumed.png'
 Start-Sleep 12
 $null = Sample 'after_resume'
+$postJobId = Get-CanonicalJobId $data
+if ($postJobId -ne $expectedJobId) { throw "FAIL: resume created a new job $postJobId" }
+Log "same_job_id $postJobId"
 
 # Guard-deferred Resume if discovery paused under streaming_safe
 $deferDeadline = (Get-Date).AddMinutes(5)
@@ -418,12 +463,20 @@ if ($cpEarly -and [int]$cpEarly.lastCompletedIndex -lt $expectedLastCompleted) {
   throw "FAIL: checkpoint went backwards $($cpEarly.lastCompletedIndex) < $expectedLastCompleted"
 }
 if ($rewrittenEarly.Count -gt 0) {
-  Log "WARN rewritten_completed_artifacts_early=$($rewrittenEarly.Count)"
   $rewrittenEarly | Select-Object -First 15 | ForEach-Object { Log " rewritten $_" }
-} else {
-  Log 'resume_skip_ok: no completed window 0-7 artifacts rewritten (early check)'
+  throw "FAIL: completed window 0-7 artifacts rewritten early ($($rewrittenEarly.Count))"
 }
-Log ("post_resume_early last={0} status={1}" -f $cpEarly.lastCompletedIndex, $cpEarly.status)
+Assert-PreservedWindowsUntouched $preHashes $data
+$cacheDir = Join-Path $data 'projects\proj_b24b8e5874554de6bbe30e20bb08da3b\derived\media_2314a3efb2f6498292b7df8a693012d0\scanner-work\jobs\01239f271d25802a8750a2472ba80300599ad48b315ffaf1fe94b229d143a12e\analysis-cache\3d95dc98bb215d0db1c0f4d4bd5a157deb34ea7d5f1371783dff126d71290afa'
+$firstNew = $null
+8..41 | ForEach-Object {
+  if (-not $firstNew -and (Test-Path -LiteralPath (Join-Path $cacheDir ("window-{0}.json" -f $_)))) { $firstNew = $_ }
+}
+if ($null -ne $cpEarly -and [int]$cpEarly.lastCompletedIndex -gt $expectedLastCompleted -and $firstNew -ne 8 -and -not (Test-Path (Join-Path $cacheDir 'window-8.json'))) {
+  throw "FAIL: first new window was $firstNew, expected 8"
+}
+Log 'resume_skip_ok: windows 0-7 hashes unchanged (early check)'
+Log ("post_resume_early last={0} status={1} firstNew={2}" -f $cpEarly.lastCompletedIndex, $cpEarly.status, $firstNew)
 
 # Wait for analysis to complete windows through ~41 (no mid-run cancel)
 $analysisStart = Get-Date
@@ -477,11 +530,16 @@ foreach ($k in $preMtimes.Keys) {
   }
 }
 if ($rewrittenFinal.Count -gt 0) {
-  Log "WARN rewritten_completed_artifacts_final=$($rewrittenFinal.Count)"
   $rewrittenFinal | Select-Object -First 20 | ForEach-Object { Log " rewritten $_" }
-} else {
-  Log 'resume_skip_ok: windows 0-7 artifacts preserved through completion'
+  throw "FAIL: windows 0-7 rewritten through completion ($($rewrittenFinal.Count))"
 }
+Assert-PreservedWindowsUntouched $preHashes $data
+$finalJobId = Get-CanonicalJobId $data
+if ($finalJobId -ne $expectedJobId) { throw "FAIL: job id changed to $finalJobId" }
+if (-not (Test-Path -LiteralPath (Join-Path $cacheDir 'window-8.json'))) {
+  throw 'FAIL: window-8 was not created after resume'
+}
+Log 'resume_skip_ok: windows 0-7 hashes preserved through completion'
 
 # Post-analysis: review → short H+V → captions → library → open folder → restart → shutdown
 $root = Get-Root $hwnd
