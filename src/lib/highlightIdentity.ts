@@ -445,21 +445,25 @@ function alignedSequenceSlices(
   };
 }
 
-function contextAgrees(
-  left: string[],
-  right: string[],
-  fromEnd: boolean,
+function transitionAgrees(
+  leftHold: string,
+  rightHold: string,
+  leftFrame: string | undefined,
+  rightFrame: string | undefined,
 ): boolean {
-  const length = Math.min(left.length, right.length);
-  if (!length) {
+  if (!leftFrame || !rightFrame) {
     return false;
   }
-  const leftContext = fromEnd ? left.slice(-length) : left.slice(0, length);
-  const rightContext = fromEnd ? right.slice(-length) : right.slice(0, length);
-  return orderedSequenceSimilarity(leftContext, rightContext) >= FRAME_SEQUENCE_SIMILARITY;
+  if (
+    hammingRatio(leftFrame, leftHold) >= ALIGNED_FRAME_FLOOR &&
+    hammingRatio(rightFrame, rightHold) >= ALIGNED_FRAME_FLOOR
+  ) {
+    return false;
+  }
+  return hammingRatio(leftFrame, rightFrame) >= FRAME_SEQUENCE_SIMILARITY;
 }
 
-function staticOverlapSurroundingsAgree(
+function staticOverlapTransitionAgrees(
   left: string[],
   right: string[],
   offset: number,
@@ -467,33 +471,21 @@ function staticOverlapSurroundingsAgree(
 ): boolean {
   const leftStart = offset > 0 ? offset : 0;
   const rightStart = offset < 0 ? -offset : 0;
-  const leftPrefix = left.slice(0, leftStart);
-  const rightPrefix = right.slice(0, rightStart);
-  const leftSuffix = left.slice(leftStart + overlap);
-  const rightSuffix = right.slice(rightStart + overlap);
-  if (leftPrefix.length && rightPrefix.length && !contextAgrees(leftPrefix, rightPrefix, true)) {
-    return false;
-  }
-  if (leftSuffix.length && rightSuffix.length && !contextAgrees(leftSuffix, rightSuffix, false)) {
-    return false;
-  }
-  if (
-    (leftPrefix.length > 0 && rightPrefix.length > 0) ||
-    (leftSuffix.length > 0 && rightSuffix.length > 0)
-  ) {
-    return true;
-  }
-  const leftEndsOnHold =
-    leftPrefix.length > 0 &&
-    leftSuffix.length === 0 &&
-    rightPrefix.length === 0 &&
-    rightSuffix.length > 0;
-  const rightEndsOnHold =
-    rightPrefix.length > 0 &&
-    rightSuffix.length === 0 &&
-    leftPrefix.length === 0 &&
-    leftSuffix.length > 0;
-  return leftEndsOnHold || rightEndsOnHold;
+  const leftHold = left[leftStart]!;
+  const rightHold = right[rightStart]!;
+  const intoAgrees = transitionAgrees(
+    leftHold,
+    rightHold,
+    left[leftStart - 1],
+    right[rightStart - 1],
+  );
+  const outAgrees = transitionAgrees(
+    leftHold,
+    rightHold,
+    left[leftStart + overlap],
+    right[rightStart + overlap],
+  );
+  return intoAgrees || outAgrees;
 }
 
 function alignedSequenceMatch(
@@ -518,7 +510,7 @@ function alignedSequenceMatch(
       overlap -= 1
     ) {
       const coverage = overlap / Math.min(left.length, right.length);
-      if (coverage < MIN_ALIGN_COVERAGE) {
+      if (coverage <= MIN_ALIGN_COVERAGE) {
         break;
       }
       const leftSlice = slices.left.slice(0, overlap);
@@ -535,7 +527,7 @@ function alignedSequenceMatch(
       if (
         staticSequence(leftSlice) &&
         staticSequence(rightSlice) &&
-        !staticOverlapSurroundingsAgree(left, right, offset, overlap)
+        !staticOverlapTransitionAgrees(left, right, offset, overlap)
       ) {
         continue;
       }

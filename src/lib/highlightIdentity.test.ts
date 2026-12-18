@@ -1408,7 +1408,7 @@ describe("highlight identity duplicate prevention", () => {
     expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
   });
 
-  it("consolidates a phase cut that ends and starts on the same hold", () => {
+  it("keeps end-to-start holds separate when the surrounding action differs", () => {
     const hold = [
       "abababababababab",
       "abababababababac",
@@ -1448,7 +1448,7 @@ describe("highlight identity duplicate prevention", () => {
         ],
       }),
     );
-    expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
+    expect(match.duplicate).toBe(false);
   });
 
   it("keeps clips separate when only a near-static hold is shared", () => {
