@@ -2866,7 +2866,7 @@ pub fn recover_canonical_moments(
     drop(store);
     let scanner = crate::scanner_library::ScannerJob {
         source: PathBuf::from(&media.original_path),
-        root: out_dir,
+        root: out_dir.clone(),
         owner,
         audio_track: 0,
     };
