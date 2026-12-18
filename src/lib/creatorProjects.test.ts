@@ -94,6 +94,13 @@ describe("creator projects", () => {
     ).toBe("The door opens");
     expect(
       creatorClipTitle({
+        quote: "A significant visual change is eligible without speech.",
+        transcript: "wait what just happened",
+        startMs: 164000,
+      }),
+    ).toBe("wait what just happened");
+    expect(
+      creatorClipTitle({
         title:
           "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
         startMs: 41_000,

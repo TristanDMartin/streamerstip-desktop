@@ -58,4 +58,21 @@ describe("library clip groups", () => {
     expect(groups[0]?.vertical?.id).toBe("export:v");
     expect(libraryClipFormats(groups[0]!)).toEqual(["Horizontal", "Vertical"]);
   });
+
+  it("groups generated files without inventing a missing format", () => {
+    const groups = groupLibraryClips([
+      item({
+        id: "export:only-vertical",
+        kind: "export",
+        title: "vertical.mp4",
+        encounterId: "saved-clip",
+        aspect: "vertical",
+        width: 1080,
+        height: 1920,
+      }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.vertical?.id).toBe("export:only-vertical");
+    expect(libraryClipFormats(groups[0]!)).toEqual(["Vertical"]);
+  });
 });

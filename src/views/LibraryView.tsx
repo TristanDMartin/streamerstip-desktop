@@ -10,10 +10,7 @@ import {
   isBoilerplateEditorialExplanation,
   shouldShowWhyWorthClipping,
 } from "../lib/highlightClassification";
-import {
-  applyCanonicalMediaContract,
-  reportDuplicateHighlightOrigins,
-} from "../lib/highlightDedupe";
+import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { DragEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -51,7 +48,11 @@ import {
   persistLibraryGalleryCamera,
   resolveGalleryPlayback,
 } from "../lib/resultsGallery";
-import { groupLibraryClips, libraryClipFormats } from "../lib/libraryClipGroups";
+import {
+  groupLibraryClips,
+  libraryClipFormats,
+  libraryFileExists,
+} from "../lib/libraryClipGroups";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 import {
   ASPECT_FILTERS,
@@ -59,6 +60,7 @@ import {
   childFolders,
   dropActionForPayload,
   folderDropTargetId,
+  isMediaLibraryFile,
   isOriginalLibraryItem,
   isVideoFile,
   libraryDragData,
@@ -164,10 +166,6 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
 
   const folders = catalog.folders;
   const selectedFolder = folders.find((folder) => folder.id === filter) ?? null;
-  const duplicateOrigins = useMemo(
-    () => reportDuplicateHighlightOrigins(catalog.items),
-    [catalog.items],
-  );
   const rangeEvidence = useHighlightRangeEvidence(
     project,
     previewOrigin,
@@ -184,11 +182,15 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
       const details = [classification, item.encounter.reason, item.encounter.editorial?.explanation, item.encounter.editorial?.factual];
       return matchesLibraryQuery(item, query) || details.some((value) => value?.toLowerCase().includes(query.trim().toLowerCase()));
     });
-    const sorted = sortLibraryItems(matched, sort);
+    const mediaMatched =
+      highlights || filter === "trash"
+        ? matched
+        : matched.filter((item) => isMediaLibraryFile(item));
+    const sorted = sortLibraryItems(mediaMatched, sort);
     // Trash keeps every record so creators can restore consolidated duplicates.
     if (filter === "trash") return sorted;
-    // One shared media contract for AI Highlights, All Videos, folders, and filters.
-    const contracted = applyCanonicalMediaContract(sorted);
+    // Highlights still contract overlapping candidates. Media Library lists files.
+    const contracted = highlights ? applyCanonicalMediaContract(sorted) : sorted;
     if (!highlights || !project?.moments.length) {
       return contracted;
     }
@@ -310,27 +312,6 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     onRequestPreviewWindow,
     previewRetry,
   ]);
-
-  async function consolidateDuplicateHighlights() {
-    if (!duplicateOrigins.length) {
-      setNotice("No overlapping highlight detections to consolidate.");
-      return;
-    }
-    const duplicateIds = [...new Set(duplicateOrigins.flatMap((row) => row.duplicateIds))];
-    if (!window.confirm(
-      `Move ${duplicateIds.length} duplicate highlight card(s) to Trash? Original recordings and intentional exports stay on disk. You can restore from Trash.`,
-    )) {
-      return;
-    }
-    await run(async () => {
-      let next: LibraryCatalog | undefined;
-      for (const itemId of duplicateIds) {
-        next = await trashItem(itemId);
-      }
-      setNotice(`Moved ${duplicateIds.length} duplicate highlight card(s) to Trash. Files were not deleted.`);
-      return next;
-    });
-  }
 
   function toggleSelect(
     event: MouseEvent,
@@ -559,22 +540,6 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
         </p>
       ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
-      {duplicateOrigins.length > 0 && filter !== "trash" ? (
-        <div className="notice" data-testid="highlight-dedupe-notice">
-          <p>
-            Showing one card per unique moment. {duplicateOrigins.length} overlapping group(s) still exist on disk
-            from earlier detections; original recordings and exports were not deleted.
-          </p>
-          <button
-            type="button"
-            className="secondary"
-            data-testid="consolidate-duplicate-highlights"
-            onClick={() => void consolidateDuplicateHighlights()}
-          >
-            Move duplicate highlight cards to Trash
-          </button>
-        </div>
-      ) : null}
       <div className="library-toolbar panel">
         <input
           className="search"
@@ -727,6 +692,19 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
                   activate={(seek) => setPreview({ id: item.id, seek })}
                   useApprovedRange={filter === "approved"}
                   folders={folders}
+                  encounterItemId={
+                    catalog.items.find((row) => {
+                      if (!row.encounter) {
+                        return false;
+                      }
+                      const parent =
+                        item.encounterId?.trim() ||
+                        (group.key.startsWith("encounter:")
+                          ? group.key.slice("encounter:".length)
+                          : "");
+                      return Boolean(parent) && row.encounter.id === parent;
+                    })?.id ?? null
+                  }
                   onOpenEditor={
                     item.encounter && onOpenHighlight
                       ? (version) => run(() => onOpenHighlight(item.id, version))
@@ -739,7 +717,23 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
                   onSaveBounds={(bounds) => run(() => saveHighlightBounds(item.id, bounds))}
                   onFeedback={(action) => run(() => recordHighlightFeedback(item.id, action))}
                   onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
-                  onExport={(options) => run(() => exportScannerEncounter({ ...options, itemId: item.id }))}
+                  onExport={(options) => {
+                    const parent =
+                      item.encounter?.id?.trim() ||
+                      item.encounterId?.trim() ||
+                      (group.key.startsWith("encounter:")
+                        ? group.key.slice("encounter:".length)
+                        : "");
+                    const encounterId = parent
+                      ? catalog.items.find((row) => row.encounter?.id === parent)?.id
+                      : null;
+                    return run(() =>
+                      exportScannerEncounter({
+                        ...options,
+                        itemId: encounterId ?? item.id,
+                      }),
+                    );
+                  }}
                   selected={selectedIds.has(item.id)}
                   onSelect={(event) => toggleSelect(event, offset + index, item.id)}
                   onRename={() =>
@@ -1027,6 +1021,7 @@ function LibraryCard({
   onExport,
   item,
   clipGroup,
+  encounterItemId = null,
   showEvidence,
   sharedStillPath = null,
   previewOrigin = "",
@@ -1056,6 +1051,7 @@ function LibraryCard({
     horizontal: LibraryItem | null;
     vertical: LibraryItem | null;
   };
+  encounterItemId?: string | null;
   sharedStillPath?: string | null;
   previewOrigin?: string;
   dataDir?: string;
@@ -1320,13 +1316,22 @@ function LibraryCard({
           <p>
             {formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))}
             {" · "}
-            {(clipGroup ? libraryClipFormats({
-              key: item.id,
-              item,
-              horizontal: clipGroup.horizontal,
-              vertical: clipGroup.vertical,
-              extras: [],
-            }) : ["Horizontal", "Vertical"]).join(" · ")}
+            {(clipGroup
+              ? libraryClipFormats({
+                  key: item.id,
+                  item,
+                  horizontal: clipGroup.horizontal,
+                  vertical: clipGroup.vertical,
+                  extras: [],
+                })
+              : libraryClipFormats({
+                  key: item.id,
+                  item,
+                  horizontal: item.aspect === "horizontal" ? item : null,
+                  vertical: item.aspect === "vertical" ? item : null,
+                  extras: [],
+                })
+            ).join(" · ")}
           </p>
           <div className="library-card-actions">
             {onOpenEditor && canPreview && !trashed ? (
@@ -1338,17 +1343,29 @@ function LibraryCard({
               type="button"
               className="ghost"
               disabled={exporting}
-              onClick={() => void exportAs("horizontal")}
+              onClick={() => {
+                if (libraryFileExists(clipGroup?.horizontal)) {
+                  void revealLibraryAsset(clipGroup!.horizontal!.sourcePath);
+                  return;
+                }
+                void exportAs("horizontal");
+              }}
             >
-              Download horizontal
+              {libraryFileExists(clipGroup?.horizontal) ? "Download horizontal" : "Export horizontal"}
             </button>
             <button
               type="button"
               className="ghost"
               disabled={exporting}
-              onClick={() => void exportAs("vertical")}
+              onClick={() => {
+                if (libraryFileExists(clipGroup?.vertical)) {
+                  void revealLibraryAsset(clipGroup!.vertical!.sourcePath);
+                  return;
+                }
+                void exportAs("vertical");
+              }}
             >
-              Download vertical
+              {libraryFileExists(clipGroup?.vertical) ? "Download vertical" : "Export vertical"}
             </button>
             <button type="button" className="ghost" onClick={onOpenFolder}>
               Open Folder
@@ -1491,6 +1508,50 @@ function LibraryCard({
           ))}
         </div>
       )}
+      {!encounter &&
+      !trashed &&
+      (item.kind === "export" || item.kind === "generated" || item.kind === "clip") ? (
+        <div
+          className="library-card-actions"
+          onClick={(event) => event.stopPropagation()}
+          data-testid={`library-file-actions-${item.id}`}
+        >
+          {(["horizontal", "vertical"] as const).map((orientation) => {
+            const file =
+              orientation === "horizontal"
+                ? clipGroup?.horizontal ?? (item.aspect === "horizontal" ? item : null)
+                : clipGroup?.vertical ?? (item.aspect === "vertical" ? item : null);
+            if (libraryFileExists(file)) {
+              return (
+                <button
+                  key={orientation}
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    void revealLibraryAsset(file!.sourcePath).catch(() => undefined);
+                  }}
+                >
+                  {orientation === "horizontal" ? "Download horizontal" : "Download vertical"}
+                </button>
+              );
+            }
+            if (!encounterItemId) {
+              return null;
+            }
+            return (
+              <button
+                key={orientation}
+                type="button"
+                className="ghost"
+                disabled={exporting}
+                onClick={() => void exportAs(orientation)}
+              >
+                {orientation === "horizontal" ? "Export horizontal" : "Export vertical"}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       {!encounter && onOpenEditor && !trashed && !heavySource && (
         <div onClick={(event) => event.stopPropagation()}>
           <button

@@ -163,8 +163,6 @@ export function App() {
   const [jobs, setJobs] = useState<JobListItem[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [readyNotice, setReadyNotice] = useState<string | null>(null);
-  const previousJobsRef = useRef<JobListItem[]>([]);
   const [seek, setSeek] = useState<{ ms: number; token: number } | null>(null);
   const routeRef = useRef(route);
   const projectIdRef = useRef<string | null>(null);
@@ -260,22 +258,6 @@ export function App() {
       writeLastProjectId(project.projectId);
     }
   }, [project?.projectId]);
-
-  useEffect(() => {
-    const previous = previousJobsRef.current;
-    previousJobsRef.current = jobs;
-    if (previous.length === 0) {
-      return;
-    }
-    const completedNow = jobs.filter((job) => job.state === "completed");
-    const wasActive = previous.some(
-      (job) => job.state === "running" || job.state === "queued" || job.state === "retrying",
-    );
-    const nowIdle = jobs.every((job) => job.state !== "running" && job.state !== "queued");
-    if (wasActive && nowIdle && completedNow.length > 0 && (project?.moments.length ?? 0) > 0) {
-      setReadyNotice("Highlights are ready to review.");
-    }
-  }, [jobs, project?.moments.length]);
 
   useEffect(() => {
     if (route.name !== "highlights" || project) {
@@ -1000,23 +982,6 @@ export function App() {
         </nav>
         <main className="main">
           {error ? <p className="banner">{error}</p> : null}
-          {readyNotice ? (
-            <p className="banner" data-testid="highlights-ready-notice" role="status">
-              {readyNotice}
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => {
-                  setReadyNotice(null);
-                  if (project?.moments.length) {
-                    setRoute({ name: "results-gallery", projectId: project.projectId });
-                  }
-                }}
-              >
-                Open Highlights
-              </button>
-            </p>
-          ) : null}
           {route.name === "home" ? (
             <HomeView
               projects={projects}

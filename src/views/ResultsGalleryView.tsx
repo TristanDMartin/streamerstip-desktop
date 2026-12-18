@@ -811,6 +811,7 @@ export function ResultsGalleryView({
                     .filter(Boolean)
                     .join(" ")}
                   data-testid={`gallery-card-${card.momentId}`}
+                  onClick={() => setActiveMomentId(card.momentId)}
                 >
                   {activeMomentId === card.momentId ? (
                     <GalleryPreview
@@ -848,7 +849,10 @@ export function ResultsGalleryView({
                       {portraitLayoutLabel(card, media, aspect)}
                     </span>
                   </div>
-                  <div className="results-gallery-card-actions">
+                  <div
+                    className="results-gallery-card-actions"
+                    onClick={(event) => event.stopPropagation()}
+                  >
                     <button
                       type="button"
                       className="ghost"

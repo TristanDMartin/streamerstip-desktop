@@ -62,7 +62,17 @@ export function groupLibraryClips(items: LibraryItem[]): LibraryClipGroup[] {
       continue;
     }
     const parent = encounterKey(item);
-    const group = groups.get(parent);
+    let group = groups.get(parent);
+    if (!group && parent !== item.id) {
+      group = {
+        key: parent,
+        item,
+        horizontal: null,
+        vertical: null,
+        extras: [],
+      };
+      groups.set(parent, group);
+    }
     if (!group) {
       groups.set(item.id, {
         key: item.id,
@@ -93,8 +103,11 @@ export function libraryClipFormats(group: LibraryClipGroup): string[] {
   if (group.vertical || group.item.aspect === "vertical") {
     formats.push("Vertical");
   }
-  if (formats.length === 0) {
-    formats.push("Horizontal", "Vertical");
-  }
   return formats;
+}
+
+export function libraryFileExists(
+  item: LibraryItem | null | undefined,
+): boolean {
+  return Boolean(item && !item.missing && item.sourcePath.trim());
 }

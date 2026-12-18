@@ -352,6 +352,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_encounter_id: Option<String>,
     pub tippy_context: TippyContext,
+    /// Engine-written canonical duplicate groups. Omitted until finalization writes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_highlights: Option<Value>,
 }
 
 impl Project {
@@ -374,6 +377,7 @@ impl Project {
             brand_profile: serde_json::json!({}),
             origin_encounter_id: None,
             tippy_context: TippyContext::default(),
+            canonical_highlights: None,
         }
     }
 

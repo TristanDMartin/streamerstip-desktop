@@ -188,6 +188,15 @@ describe("ResultsGalleryView", () => {
     );
     expect(screen.getByTestId("gallery-caption")).toBeTruthy();
     expect(screen.getByTestId("gallery-grid").getAttribute("data-aspect")).toBe("vertical");
+    expect(screen.getByRole("group", { name: "Clip playback" })).toBeTruthy();
+  });
+
+  it("watches a clip when the card itself is clicked", () => {
+    renderGallery();
+    fireEvent.click(screen.getByTestId("gallery-card-enc_rec"));
+    expect(screen.getByTestId("gallery-active-preview")).toBeTruthy();
+    expect(screen.getByTestId("gallery-mode-grid")).toBeTruthy();
+    expect(screen.getByTestId("gallery-mode-swipe")).toBeTruthy();
   });
 
   it("switches card geometry to 16:9 and keeps the selected clip", () => {

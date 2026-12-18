@@ -31,6 +31,7 @@ import {
 import { creatorClipTitle } from "./highlightClassification";
 import {
   consolidateProjectMoments,
+  transcriptForWindow,
   type RangeEvidenceMap,
 } from "./highlightIdentity";
 import { videoPlaybackSrc } from "./mediaPlaybackUrl";
@@ -558,6 +559,11 @@ export function galleryCardsFromProject(
       title: creatorClipTitle({
         quote: moment.quote,
         explanation: moment.explanation,
+        transcript: transcriptForWindow(
+          project.transcript?.segments ?? [],
+          edit.startMs,
+          edit.endMs,
+        ),
         startMs: edit.startMs,
       }),
       startMs: edit.startMs,

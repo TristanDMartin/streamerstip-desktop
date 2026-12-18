@@ -5,6 +5,7 @@ import type {
   Project,
   TranscriptSegment,
 } from "../types";
+import { groupsFromPersistedCanonicalHighlights } from "./canonicalHighlights";
 import { isCreatorClipTitle } from "./highlightClassification";
 import {
   audioSignatureFromWaveform,
@@ -987,6 +988,14 @@ export function consolidateProjectMoments(
   } = {},
   rangeEvidence?: RangeEvidenceMap,
 ): HighlightIdentityGroup[] {
+  const persisted = groupsFromPersistedCanonicalHighlights(
+    project,
+    flags,
+    rangeEvidence,
+  );
+  if (persisted) {
+    return persisted;
+  }
   const candidates = project.moments.map((moment) => {
     const candidate = candidateFromMoment(moment, project, rangeEvidence);
     return {

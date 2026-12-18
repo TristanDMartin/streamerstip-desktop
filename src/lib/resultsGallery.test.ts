@@ -182,6 +182,24 @@ describe("results gallery queues", () => {
     expect(cards[0]?.title).toBe("Clip at 2:44");
   });
 
+  it("uses in-range transcript when the saved title is eligibility text", () => {
+    const saved = project([
+      moment({
+        momentId: "enc_speech",
+        category: "Recommended",
+        quote: "A significant visual change is eligible without speech.",
+        explanation: "A significant visual change is eligible without speech.",
+        startMs: 1000,
+        endMs: 4000,
+      }),
+    ]);
+    const cards = galleryCardsFromProject(
+      saved,
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards[0]?.title).toBe("wait what");
+  });
+
   it("maps scanner moments onto library encounter ids", () => {
     expect(libraryItemIdForMoment("enc_job-1-lf-visual-11000")).toBe(
       "encounter:job-1-lf-visual-11000",

@@ -93,13 +93,33 @@ describe("gallery thumbnails", () => {
     expect(galleryCardAspectRatio("horizontal")).toBe("16 / 9");
     expect(gallerySeekMs(1000, 6000)).toBe(3500);
     expect(gallerySeekCandidatesMs(164000, 174000)).toEqual([
-      165200,
-      166800,
+      166200,
+      167600,
       169000,
-      171200,
-      172800,
+      170400,
+      171800,
     ]);
-    expect(gallerySeekCandidatesMs(164000, 174000)).not.toContain(167500);
+    expect(gallerySeekCandidatesMs(164000, 174000)).not.toContain(164000);
+    expect(gallerySeekCandidatesMs(164000, 174000)).not.toContain(174000);
+  });
+
+  it("scores dark and flat stills below a textured interior frame", async () => {
+    const { scoreStillPixels } = await import("./galleryThumbnails");
+    const dark = new Uint8ClampedArray(64);
+    const flat = new Uint8ClampedArray(64);
+    const textured = new Uint8ClampedArray(64);
+    for (let i = 0; i < 64; i += 4) {
+      flat[i] = 80;
+      flat[i + 1] = 80;
+      flat[i + 2] = 80;
+      flat[i + 3] = 255;
+      textured[i] = i % 32 === 0 ? 40 : 210;
+      textured[i + 1] = i % 32 === 0 ? 50 : 170;
+      textured[i + 2] = i % 32 === 0 ? 60 : 30;
+      textured[i + 3] = 255;
+    }
+    expect(scoreStillPixels(dark)).toBe(0);
+    expect(scoreStillPixels(textured)).toBeGreaterThan(scoreStillPixels(flat));
   });
 
   it("drops still seeks that fall outside the card range", () => {

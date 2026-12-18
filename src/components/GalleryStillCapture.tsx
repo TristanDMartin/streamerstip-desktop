@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import {
   gallerySeeksInsideRange,
   scoreStillPixels,
+  stillLuminanceMean,
 } from "../lib/galleryThumbnails";
 import { previewAndRenderSpec } from "../lib/generateComposition";
 import {
@@ -53,8 +54,10 @@ export function GalleryStillCapture({
     let cancelled = false;
     let index = 0;
     let bestScore = -1;
+    let bestMean = -1;
     let bestUrl = "";
-    const paint = (): { url: string; score: number } | null => {
+    let fallbackUrl = "";
+    const paint = (): { url: string; score: number; mean: number } | null => {
       if (cancelled || video.videoWidth < 2) {
         return null;
       }
@@ -81,6 +84,7 @@ export function GalleryStillCapture({
         return {
           url: canvas.toDataURL("image/jpeg", 0.72),
           score: scoreStillPixels(pixels),
+          mean: stillLuminanceMean(pixels),
         };
       } catch {
         return null;
@@ -95,8 +99,9 @@ export function GalleryStillCapture({
           seekNext();
           return;
         }
-        if (bestUrl) {
-          onReadyRef.current(bestUrl);
+        const readyUrl = bestScore > 0 ? bestUrl : fallbackUrl;
+        if (readyUrl) {
+          onReadyRef.current(readyUrl);
         }
         return;
       }
@@ -104,7 +109,11 @@ export function GalleryStillCapture({
     };
     const onSeeked = () => {
       const captured = paint();
-      if (captured && captured.score >= bestScore) {
+      if (captured && captured.mean >= bestMean) {
+        bestMean = captured.mean;
+        fallbackUrl = captured.url;
+      }
+      if (captured && captured.score > 0 && captured.score >= bestScore) {
         bestScore = captured.score;
         bestUrl = captured.url;
       }
@@ -113,8 +122,9 @@ export function GalleryStillCapture({
         seekNext();
         return;
       }
-      if (bestUrl) {
-        onReadyRef.current(bestUrl);
+      const readyUrl = bestScore > 0 ? bestUrl : fallbackUrl;
+      if (readyUrl) {
+        onReadyRef.current(readyUrl);
       }
     };
     video.addEventListener("seeked", onSeeked);

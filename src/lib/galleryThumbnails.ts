@@ -1,6 +1,6 @@
 import type { GalleryAspect } from "./resultsGallery";
 
-export const GALLERY_THUMBNAIL_CACHE_PREFIX = "tippy-gallery-thumb-v2:";
+export const GALLERY_THUMBNAIL_CACHE_PREFIX = "tippy-gallery-thumb-v3:";
 export const GALLERY_THUMBNAIL_PREP_LABEL = "Preparing preview";
 
 export type GalleryThumbnailState = "ready" | "preparing" | "missing";
@@ -110,7 +110,7 @@ export function resolveGalleryThumbnail(
   return { state: "preparing", path: null };
 }
 
-export const GALLERY_SEEK_FRACTIONS = [0.12, 0.28, 0.5, 0.72, 0.88] as const;
+export const GALLERY_SEEK_FRACTIONS = [0.22, 0.36, 0.5, 0.64, 0.78] as const;
 
 export function gallerySeekMs(startMs: number, endMs: number): number {
   const start = Math.max(0, startMs);
@@ -149,6 +149,22 @@ export function gallerySeeksInsideRange(
   );
 }
 
+export const DARK_STILL_MEAN = 22;
+export const FLAT_STILL_VARIANCE = 18;
+
+export function stillLuminanceMean(data: Uint8ClampedArray): number {
+  if (data.length < 16) {
+    return 0;
+  }
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < data.length; i += 16) {
+    sum += 0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!;
+    count += 1;
+  }
+  return count ? sum / count : 0;
+}
+
 export function scoreStillPixels(data: Uint8ClampedArray): number {
   if (data.length < 16) {
     return 0;
@@ -167,10 +183,14 @@ export function scoreStillPixels(data: Uint8ClampedArray): number {
     return 0;
   }
   const mean = sum / count;
-  if (mean < 8) {
+  if (mean < DARK_STILL_MEAN) {
     return 0;
   }
-  return sumSq / count - mean * mean;
+  const variance = sumSq / count - mean * mean;
+  if (variance < FLAT_STILL_VARIANCE) {
+    return variance * 0.05;
+  }
+  return variance;
 }
 
 export function galleryCardAspectRatio(aspect: GalleryAspect): "9 / 16" | "16 / 9" {

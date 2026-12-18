@@ -25,7 +25,7 @@ vi.mock("../api", () => ({
   revealLibraryAsset: vi.fn(async () => undefined),
 }));
 
-import { exportScannerEncounter, listLibrary } from "../api";
+import { exportScannerEncounter, listLibrary, revealLibraryAsset } from "../api";
 import { LibraryView } from "./LibraryView";
 import { folderDropTargetId } from "../lib/library";
 
@@ -353,26 +353,9 @@ describe("LibraryView", () => {
     });
     render(<LibraryView />);
     expect(screen.getByRole("heading", { name: "Media Library" })).toBeTruthy();
-    expect(await screen.findByText("Source encounter")).toBeTruthy();
-    expect(screen.queryByLabelText("Director layout")).toBeNull();
-    expect(screen.queryByText(/Facecam region/)).toBeNull();
-    fireEvent.click(screen.getByText("Play"));
-    expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
-      "floating",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Download vertical" }));
-    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
-      itemId: "encounter:fixture",
-      orientation: "vertical",
-      layout: "floating",
-      region: "82.5,3.3333,15,20",
-      captions: true,
-      version: null,
-      cameraSize: 28,
-      cameraX: 12,
-      cameraY: 70,
-      placementMode: "manual",
-    }));
+    expect(await screen.findByTestId("library-empty")).toBeTruthy();
+    expect(screen.queryByText("Source encounter")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download vertical" })).toBeNull();
   });
 
   it("hides raw facecam numbers on Media Library cards", async () => {
@@ -397,13 +380,11 @@ describe("LibraryView", () => {
       }],
     });
     render(<LibraryView />);
-    expect(await screen.findByText("Source encounter")).toBeTruthy();
+    expect(await screen.findByTestId("library-empty")).toBeTruthy();
+    expect(screen.queryByText("Source encounter")).toBeNull();
     expect(screen.queryByText(/Facecam region/)).toBeNull();
     expect(screen.queryByText("Director layout")).toBeNull();
-    expect(screen.getByRole("button", { name: "Download vertical" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open Folder" })).toBeTruthy();
-    expect(screen.queryByText("Copy path")).toBeNull();
-    expect(screen.queryByText(/source recording/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download vertical" })).toBeNull();
   });
 
   it("DF-86c: needs-review with stale top-highlight tier shows Needs Review and collapses overlaps", async () => {
@@ -555,11 +536,11 @@ describe("LibraryView", () => {
       ],
     });
     render(<LibraryView />);
-    expect(await screen.findByText("Clip at 2:44")).toBeTruthy();
+    expect(await screen.findByText("longform-30min.mp4")).toBeTruthy();
+    expect(screen.queryByText("Clip at 2:44")).toBeNull();
     expect(screen.queryByText("Encounter at 164.0s")).toBeNull();
-    expect(screen.getByTestId("library-thumb-encounter:clip-164").textContent).toMatch(
-      /Preparing preview/i,
-    );
+    expect(screen.queryByTestId("library-item-encounter:clip-164")).toBeNull();
+    expect(screen.queryByText("Horizontal · Vertical")).toBeNull();
   });
 
   it("shows the same Recommended count as Highlights and hides observation titles", async () => {
@@ -656,7 +637,9 @@ describe("LibraryView", () => {
         }}
       />,
     );
-    expect(await screen.findByText("Clip at 0:41")).toBeTruthy();
+    expect(await screen.findByTestId("library-recommended-count")).toBeTruthy();
+    expect(screen.queryByText("Clip at 0:41")).toBeNull();
+    expect(screen.queryByTestId("library-item-encounter:clip-unseen")).toBeNull();
     expect(
       screen.queryByText(
         /The observation did not establish a built-in HUD event/i,
@@ -667,6 +650,64 @@ describe("LibraryView", () => {
     );
     expect(screen.getByTestId("library-review-count").textContent).toMatch(
       /1 to review/,
+    );
+  });
+
+  it("downloads a generated file and exports only the missing format", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:saved-clip",
+          kind: "encounter",
+          title: "Saved clip",
+          sourcePath: "/tmp/source.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: null,
+          height: null,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "saved-clip",
+            startSec: 10,
+            endSec: 14,
+            outcome: "recommended",
+            reason: "Saved",
+          },
+        },
+        {
+          id: "export:saved-vertical",
+          kind: "export",
+          title: "saved-vertical.mp4",
+          sourcePath: "/tmp/saved-vertical.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: 1080,
+          height: 1920,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          aspect: "vertical",
+          encounterId: "saved-clip",
+        },
+      ],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByTestId("library-item-export:saved-vertical")).toBeTruthy();
+    expect(screen.queryByTestId("library-item-encounter:saved-clip")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download vertical" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export horizontal" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download horizontal" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Download vertical" }));
+    await waitFor(() =>
+      expect(revealLibraryAsset).toHaveBeenCalledWith("/tmp/saved-vertical.mp4"),
     );
   });
 });

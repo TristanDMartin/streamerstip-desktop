@@ -95,7 +95,21 @@ export function visibleLibraryItems(
     return trashedItems(items);
   }
   const live = activeItems(items);
-  if (filter === "approved") return live.filter((item) => item.encounterDecision?.decision === "approved");
+  if (filter === "approved") {
+    const approvedParents = new Set(
+      live
+        .filter((item) => item.encounterDecision?.decision === "approved")
+        .map((item) => item.encounter?.id?.trim() || item.encounterId?.trim() || "")
+        .filter(Boolean),
+    );
+    return live.filter((item) => {
+      if (item.encounterDecision?.decision === "approved") {
+        return true;
+      }
+      const parent = item.encounterId?.trim() ?? "";
+      return Boolean(parent) && approvedParents.has(parent);
+    });
+  }
   if (filter === "recordings") return live.filter((item) => item.kind === "original");
   if (filter === "favorites") {
     return live.filter((item) => item.favorite);
@@ -184,6 +198,10 @@ export function canMoveFolder(
 
 export function isOriginalLibraryItem(item: LibraryItem): boolean {
   return item.kind === "original" || item.kind === "encounter";
+}
+
+export function isMediaLibraryFile(item: LibraryItem): boolean {
+  return item.kind !== "encounter";
 }
 
 export const LIBRARY_DRAG_MIME = "application/x-tippy-library";

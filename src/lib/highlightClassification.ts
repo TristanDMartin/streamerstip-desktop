@@ -54,17 +54,37 @@ export function isCreatorClipTitle(text: string | null | undefined): boolean {
   );
 }
 
+export function creatorTitleFromTranscript(
+  text: string | null | undefined,
+): string | null {
+  const trimmed = text?.trim().replace(/\s+/g, " ") ?? "";
+  if (!isCreatorClipTitle(trimmed)) {
+    return null;
+  }
+  const words = trimmed.split(" ");
+  if (words.length < 2 && trimmed.length < 12) {
+    return null;
+  }
+  const sentence = trimmed.split(/(?<=[.!?])\s/)[0] ?? trimmed;
+  if (sentence.length <= 72) {
+    return sentence;
+  }
+  return sentence.slice(0, 72).replace(/\s+\S*$/, "").trim() || sentence.slice(0, 72);
+}
+
 export function creatorClipTitle(input: {
   quote?: string | null;
   explanation?: string | null;
   title?: string | null;
   description?: string | null;
+  transcript?: string | null;
   startMs: number;
 }): string {
   const candidates = [
     input.quote,
     input.title,
     input.description,
+    creatorTitleFromTranscript(input.transcript),
     input.explanation,
   ];
   for (const candidate of candidates) {

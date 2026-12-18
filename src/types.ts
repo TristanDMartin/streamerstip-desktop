@@ -116,6 +116,19 @@ export interface Moment {
   identityEvidence?: MomentIdentityEvidence | null;
 }
 
+/** Engine-written canonical groups. Gallery display only; never rewritten here. */
+export interface CanonicalHighlightGroup {
+  representativeId: string;
+  memberIds: string[];
+  reasons?: string[] | null;
+  evidence?: Record<string, unknown> | null;
+}
+
+export interface CanonicalHighlights {
+  schemaVersion: number;
+  groups: CanonicalHighlightGroup[];
+}
+
 export interface SequenceClip {
   mediaId: string;
   startMs: number;
@@ -303,6 +316,8 @@ export interface Project {
   exports: ExportRecord[];
   brandProfile: Record<string, unknown>;
   tippyContext: TippyContext;
+  /** Present only after analysis finalization persists duplicate groups. */
+  canonicalHighlights?: CanonicalHighlights | null;
 }
 
 export interface ProjectCard {

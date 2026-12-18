@@ -12,6 +12,7 @@ import {
   writeRangeEvidence,
 } from "./highlightFrameEvidence";
 import { resolveGalleryPlayback } from "./resultsGallery";
+import { hasPersistedCanonicalHighlights } from "./canonicalHighlights";
 import type { Project } from "../types";
 
 export function pendingHighlightSampleRanges(
@@ -23,6 +24,9 @@ export function pendingHighlightSampleRanges(
   endMs: number;
   key: string;
 }> {
+  if (hasPersistedCanonicalHighlights(project)) {
+    return [];
+  }
   const uncertain = new Set(momentsNeedingDeepEvidence(project, evidence));
   return project.moments
     .filter((moment) => {
@@ -103,7 +107,7 @@ export function useHighlightRangeEvidence(
     );
   }, [project, revision]);
   const pending = useMemo(() => {
-    if (!project?.moments.length) {
+    if (!project?.moments.length || hasPersistedCanonicalHighlights(project)) {
       return null;
     }
     return (
