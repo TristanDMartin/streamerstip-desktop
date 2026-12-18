@@ -142,6 +142,7 @@ import {
   cancelledCanonicalIsResumable,
   formatCancelledResumeProgress,
   formatResumeAnalysisLabel,
+  isCanonicalCheckpointJob,
   type LongformCheckpointProgress,
 } from "../lib/longformCancelResume";
 import { longformCheckpointProgress } from "../api";
@@ -295,9 +296,7 @@ export function EditorBoard({
   }, []);
   const mediaDurationSec = (media?.probe?.durationMs ?? 0) / 1000;
   const usesLongformFindAi = shouldUseLongformFindAi(mediaDurationSec);
-  const cancelledCanonical = project.jobs.find(
-    (job) => job.type === "canonical_vod_job" && job.state === "cancelled",
-  );
+  const cancelledCanonical = project.jobs.find((job) => isCanonicalCheckpointJob(job));
   const canResumeCancelledAnalysis = Boolean(
     onResumeAnalysis &&
       cancelledCanonical &&
@@ -2044,7 +2043,7 @@ export function EditorBoard({
                           className="ai-feature-card more"
                           data-testid="resume-analysis"
                           disabled={resumeAnalysisBusy || importPreparing}
-                          title="Resume cancelled long-form analysis from the saved checkpoint"
+                          title="Resume long-form analysis from the saved checkpoint"
                           onClick={() => {
                             if (resumeAnalysisBusy || !onResumeAnalysis) return;
                             setResumeAnalysisBusy(true);

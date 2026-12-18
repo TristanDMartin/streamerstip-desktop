@@ -3,10 +3,18 @@ import {
   cancelledCanonicalIsResumable,
   formatCancelledResumeProgress,
   formatResumeAnalysisLabel,
+  isCanonicalCheckpointJob,
   isCrashExitReason,
   isUserCancelledExitReason,
   nextResumeWindowIndex,
 } from "./longformCancelResume";
+
+const last7 = {
+  lastCompletedIndex: 7,
+  windowCount: 42,
+  status: "cancelled",
+  exitReason: "user-cancelled",
+};
 
 describe("longformCancelResume", () => {
   it("distinguishes user-cancelled from crash exit reasons", () => {
@@ -22,15 +30,62 @@ describe("longformCancelResume", () => {
     expect(
       cancelledCanonicalIsResumable({
         job: { type: "canonical_vod_job", state: "cancelled", message: "Cancelled" },
-        progress: {
-          lastCompletedIndex: 7,
-          windowCount: 42,
-          status: "cancelled",
-          exitReason: "user-cancelled",
-        },
+        progress: last7,
       }),
     ).toBe(true);
     expect(nextResumeWindowIndex(7)).toBe(8);
+  });
+
+  it("allows Resume for a failed job with valid completed windows", () => {
+    expect(
+      cancelledCanonicalIsResumable({
+        job: {
+          type: "canonical_vod_job",
+          state: "failed",
+          error: "canonical session blocked",
+        },
+        progress: last7,
+      }),
+    ).toBe(true);
+    expect(
+      isCanonicalCheckpointJob({
+        type: "canonical_vod_job",
+        state: "failed",
+      }),
+    ).toBe(true);
+  });
+
+  it("allows Resume after crash or restart when completed windows exist", () => {
+    expect(
+      cancelledCanonicalIsResumable({
+        job: { type: "canonical_vod_job", state: "cancelled", message: "Cancelled — Tippy closed." },
+        progress: {
+          lastCompletedIndex: 7,
+          windowCount: 42,
+          status: "running",
+          exitReason: null,
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("refuses Resume when the checkpoint has no completed windows", () => {
+    expect(
+      cancelledCanonicalIsResumable({
+        job: { type: "canonical_vod_job", state: "failed" },
+        progress: {
+          lastCompletedIndex: -1,
+          windowCount: 42,
+          status: "failed",
+        },
+      }),
+    ).toBe(false);
+    expect(
+      cancelledCanonicalIsResumable({
+        job: { type: "canonical_vod_job", state: "failed" },
+        progress: null,
+      }),
+    ).toBe(false);
   });
 
   it("refuses ED-031 forbidden oversized cancel", () => {
@@ -41,23 +96,13 @@ describe("longformCancelResume", () => {
           state: "cancelled",
           message: "Cancelled — forbidden oversized recording; do not retry.",
         },
-        progress: {
-          lastCompletedIndex: 7,
-          windowCount: 42,
-          status: "cancelled",
-          exitReason: "user-cancelled",
-        },
+        progress: last7,
       }),
     ).toBe(false);
   });
 
   it("formats completed / remaining / next window for UI", () => {
-    const label = formatCancelledResumeProgress({
-      lastCompletedIndex: 7,
-      windowCount: 42,
-      status: "cancelled",
-      exitReason: "user-cancelled",
-    });
+    const label = formatCancelledResumeProgress(last7);
     expect(label).toContain("Windows 0–7 complete");
     expect(label).toContain("8/42");
     expect(label).toContain("34 remaining");

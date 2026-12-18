@@ -29,6 +29,7 @@ import {
   undoShortChange,
 } from "./api";
 import { defaultAssemblyLayout } from "./lib/exportCompositionSpec";
+import { isCanonicalCheckpointJob } from "./lib/longformCancelResume";
 import { findProjectIdForSource, isVideoFile } from "./lib/library";
 import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
@@ -821,10 +822,8 @@ export function App() {
                         ? project
                         : await openProject(projectId);
                     setProject(opened);
-                    const cancelled = opened.jobs.find(
-                      (job) =>
-                        job.state === "cancelled" &&
-                        job.type === "canonical_vod_job",
+                    const cancelled = opened.jobs.find((job) =>
+                      isCanonicalCheckpointJob(job),
                     );
                     if (!cancelled) {
                       setRoute({ name: "home" });
@@ -1004,13 +1003,11 @@ export function App() {
                       if (resumeInFlight.current) return;
                       resumeInFlight.current = true;
                       try {
-                        const cancelled = project.jobs.find(
-                          (job) =>
-                            job.state === "cancelled" &&
-                            job.type === "canonical_vod_job",
+                        const cancelled = project.jobs.find((job) =>
+                          isCanonicalCheckpointJob(job),
                         );
                         if (!cancelled) {
-                          throw new Error("No cancelled analysis checkpoint to resume.");
+                          throw new Error("No analysis checkpoint to resume.");
                         }
                         const next = await resumeJob(
                           project.projectId,
@@ -1105,9 +1102,8 @@ export function App() {
                 resumeInFlight.current = true;
                 try {
                   const paused = project.jobs.filter((job) => job.state === "paused");
-                  const cancelledCanonical = project.jobs.filter(
-                    (job) =>
-                      job.state === "cancelled" && job.type === "canonical_vod_job",
+                  const cancelledCanonical = project.jobs.filter((job) =>
+                    isCanonicalCheckpointJob(job),
                   );
                   const target = paused[0] ?? cancelledCanonical[0];
                   if (!target) return;

@@ -576,6 +576,26 @@ pub fn start_media_analysis(
     if already_analyzing {
         return Ok(project);
     }
+    if let Some(media) = project.media.iter().find(|media| media.media_id == media_id) {
+        match inspect_canonical_checkpoint(store.root(), project_id, media) {
+            CanonicalCheckpointGate::Recoverable { .. } => {
+                return Err(DesktopError::Message(
+                    "Resume Analysis continues from the saved checkpoint. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::IdentityMismatch => {
+                return Err(DesktopError::Message(
+                    "Saved analysis belongs to a different recording or engine identity. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Corrupt => {
+                return Err(DesktopError::Message(
+                    "Saved checkpoint is unreadable. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Missing => {}
+        }
+    }
     let mut plan = if crate::canonical::uses_canonical_import(&state.flags) {
         let ready = crate::canonical::readiness(&state.flags);
         if !ready.can_run {
@@ -1221,13 +1241,37 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
             "This recording is too large to resume. Tippy will not reopen or process it.".into(),
         ));
     }
-    let cancel_resume = job_state == JobState::Cancelled
-        && job_type == "canonical_vod_job"
-        && cancelled_canonical_has_user_checkpoint(store.root(), project_id, &media_id);
-    if job_state == JobState::Cancelled && !cancel_resume {
-        return Err(DesktopError::Message(
-            "This cancelled analysis cannot resume (crash recovery or missing checkpoint). Start a new Find AI only if Guard allows.".into(),
-        ));
+    let checkpoint_resume = matches!(job_state, JobState::Cancelled | JobState::Failed)
+        && job_type == "canonical_vod_job";
+    if checkpoint_resume {
+        let media = project
+            .media
+            .iter()
+            .find(|media| media.media_id == media_id)
+            .cloned()
+            .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+        match inspect_canonical_checkpoint(store.root(), project_id, &media) {
+            CanonicalCheckpointGate::Recoverable { .. } => {}
+            CanonicalCheckpointGate::IdentityMismatch => {
+                return Err(DesktopError::Message(
+                    "Saved analysis belongs to a different recording or engine identity. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Corrupt => {
+                return Err(DesktopError::Message(
+                    "Saved checkpoint is unreadable. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Missing => {
+                return Err(DesktopError::Message(
+                    "This analysis cannot resume (missing or incomplete checkpoint). Tippy will not restart the recording.".into(),
+                ));
+            }
+        }
+        let engine = crate::engine_pin::resolve_from_flags(&state.flags);
+        if engine.loaded_root.is_some() && !engine.matches {
+            return Err(DesktopError::Message(engine.refuse_message));
+        }
     }
     // User authorization is the resume click; Guard admission is still required.
     // Never treat resume as an auto-restart after emergency/crash.
@@ -1245,7 +1289,7 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
                 "Tippy Guard restart-loop lock is active. Intensive resume is blocked.".into(),
             ));
         }
-        // Fresh Guard admit on every resume (paused or user-cancelled checkpoint).
+        // Fresh Guard admit on every resume (paused, cancelled, or failed checkpoint).
         crate::guard::admit_media_spawn(&job_type).map_err(|err| {
             DesktopError::Message(format!(
                 "Tippy Guard refused resume until resources clear: {err}"
@@ -1259,7 +1303,7 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
         crate::sidecar::mark_explicit_canonical_resume();
     }
     let dependencies_met = crate::jobs::dependencies_satisfied(&project.jobs, &project.jobs[index]);
-    let marked = if cancel_resume {
+    let marked = if checkpoint_resume {
         crate::team::mark_resumed_from_user_cancel(&mut project.jobs[index], dependencies_met)
     } else {
         crate::team::mark_resumed(&mut project.jobs[index], dependencies_met)
@@ -1267,7 +1311,7 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
     if !marked {
         return Ok(project);
     }
-    if cancel_resume {
+    if checkpoint_resume {
         record_action(
             &mut project,
             "resume_cancelled_checkpoint",
@@ -1280,51 +1324,105 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
     Ok(project)
 }
 
-/// User-cancelled long-form: durable stage/checkpoint + exitReason=user-cancelled.
-/// Crash markers (unclean, no exitReason) are not resumable here.
-fn cancelled_canonical_has_user_checkpoint(
-    store_root: &std::path::Path,
-    project_id: &str,
-    media_id: &str,
-) -> bool {
-    let work = crate::canonical::scanner_work_dir(store_root, project_id, media_id);
-    if !work.join("jobs").is_dir() {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CanonicalCheckpointGate {
+    Recoverable { last_completed: i64 },
+    Missing,
+    Corrupt,
+    IdentityMismatch,
+}
+
+fn normalize_media_path(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
+fn checkpoint_identity_matches_media(identity: &serde_json::Value, media: &MediaAsset) -> bool {
+    let stored_path = identity
+        .get("sourcePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if stored_path.is_empty() {
         return false;
     }
-    let mut saw_user_cancel = false;
+    if normalize_media_path(stored_path) != normalize_media_path(&media.original_path) {
+        return false;
+    }
+    let stored_size = identity.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0);
+    let current_size = media_source_bytes(media);
+    stored_size == 0 || current_size == 0 || stored_size == current_size
+}
+
+/// Durable checkpoint with completed windows, matching this recording.
+/// Crash markers stay Guard-gated; they do not hide a valid checkpoint.
+fn inspect_canonical_checkpoint(
+    store_root: &std::path::Path,
+    project_id: &str,
+    media: &MediaAsset,
+) -> CanonicalCheckpointGate {
+    let work = crate::canonical::scanner_work_dir(store_root, project_id, &media.media_id);
+    if !work.exists() {
+        return CanonicalCheckpointGate::Missing;
+    }
     let mut last_completed = -1_i64;
+    let mut saw_checkpoint = false;
+    let mut saw_corrupt = false;
+    let mut saw_window = false;
+    let mut identity_mismatch = false;
     for dir in crate::sidecar::resolve_intensive_artifact_dirs(&work) {
-        let marker_path = dir.join("intensive-work.marker.json");
-        if let Ok(raw) = std::fs::read_to_string(&marker_path) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if value.get("exitReason").and_then(|v| v.as_str()) == Some("user-cancelled") {
-                    saw_user_cancel = true;
-                }
-            }
-        }
         let stage_path = dir.join("longform-stage.json");
         if let Ok(raw) = std::fs::read_to_string(&stage_path) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
-                    last_completed = last_completed.max(index);
+            match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(value) => {
+                    if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                        last_completed = last_completed.max(index);
+                    }
                 }
+                Err(_) => saw_corrupt = true,
             }
         }
         let cache = dir.join("analysis-cache");
-        if let Ok(entries) = std::fs::read_dir(&cache) {
-            for entry in entries.flatten() {
-                let cp = entry.path().join("longform-checkpoint.json");
-                if let Ok(raw) = std::fs::read_to_string(&cp) {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
-                            last_completed = last_completed.max(index);
-                        }
-                    }
+        let Ok(entries) = std::fs::read_dir(&cache) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let cache_dir = entry.path();
+            if cache_dir.join("window-0.json").is_file() {
+                saw_window = true;
+            }
+            let cp = cache_dir.join("longform-checkpoint.json");
+            if !cp.is_file() {
+                continue;
+            }
+            saw_checkpoint = true;
+            let Ok(raw) = std::fs::read_to_string(&cp) else {
+                saw_corrupt = true;
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                saw_corrupt = true;
+                continue;
+            };
+            if let Some(identity) = value.get("identity") {
+                if !checkpoint_identity_matches_media(identity, media) {
+                    identity_mismatch = true;
+                    continue;
                 }
+            }
+            if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                last_completed = last_completed.max(index);
             }
         }
     }
-    saw_user_cancel && last_completed >= 0
+    if identity_mismatch {
+        return CanonicalCheckpointGate::IdentityMismatch;
+    }
+    if last_completed >= 0 || saw_window {
+        return CanonicalCheckpointGate::Recoverable { last_completed };
+    }
+    if saw_corrupt || saw_checkpoint {
+        return CanonicalCheckpointGate::Corrupt;
+    }
+    CanonicalCheckpointGate::Missing
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1496,7 +1594,8 @@ pub fn recover_analysis_job(state: &AppState, project_id: &str, job_id: &str) ->
         return Err("Another task is active".into());
     }
     let index = project.jobs.iter().position(|j| j.job_id == job_id
-        && j.job_type == "canonical_vod_job" && j.state == JobState::Cancelled
+        && j.job_type == "canonical_vod_job"
+        && matches!(j.state, JobState::Cancelled | JobState::Failed)
         && j.subject_id.is_empty()).ok_or("Select an interrupted canonical job")?;
     let media_id = project.jobs[index].media_id.clone();
     refuse_if_job_restart_forbidden(&project, &media_id).map_err(|e| e.to_string())?;
@@ -1533,6 +1632,31 @@ pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRes
         return Err(DesktopError::Message(
             "This recording is too large to retry. Tippy will not reopen or process it.".into(),
         ));
+    }
+    if project.jobs[index].job_type == "canonical_vod_job" {
+        let media = project
+            .media
+            .iter()
+            .find(|media| media.media_id == media_id)
+            .cloned();
+        if let Some(media) = media {
+            match inspect_canonical_checkpoint(store.root(), project_id, &media) {
+                CanonicalCheckpointGate::Recoverable { .. } => {
+                    drop(store);
+                    return resume_job(state, project_id, job_id);
+                }
+                CanonicalCheckpointGate::IdentityMismatch | CanonicalCheckpointGate::Corrupt => {
+                    return Err(DesktopError::Message(
+                        "Canonical retry cannot restart this recording. Resume Analysis if a compatible checkpoint exists.".into(),
+                    ));
+                }
+                CanonicalCheckpointGate::Missing => {
+                    return Err(DesktopError::Message(
+                        "Canonical retry cannot restart this recording. Resume Analysis if a compatible checkpoint exists.".into(),
+                    ));
+                }
+            }
+        }
     }
     if !crate::team::mark_retried(&mut project.jobs[index]) {
         return Ok(project);
@@ -5077,5 +5201,346 @@ mod tests {
         if crate::guard::runtime_data_dir() != Some(root.as_path()) {
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+
+    fn write_checkpoint_fixture(
+        work: &std::path::Path,
+        media: &crate::project::MediaAsset,
+        last_completed: i64,
+        source_path: &str,
+        size_bytes: u64,
+        status: &str,
+        crash_marker: bool,
+    ) {
+        let job = work.join("jobs").join("resumehash");
+        let cache = job.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        crate::atomic::write_json(
+            &job.join("source-identity.json"),
+            &serde_json::json!({ "id": "resumehash" }),
+        )
+        .unwrap();
+        let marker = if crash_marker {
+            serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 2147000111u64,
+                "startedAt": "2026-12-18T02:25:38.840Z",
+                "kind": "analysis",
+                "cleanExit": false
+            })
+        } else {
+            serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 0,
+                "startedAt": "2026-12-18T02:25:38.840Z",
+                "kind": "analysis",
+                "cleanExit": false,
+                "exitReason": "user-cancelled"
+            })
+        };
+        crate::atomic::write_json(&job.join("intensive-work.marker.json"), &marker).unwrap();
+        crate::atomic::write_json(
+            &job.join("longform-stage.json"),
+            &serde_json::json!({
+                "status": status,
+                "lastCompletedIndex": last_completed,
+                "windowCount": 42
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &cache.join("longform-checkpoint.json"),
+            &serde_json::json!({
+                "version": "tippy.longform-checkpoint.v1",
+                "schemaVersion": 3,
+                "status": status,
+                "lastCompletedIndex": last_completed,
+                "identity": {
+                    "sourcePath": source_path,
+                    "sizeBytes": size_bytes
+                }
+            }),
+        )
+        .unwrap();
+        for index in 0..=last_completed {
+            std::fs::write(cache.join(format!("window-{index}.json")), b"{\"index\":0}").unwrap();
+        }
+        let _ = media;
+    }
+
+    fn insert_canonical_job(
+        state: &AppState,
+        project_id: &str,
+        media_id: &str,
+        job_state: JobState,
+        error: Option<&str>,
+    ) -> String {
+        let store = lock(&state.store);
+        let mut project = store.load_project(project_id).unwrap();
+        let job_id = format!("job_canonical_{}", uuid::Uuid::new_v4().simple());
+        project.jobs.push(Job {
+            job_id: job_id.clone(),
+            project_id: project_id.into(),
+            job_type: "canonical_vod_job".into(),
+            agent: "vod_intelligence".into(),
+            state: job_state,
+            progress: 0.45,
+            dependencies: vec![],
+            created_at: crate::project::now_iso(),
+            started_at: Some(crate::project::now_iso()),
+            completed_at: Some(crate::project::now_iso()),
+            error: error.map(|value| value.into()),
+            media_id: media_id.into(),
+            message: if job_state == JobState::Failed {
+                "Failed".into()
+            } else {
+                "Cancelled".into()
+            },
+            subject_id: String::new(),
+            explanation: "Running canonical VOD intelligence on your recording.".into(),
+        });
+        store.save_project(&project, true).unwrap();
+        job_id
+    }
+
+    fn prepared_canonical_project() -> (PathBuf, AppState, String, crate::project::MediaAsset) {
+        crate::guard::record_telemetry_ok();
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Resume").unwrap();
+        let imported = import_video(&state, &project.project_id, &source).unwrap();
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        let media = open_project(&state, &project.project_id)
+            .unwrap()
+            .media[0]
+            .clone();
+        let _ = imported;
+        (root, state, project.project_id, media)
+    }
+
+    #[test]
+    fn failed_canonical_job_with_checkpoint_resumes_same_job() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "cancelled",
+            false,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("canonical session blocked"),
+        );
+        let find_ai = start_media_analysis(&state, &project_id, &media.media_id).unwrap_err();
+        assert!(find_ai.to_string().contains("will not restart"));
+        let resumed = resume_job(&state, &project_id, &job_id).unwrap();
+        let job = resumed.jobs.iter().find(|job| job.job_id == job_id).unwrap();
+        assert_eq!(job.job_id, job_id);
+        assert_eq!(job.state, JobState::Queued);
+        assert!((job.progress - 0.45).abs() < f64::EPSILON);
+        assert!(work
+            .join("jobs")
+            .join("resumehash")
+            .join("analysis-cache")
+            .join("key")
+            .join("window-7.json")
+            .is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancelled_and_crash_checkpoints_resume_after_guard_allows() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "running",
+            true,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Cancelled,
+            None,
+        );
+        let resumed = resume_job(&state, &project_id, &job_id).unwrap();
+        assert_eq!(
+            resumed
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .state,
+            JobState::Queued
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_or_corrupt_checkpoint_refuses_resume_without_restart() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        std::fs::create_dir_all(work.join("jobs").join("resumehash")).unwrap();
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("provider failed"),
+        );
+        let missing = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(missing.to_string().contains("will not restart"));
+        let cache = work
+            .join("jobs")
+            .join("resumehash")
+            .join("analysis-cache")
+            .join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("longform-checkpoint.json"), b"{not-json").unwrap();
+        let corrupt = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(corrupt.to_string().to_lowercase().contains("unreadable")
+            || corrupt.to_string().contains("will not restart"));
+        let still = open_project(&state, &project_id).unwrap();
+        assert_eq!(
+            still.jobs.iter().find(|job| job.job_id == job_id).unwrap().state,
+            JobState::Failed
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recording_identity_mismatch_refuses_resume() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            r"E:\other\foreign.mp4",
+            media.source_bytes,
+            "cancelled",
+            false,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("failed"),
+        );
+        let err = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(err.to_string().contains("different recording"));
+        let start = start_media_analysis(&state, &project_id, &media.media_id).unwrap_err();
+        assert!(start.to_string().contains("will not restart"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn guard_crash_lock_refuses_resume_until_safe_mode() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "cancelled",
+            true,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("crash"),
+        );
+        let crashed = crate::guard::on_crash_safe_startup(&root, 1);
+        assert!(crashed.crash_recovery);
+        let err = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("guard")
+                || err.to_string().to_lowercase().contains("crash")
+                || err.to_string().to_lowercase().contains("emergency")
+        );
+        crate::guard::resume_safe_mode(&root).unwrap();
+        crate::guard::record_telemetry_ok();
+        let resumed = resume_job(&state, &project_id, &job_id).unwrap();
+        assert_eq!(
+            resumed
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .state,
+            JobState::Queued
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn computer_restart_settles_running_job_and_keeps_checkpoint_resume() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "running",
+            true,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Running,
+            None,
+        );
+        drop(state);
+        let relaunched = AppState::open(
+            root.clone(),
+            Box::new(FakeEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        let ids = recover_all(&relaunched);
+        assert!(ids.iter().any(|id| id == &project_id));
+        let settled = open_project(&relaunched, &project_id).unwrap();
+        assert_eq!(
+            settled
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        crate::guard::record_telemetry_ok();
+        let resumed = resume_job(&relaunched, &project_id, &job_id).unwrap();
+        assert_eq!(
+            resumed
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .job_id,
+            job_id
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

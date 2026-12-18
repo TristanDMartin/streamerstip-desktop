@@ -176,7 +176,8 @@ export function NewProjectView({
     (job) =>
       isJobActive(job.state) ||
       job.state === "paused" ||
-      (job.state === "cancelled" && job.jobType === "canonical_vod_job"),
+      ((job.state === "cancelled" || job.state === "failed") &&
+        job.jobType === "canonical_vod_job"),
   );
   const failedJob = projectJobs.find((job) => job.state === "failed");
   const restartForbidden = Boolean(
@@ -190,6 +191,7 @@ export function NewProjectView({
   );
   const canRetryFailed =
     Boolean(failedJob) &&
+    failedJob?.jobType !== "canonical_vod_job" &&
     !restartForbidden &&
     !jobForbidsRestart(failedJob ?? {}) &&
     !(activeJob?.state === "paused" && jobForbidsRestart(activeJob));
@@ -198,7 +200,7 @@ export function NewProjectView({
     !restartForbidden &&
     !jobForbidsRestart(activeJob ?? {}) &&
     (activeJob?.state === "paused" ||
-      (activeJob?.state === "cancelled" &&
+      ((activeJob?.state === "cancelled" || activeJob?.state === "failed") &&
         activeJob?.jobType === "canonical_vod_job"));
 
   async function startImport(path: string) {
@@ -478,11 +480,11 @@ export function NewProjectView({
             >
               {resumeBusy
                 ? "Resuming…"
-                : activeJob?.state === "cancelled"
+                : activeJob?.state === "cancelled" || activeJob?.state === "failed"
                   ? "Resume Analysis"
                   : "Resume"}
             </button>
-          ) : activeJob && activeJob.state !== "paused" && activeJob.state !== "cancelled" ? (
+          ) : activeJob && activeJob.state !== "paused" && activeJob.state !== "cancelled" && activeJob.state !== "failed" ? (
             <button type="button" className="ghost" onClick={() => void onPauseActive()} disabled={resumeBusy}>
               Pause
             </button>

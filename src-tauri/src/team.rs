@@ -46,10 +46,10 @@ pub fn mark_resumed(job: &mut Job, dependencies_met: bool) -> bool {
     true
 }
 
-/// User-cancelled long-form: requeue the same job id without wiping progress.
-/// Does not treat ED-031 forbidden cancels (caller must refuse those first).
+/// Cancelled or failed long-form: requeue the same job id without wiping progress.
+/// Does not treat ED-031 forbidden jobs (caller must refuse those first).
 pub fn mark_resumed_from_user_cancel(job: &mut Job, dependencies_met: bool) -> bool {
-    if job.state != JobState::Cancelled {
+    if !matches!(job.state, JobState::Cancelled | JobState::Failed) {
         return false;
     }
     job.state = if dependencies_met {
@@ -253,6 +253,13 @@ mod tests {
             &mut bare_job(JobState::Paused),
             true
         ));
+        let mut failed = bare_job(JobState::Failed);
+        failed.progress = 0.45;
+        failed.error = Some("canonical session blocked".into());
+        assert!(mark_resumed_from_user_cancel(&mut failed, true));
+        assert_eq!(failed.state, JobState::Queued);
+        assert!((failed.progress - 0.45).abs() < f64::EPSILON);
+        assert!(failed.error.is_none());
     }
 
     #[test]

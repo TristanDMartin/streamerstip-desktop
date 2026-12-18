@@ -100,7 +100,9 @@ export function TippyActivityCenter({
     ? jobs.filter((job) => job.projectId === preferredProjectId)
     : [];
   const preferredCancelledCanonical = preferredJobs.find(
-    (job) => job.state === "cancelled" && job.jobType === "canonical_vod_job",
+    (job) =>
+      (job.state === "cancelled" || job.state === "failed") &&
+      job.jobType === "canonical_vod_job",
   );
   const preferredHasStop =
     preferredJobs.some((job) => job.state === "failed" || job.state === "cancelled") &&
@@ -110,7 +112,7 @@ export function TippyActivityCenter({
     : summary
       ? summary.projectName
       : preferredCancelledCanonical
-        ? "Analysis cancelled — Resume Analysis on the project"
+        ? "Analysis stopped — Resume Analysis on the project"
         : preferredHasStop
           ? "Processing stopped — no active workload"
           : "No active projects";
@@ -250,7 +252,7 @@ export function TippyActivityCenter({
             {projects.find((item) => item.projectId === preferredProjectId)?.name ??
               preferredCancelledCanonical.projectName}
           </span>
-          <span className="tippy-activity-status">Cancelled checkpoint ready</span>
+          <span className="tippy-activity-status">Checkpoint ready</span>
           <span className="tippy-activity-cta">Resume Analysis</span>
         </button>
       ) : null}

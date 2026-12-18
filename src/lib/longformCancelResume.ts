@@ -19,15 +19,28 @@ export function isUserCancelledExitReason(
   return exitReason === "user-cancelled";
 }
 
+export function isCanonicalCheckpointJob(job: {
+  type?: string;
+  jobType?: string;
+  state: string;
+}): boolean {
+  const jobType = job.type ?? job.jobType ?? "";
+  return (
+    jobType === "canonical_vod_job" &&
+    (job.state === "cancelled" || job.state === "failed")
+  );
+}
+
 /**
- * Cancelled canonical analysis that may Resume (not ED-031 forbid, not crash-only).
- * Crash markers without exitReason are not auto-resumable from this helper —
- * UI still offers Resume only when exitReason is user-cancelled or stage is cancelled
- * with a completed window index.
+ * Canonical analysis that may Resume from a saved checkpoint.
+ * Cancelled, failed, crash-settled, and restart-settled jobs all qualify when
+ * completed windows exist. Crash markers do not hide Resume; Guard still
+ * requires Safe Mode plus an explicit click. Missing checkpoints refuse.
  */
 export function cancelledCanonicalIsResumable(input: {
   job: {
-    type: string;
+    type?: string;
+    jobType?: string;
     state: string;
     message?: string | null;
     error?: string | null;
@@ -35,19 +48,21 @@ export function cancelledCanonicalIsResumable(input: {
   progress?: LongformCheckpointProgress | null;
 }): boolean {
   const { job, progress } = input;
-  if (job.type !== "canonical_vod_job" || job.state !== "cancelled") {
+  if (!isCanonicalCheckpointJob(job)) {
     return false;
   }
   if (jobForbidsRestart(job)) {
     return false;
   }
   if (progress) {
-    if (isCrashExitReason(progress.exitReason) && progress.status !== "cancelled") {
+    if (progress.status === "completed") {
       return false;
     }
-    if (progress.lastCompletedIndex < 0 && progress.windowCount <= 0) {
+    if (progress.lastCompletedIndex < 0) {
       return false;
     }
+  } else if (job.state === "failed") {
+    return false;
   }
   return true;
 }
@@ -60,7 +75,7 @@ export function formatCancelledResumeProgress(
   progress: LongformCheckpointProgress | null | undefined,
 ): string {
   if (!progress || progress.windowCount <= 0) {
-    return "Cancelled analysis ready to resume when Guard allows.";
+    return "Saved analysis ready to resume when Guard allows.";
   }
   const last = Math.max(-1, Math.floor(progress.lastCompletedIndex));
   const total = Math.max(1, Math.floor(progress.windowCount));
