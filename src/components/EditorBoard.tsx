@@ -1805,6 +1805,17 @@ export function EditorBoard({
                         <div style={{width:"min(100cqw,56.25cqh)",aspectRatio:"9/16",position:"relative",containerType:"inline-size"}}> <CompositionCanvas
                           sourceRef={videoRef}
                           spec={exportSpec}
+                          interactiveFloating={exportSpec.layout === "floating"}
+                          onFloatingCameraChange={(next) =>
+                            setComposition((previous) => ({
+                              ...previous,
+                              placementMode: "manual",
+                              webcamPlacement: "top",
+                              cameraSize: next.cameraSize,
+                              cameraX: next.cameraX,
+                              cameraY: next.cameraY,
+                            }))
+                          }
                         />{showCaption ? (
           <p className="editor-caption" style={{bottom:composition.captionPosition==="top"?"auto":"18%",top:composition.captionPosition==="top"?"12%":"auto",fontSize:"5.926cqw",fontFamily:composition.captionFont,color:composition.captionColor,pointerEvents:"none"}}>
             {captionFrame?.activeWord
