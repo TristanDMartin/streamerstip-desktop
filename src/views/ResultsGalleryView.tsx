@@ -109,16 +109,30 @@ export function ResultsGalleryView({
   };
 
   function applyWebcamControls(next: FloatingCameraControls) {
-    setLiveEdit((current) => {
-      const base = current ?? editingCard?.edit ?? activeCard?.edit;
-      if (!base) {
-        return current;
-      }
-      return {
-        ...base,
-        ...next,
+    const card = editingCard ?? activeCard;
+    if (!card) {
+      return;
+    }
+    const nextEdit = sanitizeGalleryCardEdit(
+      {
+        ...(liveEdit ?? card.edit),
+        cameraSize: next.cameraSize,
+        cameraX: next.cameraX,
+        cameraY: next.cameraY,
         placementMode: "manual",
-      };
+      },
+      media,
+    );
+    setLiveEdit(nextEdit);
+    setState((current) => {
+      const persisted = persistGalleryEdit(
+        current,
+        card.momentId,
+        nextEdit,
+        media,
+      );
+      writeGalleryState(project.projectId, persisted);
+      return persisted;
     });
   }
 
@@ -299,7 +313,9 @@ export function ResultsGalleryView({
         if (!card) {
           continue;
         }
-        const layout = galleryAssemblyLayout(card.edit, media, orientation);
+        const edit =
+          liveEdit && card.momentId === editingId ? liveEdit : card.edit;
+        const layout = galleryAssemblyLayout(edit, media, orientation);
         if (card.libraryItemId) {
           await exportScannerEncounter({
             itemId: card.libraryItemId,
@@ -311,7 +327,7 @@ export function ResultsGalleryView({
               media?.webcamGeometry,
             ),
             region: layout.facecam,
-            captions: card.edit.captionsEnabled,
+            captions: edit.captionsEnabled,
             version: null,
             cameraSize: layout.cameraSize,
             cameraX: layout.cameraX,

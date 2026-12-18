@@ -15,6 +15,7 @@ import {
   galleryBatchExportIds,
   galleryAssemblyLayout,
   librarySharedComposition,
+  persistLibraryGalleryCamera,
   galleryCaptionFrame,
   galleryCardsFromProject,
   galleryExportLayout,
@@ -396,6 +397,63 @@ describe("results gallery quick edit and export plan", () => {
       storage,
     });
     expect(composition.layout).toBe("floating");
+    expect(composition.cameraSize).toBe(28);
+    expect(composition.cameraX).toBe(12);
+    expect(composition.cameraY).toBe(70);
+    expect(composition.placementMode).toBe("manual");
+  });
+
+  it("persists a Media Library webcam drag into the shared gallery composition", () => {
+    const storage = memoryStorage();
+    const item = {
+      id: "encounter:fixture",
+      kind: "encounter" as const,
+      title: "Source encounter",
+      sourcePath: "/tmp/source.mp4",
+      projectId: "proj_lib",
+      mediaId: "media_1",
+      width: null,
+      height: null,
+      durationMs: 4000,
+      favorite: false,
+      trashedAt: null,
+      createdAt: "2026-11-30T00:00:00.000Z",
+      missing: false,
+      webcamGeometry: {
+        crop: "82.5,3.3333,15,20",
+        shape: "circular" as const,
+        corner: "top-right" as const,
+        confidence: "medium" as const,
+        source: "detected" as const,
+      },
+      encounter: {
+        id: "fixture",
+        startSec: 10,
+        endSec: 14,
+        outcome: "needs-review" as const,
+        reason: "Unconfirmed",
+      },
+    };
+    const current = librarySharedComposition({
+      item,
+      layout: "floating",
+      facecam: "82.5,3.3333,15,20",
+      aspect: "vertical",
+      storage,
+    });
+    persistLibraryGalleryCamera(
+      item,
+      { cameraSize: 28, cameraX: 12, cameraY: 70 },
+      current,
+      storage,
+    );
+    const composition = librarySharedComposition({
+      item,
+      layout: "floating",
+      facecam: "82.5,3.3333,15,20",
+      aspect: "vertical",
+      storage,
+    });
     expect(composition.cameraSize).toBe(28);
     expect(composition.cameraX).toBe(12);
     expect(composition.cameraY).toBe(70);

@@ -351,7 +351,8 @@ describe("LibraryView", () => {
         },
       }],
     });
-    render(<LibraryView highlights />);
+    render(<LibraryView />);
+    expect(screen.getByRole("heading", { name: "Media Library" })).toBeTruthy();
     expect(await screen.findByText(/Unconfirmed/)).toBeTruthy();
     fireEvent.click(screen.getByText("Play"));
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(

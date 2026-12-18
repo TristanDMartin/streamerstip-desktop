@@ -246,6 +246,54 @@ describe("ResultsGalleryView", () => {
     );
   });
 
+  it("exports the persisted dragged webcam placement", async () => {
+    localStorage.setItem(
+      "tippy-results-gallery:proj_gallery_view",
+      JSON.stringify({
+        decisions: {},
+        undoStack: [],
+        edits: {
+          enc_rec: {
+            startMs: 1000,
+            endMs: 6000,
+            captionsEnabled: true,
+            layout: "floating",
+            facecam: "78,8,18,24",
+            cameraSize: 28,
+            cameraX: 12,
+            cameraY: 70,
+            placementMode: "manual",
+          },
+        },
+        mode: "grid",
+        queue: "recommended",
+      }),
+    );
+    render(
+      <ResultsGalleryView
+        project={galleryProject()}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onExportAssembly={async () => galleryProject()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
+    await waitFor(() => {
+      expect(exportScannerEncounter).toHaveBeenCalled();
+    });
+    expect(exportScannerEncounter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        itemId: "encounter:rec",
+        orientation: "vertical",
+        layout: "floating",
+        cameraSize: 28,
+        cameraX: 12,
+        cameraY: 70,
+        placementMode: "manual",
+      }),
+    );
+  });
+
   it("previews and exports Gameplay Only when webcam geometry is missing", async () => {
     const project = galleryProject();
     project.media[0]!.webcamGeometry = null;

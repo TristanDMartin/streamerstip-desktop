@@ -3546,7 +3546,7 @@ pub fn export_scanner_encounter(
     let requested = if orientation == "horizontal" { "full" } else { layout };
     let Some(mut canonical_layout) = canonical_scanner_layout(requested) else {
         return Err(err("Choose Floating Webcam, Balanced Split, Gameplay Only, or Horizontal Full."));
-    }
+    };
     let item = lock(&state.library).snapshot().items.into_iter()
         .find(|item| item.id == item_id && item.trashed_at.is_none())
         .ok_or_else(|| err("The active encounter is unavailable"))?;
