@@ -1408,13 +1408,57 @@ describe("highlight identity duplicate prevention", () => {
     expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
   });
 
-  it("keeps end-to-start holds separate when the surrounding action differs", () => {
+  it("consolidates a half-window overlap of the same changing frames", () => {
+    const shared = [
+      "1020304050607080",
+      "2131415161718191",
+      "3242526272829303",
+      "435363738393a3b3",
+      "5464748494a4b4c4",
+    ];
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-half-move-a",
+        startMs: 36_800,
+        endMs: 46_800,
+        title: "Canal walk",
+        transcript: "",
+        frameHashes: [
+          "0f1e2d3c4b5a6978",
+          "1e2d3c4b5a697887",
+          "2d3c4b5a69788796",
+          "3c4b5a69788796a5",
+          "4b5a69788796a5b4",
+          ...shared,
+        ],
+      }),
+      candidate({
+        id: "unseen-half-move-b",
+        startMs: 905_200,
+        endMs: 915_200,
+        title: "Canal walk",
+        transcript: "",
+        frameHashes: [
+          ...shared,
+          "5a69788796a5b4c3",
+          "69788796a5b4c3d2",
+          "788796a5b4c3d2e1",
+          "8796a5b4c3d2e1f0",
+          "96a5b4c3d2e1f00f",
+        ],
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
+  });
+
+  it("keeps a majority hold separate when the surrounding action differs", () => {
     const hold = [
       "abababababababab",
       "abababababababac",
       "abababababababad",
       "abababababababae",
       "abababababababaf",
+      "abababababababa9",
     ];
     const match = matchHighlightIdentity(
       candidate({
@@ -1428,7 +1472,6 @@ describe("highlight identity duplicate prevention", () => {
           "2222000022220000",
           "3333000033330000",
           "4444000044440000",
-          "5555000055550000",
           ...hold,
         ],
       }),
@@ -1444,7 +1487,6 @@ describe("highlight identity duplicate prevention", () => {
           "7777000077770000",
           "8888000088880000",
           "9999000099990000",
-          "aaaa0000aaaa0000",
         ],
       }),
     );

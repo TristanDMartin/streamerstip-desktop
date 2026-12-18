@@ -510,7 +510,7 @@ function alignedSequenceMatch(
       overlap -= 1
     ) {
       const coverage = overlap / Math.min(left.length, right.length);
-      if (coverage <= MIN_ALIGN_COVERAGE) {
+      if (coverage < MIN_ALIGN_COVERAGE) {
         break;
       }
       const leftSlice = slices.left.slice(0, overlap);
