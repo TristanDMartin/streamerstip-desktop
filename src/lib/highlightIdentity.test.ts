@@ -540,148 +540,187 @@ describe("highlight identity duplicate prevention", () => {
     expect(JSON.stringify(saved.moments)).toBe(before);
   });
 
-  it("consolidates the saved 30-minute Recommended shield beat at read time", () => {
-    const job = "01239f271d25802a8750a2472ba80300599ad48b315ffaf1fe94b229d143a12e";
+  it("does not consolidate the five known ids without candidate evidence", () => {
     const ids = [
-      ["lf-visual-168000", 164000, 174000, ""],
-      ["lf-visual-191000", 187000, 197000, "What you mean a door don't worky?"],
-      ["lf-visual-497000", 493000, 503000, ""],
-      ["lf-visual-1094000", 1090000, 1100000, "what you mean a door don't worky"],
-      ["lf-visual-1395000", 1391000, 1401000, "What you mean a door don't worky"],
-    ] as const;
-    const moments = ids.flatMap(([suffix, startMs, endMs]) => [
-      moment({
-        momentId: `enc_job-${job}-${suffix}`,
-        startMs,
-        endMs,
-        usableMs: 10000,
-        quote: "A significant visual change is eligible without speech.",
-        explanation: "A significant visual change is eligible without speech.",
-        previewPath: null,
-        scores: {
-          hookStrength: 0.5,
-          emotion: 0.4,
-          clarity: 0.5,
-          payoff: 0.425,
-          pacing: 0.55,
-          standaloneContext: 0.5,
-        },
-      }),
-    ]);
-    moments.push(moments[3]!, moments[4]!);
-    const saved = {
-      ...project(moments, ""),
-      projectId: "proj_b24b8e5874554de6bbe30e20bb08da3b",
-      media: [
-        {
-          ...project(moments).media[0]!,
-          mediaId: "media_2314a3efb2f6498292b7df8a693012d0",
-          originalPath: "E:/Tippy-Test-Media/t3-fixtures/longform-progressive/longform-30min.mp4",
-          thumbnailPath: "/derived/thumb.png",
-        },
-      ],
-      transcript: {
-        mediaId: "media_2314a3efb2f6498292b7df8a693012d0",
-        segments: [
-          {
-            segmentId: "door-187",
-            startMs: 189890,
-            endMs: 190910,
-            text: "What you mean a door don't worky?",
-            speaker: null,
-            profanity: false,
-          },
-          {
-            segmentId: "door-493",
-            startMs: 490960,
-            endMs: 492040,
-            text: "What you mean a door don't worky?",
-            speaker: null,
-            profanity: false,
-          },
-          {
-            segmentId: "door-1090",
-            startMs: 1090750,
-            endMs: 1092350,
-            text: "what you mean a door don't worky",
-            speaker: null,
-            profanity: false,
-          },
-          {
-            segmentId: "door-1391",
-            startMs: 1391590,
-            endMs: 1392830,
-            text: "What you mean a door don't worky",
-            speaker: null,
-            profanity: false,
-          },
-        ],
-      },
-    };
-    saved.moments = saved.moments.map((item) => ({
-      ...item,
-      mediaId: "media_2314a3efb2f6498292b7df8a693012d0",
-    }));
-    const beforeRecommended = saved.moments.filter((item) => item.category === "Recommended").length;
-    const uniqueBefore = new Set(
-      saved.moments
-        .filter((item) => item.category === "Recommended")
-        .map((item) => item.momentId),
-    ).size;
-    const cards = galleryCardsFromProject(saved, readGalleryState(saved.projectId));
-    const recommended = cards.filter((card) => card.queue === "recommended");
-    expect(beforeRecommended).toBe(7);
-    expect(uniqueBefore).toBe(5);
-    expect(recommended).toHaveLength(1);
-    expect(recommended[0]?.momentId).toBe(`enc_job-${job}-lf-visual-1094000`);
-    expect(recommended[0]?.momentId).not.toContain("lf-visual-168000");
-    expect(homeHighlightCountsFromProject(saved).recommended).toBe(1);
-    expect(JSON.stringify(saved.moments.map((item) => item.momentId))).toContain(
       "lf-visual-168000",
+      "lf-visual-191000",
+      "lf-visual-497000",
+      "lf-visual-1094000",
+      "lf-visual-1395000",
+    ];
+    const hashes = [
+      ["wall-a", "wall-b", "wall-c"],
+      ["door-a", "door-b", "door-c"],
+      ["ledge-a", "ledge-b", "ledge-c"],
+      ["chest-a", "chest-b", "chest-c"],
+      ["fight-a", "fight-b", "fight-c"],
+    ];
+    const starts = [164000, 187000, 493000, 1090000, 1391000];
+    const saved = project(
+      ids.map((momentId, index) =>
+        moment({
+          momentId,
+          startMs: starts[index],
+          endMs: starts[index]! + 10000,
+          quote: "A significant visual change is eligible without speech.",
+          explanation: "A significant visual change is eligible without speech.",
+          previewPath: null,
+          identityEvidence: { frameHashes: hashes[index] },
+        }),
+      ),
+      "",
     );
-    const library = alignLibraryItemsToProjectHighlights(
-      applyCanonicalMediaContract([
-        ...ids.map(([suffix, startMs, endMs, line]) =>
-          encounter(suffix, startMs / 1000, endMs / 1000, `Encounter at ${startMs / 1000}.0s`, {
-            id: `encounter:job-${job}-${suffix}`,
-            projectId: saved.projectId,
-            sourcePath: saved.media[0]!.originalPath,
-            encounter: {
-              id: `job-${job}-${suffix}`,
-              startSec: startMs / 1000,
-              endSec: endMs / 1000,
-              outcome: "recommended",
-              reason: "A significant visual change is eligible without speech.",
-              title: `Encounter at ${startMs / 1000}.0s`,
-              description: line || "A significant visual change is eligible without speech.",
-            },
+    const cards = galleryCardsFromProject(saved, readGalleryState("proj_identity"));
+    expect(cards.filter((card) => card.queue === "recommended")).toHaveLength(5);
+  });
+
+  it("consolidates renamed ids from ordered frames sampled inside each range", () => {
+    const frames = ["a1b2c3d4e5f60718", "91a0b8c7d6e5f403", "0f1e2d3c4b5a6978"];
+    const saved = project(
+      [
+        moment({
+          momentId: "enc_range_early",
+          startMs: 164000,
+          endMs: 174000,
+          quote: "A significant visual change is eligible without speech.",
+          previewPath: null,
+          scores: { ...SCORES, hookStrength: 0.4, payoff: 0.4 },
+        }),
+        moment({
+          momentId: "enc_range_late",
+          startMs: 1090000,
+          endMs: 1100000,
+          quote: "A significant visual change is eligible without speech.",
+          previewPath: null,
+          scores: { ...SCORES, hookStrength: 0.92, payoff: 0.9 },
+        }),
+      ],
+      "",
+    );
+    const rangeEvidence = {
+      "media_1:164000:174000": { frameHashes: frames },
+      "media_1:1090000:1100000": { frameHashes: frames },
+    };
+    const cards = galleryCardsFromProject(
+      saved,
+      readGalleryState("proj_identity"),
+      rangeEvidence,
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.momentId).toBe("enc_range_late");
+    expect(JSON.stringify(saved.moments)).toContain("enc_range_early");
+  });
+
+  it("remaps exports onto the representative without a project-id special case", () => {
+    const frames = ["aa11bb22cc33dd44", "ee55ff6677889900"];
+    const saved = {
+      ...project(
+        [
+          moment({
+            momentId: "enc_export_parent",
+            startMs: 164000,
+            endMs: 174000,
+            identityEvidence: { frameHashes: frames },
+            scores: { ...SCORES, hookStrength: 0.4, payoff: 0.4 },
           }),
-        ),
+          moment({
+            momentId: "enc_export_keep",
+            startMs: 1090000,
+            endMs: 1100000,
+            identityEvidence: { frameHashes: frames },
+            scores: { ...SCORES, hookStrength: 0.95, payoff: 0.93 },
+          }),
+        ],
+        "",
+      ),
+      projectId: "proj_export_remap",
+    };
+    const library = alignLibraryItemsToProjectHighlights(
+      [
+        encounter("export_parent", 164, 174, "Encounter at 164.0s", {
+          id: "encounter:export_parent",
+          projectId: saved.projectId,
+          encounter: {
+            id: "export_parent",
+            startSec: 164,
+            endSec: 174,
+            outcome: "recommended",
+            reason: "fixture",
+            title: "Encounter at 164.0s",
+          },
+        }),
+        encounter("export_keep", 1090, 1100, "Encounter at 1090.0s", {
+          id: "encounter:export_keep",
+          projectId: saved.projectId,
+          encounter: {
+            id: "export_keep",
+            startSec: 1090,
+            endSec: 1100,
+            outcome: "recommended",
+            reason: "fixture",
+            title: "Encounter at 1090.0s",
+          },
+        }),
         {
           ...encounter("export-h", 164, 174, "horizontal.mp4"),
-          id: "lib_d2ffe56b6acc480f99a5b1f50ac2a074",
+          id: "export:horizontal",
           kind: "export",
+          projectId: saved.projectId,
           encounter: undefined,
-          encounterId: `job-${job}-lf-visual-168000`,
+          encounterId: "export_parent",
           aspect: "horizontal",
         } as LibraryItem,
         {
           ...encounter("export-v", 164, 174, "vertical.mp4"),
-          id: "lib_10c7176d7b7a49cc8b074e53142ca391",
+          id: "export:vertical",
           kind: "export",
+          projectId: saved.projectId,
           encounter: undefined,
-          encounterId: `job-${job}-lf-visual-168000`,
+          encounterId: "export_parent",
           aspect: "vertical",
         } as LibraryItem,
-      ]),
+      ],
       saved,
     );
     expect(library.filter((item) => item.encounter)).toHaveLength(1);
-    expect(library.some((item) => item.id === "lib_d2ffe56b6acc480f99a5b1f50ac2a074")).toBe(true);
-    expect(library.some((item) => item.id === "lib_10c7176d7b7a49cc8b074e53142ca391")).toBe(true);
+    expect(library.some((item) => item.id === "export:horizontal")).toBe(true);
+    expect(library.some((item) => item.id === "export:vertical")).toBe(true);
     expect(
-      library.find((item) => item.id === "lib_d2ffe56b6acc480f99a5b1f50ac2a074")?.encounterId,
-    ).toBe(`job-${job}-lf-visual-1094000`);
+      library.find((item) => item.id === "export:horizontal")?.encounterId,
+    ).toBe("export_keep");
+  });
+
+  it("does not fall back to the recording thumbnail when previewPath is missing", () => {
+    const saved = project([
+      moment({
+        momentId: "enc_missing_preview",
+        previewPath: null,
+      }),
+    ]);
+    saved.media[0]!.thumbnailPath = "/stills/recording.jpg";
+    const cards = galleryCardsFromProject(saved, readGalleryState("proj_identity"));
+    expect(cards[0]?.thumbnailPath).toBeNull();
+    saved.moments[0]!.previewPath = "/stills/recording.jpg";
+    const rebound = galleryCardsFromProject(saved, readGalleryState("proj_identity"));
+    expect(rebound[0]?.thumbnailPath).toBeNull();
+  });
+
+  it("fails if consolidation depends on the five known shield-beat ids", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const source = readFileSync(
+      resolve(process.cwd(), "src/lib/highlightIdentity.ts"),
+      "utf8",
+    );
+    expect(source).not.toContain("proj_b24b8e5874554de6bbe30e20bb08da3b");
+    expect(source).not.toContain("01239f271d25802a8750a2472ba80300599ad48b315ffaf1fe94b229d143a12e");
+    expect(source).not.toContain("lf-visual-168000");
+    expect(source).not.toContain("lf-visual-191000");
+    expect(source).not.toContain("lf-visual-497000");
+    expect(source).not.toContain("lf-visual-1094000");
+    expect(source).not.toContain("lf-visual-1395000");
+    expect(source).not.toContain("wide-shield-door");
+    expect(source).not.toContain("close-shield-rope");
   });
 
   it("library ingest identity hides distant repeated footage without dropping unique events", () => {

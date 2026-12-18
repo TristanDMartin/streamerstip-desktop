@@ -1,5 +1,6 @@
 import type { LibraryItem, Project, ProjectCard } from "../types";
 import { applyCanonicalMediaContract } from "./highlightDedupe";
+import type { RangeEvidenceMap } from "./highlightIdentity";
 import {
   galleryCardsFromProject,
   readGalleryState,
@@ -71,10 +72,12 @@ export function homeHighlightCounts(items: LibraryItem[]): HomeHighlightCounts {
 
 export function homeHighlightCountsFromProject(
   project: Project,
+  rangeEvidence?: RangeEvidenceMap,
 ): HomeHighlightCounts {
   const cards = galleryCardsFromProject(
     project,
     readGalleryState(project.projectId),
+    rangeEvidence,
   );
   const recommended = cards.filter((card) => card.queue === "recommended").length;
   const needsReview = cards.filter((card) => card.queue === "needs-review").length;

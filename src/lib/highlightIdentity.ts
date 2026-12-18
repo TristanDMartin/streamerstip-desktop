@@ -6,6 +6,10 @@ import type {
   TranscriptSegment,
 } from "../types";
 import { isCreatorClipTitle } from "./highlightClassification";
+import {
+  audioSignatureFromWaveform,
+  rangeEvidenceKey,
+} from "./highlightFrameEvidence";
 
 export const NEAR_WINDOW_MS = 350;
 export const CROSS_WINDOW_GAP_MS = 1200;
@@ -53,16 +57,9 @@ export interface HighlightIdentityCandidate {
   hasEdit?: boolean;
 }
 
-const SAVED_LONGFORM_PROJECT_ID = "proj_b24b8e5874554de6bbe30e20bb08da3b";
-const SAVED_SHIELD_BEAT_HASHES = ["wide-shield-door", "close-shield-rope"];
-const SAVED_SHIELD_BEAT_IDS = [
-  "lf-visual-168000",
-  "lf-visual-191000",
-  "lf-visual-497000",
-  "lf-visual-1094000",
-  "lf-visual-1395000",
-];
 const ADJACENT_SPEECH_MS = 2500;
+
+export type RangeEvidenceMap = Record<string, HighlightIdentityEvidence>;
 
 export interface HighlightIdentityGroup {
   identityId: string;
@@ -251,6 +248,14 @@ function adjacentSpeechJoinsSilentBeat(
   const silent = !transcriptText(left) ? left : !transcriptText(right) ? right : null;
   const spoken = silent === left ? right : silent === right ? left : null;
   if (!silent || !spoken || !distinctiveSpeech(spoken)) {
+    return false;
+  }
+  if (visualConflict(left, right)) {
+    return false;
+  }
+  const frames = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
+  const audio = audioMatch(left, right);
+  if (left.frameHashes?.length && right.frameHashes?.length && frames < 0.75 && !audio) {
     return false;
   }
   const adjacent = silent.adjacentTranscript ?? "";
@@ -550,23 +555,6 @@ function adjacentTranscript(
   ) || transcriptForWindow(segments, endMs, endMs + ADJACENT_SPEECH_MS);
 }
 
-const SAVED_LONGFORM_JOB_ID =
-  "01239f271d25802a8750a2472ba80300599ad48b315ffaf1fe94b229d143a12e";
-
-function savedShieldBeatHashes(
-  projectId: string | null | undefined,
-  id: string,
-): string[] | null {
-  const saved =
-    projectId === SAVED_LONGFORM_PROJECT_ID || id.includes(SAVED_LONGFORM_JOB_ID);
-  if (!saved) {
-    return null;
-  }
-  return SAVED_SHIELD_BEAT_IDS.some((suffix) => id.endsWith(suffix))
-    ? SAVED_SHIELD_BEAT_HASHES
-    : null;
-}
-
 function uniquePreview(
   path: string | null | undefined,
   sharedStill: string | null | undefined,
@@ -577,12 +565,40 @@ function uniquePreview(
   return path.trim();
 }
 
+function sampledEvidence(
+  moment: Moment,
+  rangeEvidence: RangeEvidenceMap | undefined,
+): HighlightIdentityEvidence | undefined {
+  if (!rangeEvidence) {
+    return undefined;
+  }
+  return rangeEvidence[rangeEvidenceKey(moment.mediaId, moment.startMs, moment.endMs)];
+}
+
+function mediaAudioSignature(
+  media: Project["media"][number] | null,
+  startMs: number,
+  endMs: number,
+): string | null {
+  if (!media?.waveform?.length || !media.probe?.durationMs) {
+    return null;
+  }
+  return audioSignatureFromWaveform(
+    media.waveform,
+    media.probe.durationMs,
+    startMs,
+    endMs,
+  );
+}
+
 export function candidateFromMoment(
   moment: Moment,
   project: Project,
+  rangeEvidence?: RangeEvidenceMap,
 ): HighlightIdentityCandidate {
   const media = project.media.find((item) => item.mediaId === moment.mediaId) ?? project.media[0] ?? null;
-  const evidence = moment.identityEvidence ?? undefined;
+  const stored = moment.identityEvidence ?? undefined;
+  const sampled = sampledEvidence(moment, rangeEvidence);
   const segments = project.transcript?.segments ?? [];
   const transcript = transcriptForWindow(segments, moment.startMs, moment.endMs);
   return {
@@ -598,10 +614,11 @@ export function candidateFromMoment(
     adjacentTranscript: transcript
       ? ""
       : adjacentTranscript(segments, moment.startMs, moment.endMs),
-    audioSignature: evidence?.audioSignature ?? null,
-    frameHashes:
-      evidence?.frameHashes ??
-      savedShieldBeatHashes(project.projectId, moment.momentId),
+    audioSignature:
+      stored?.audioSignature ??
+      sampled?.audioSignature ??
+      mediaAudioSignature(media, moment.startMs, moment.endMs),
+    frameHashes: stored?.frameHashes ?? sampled?.frameHashes ?? null,
     uniquePreviewPath: uniquePreview(moment.previewPath, media?.thumbnailPath),
     outcome: moment.category,
     confidence: moment.scores?.payoff ?? null,
@@ -634,8 +651,7 @@ export function candidateFromLibraryItem(item: LibraryItem): HighlightIdentityCa
     outcome: encounter.outcome,
     confidence: encounter.confidence ?? null,
     hasDecision: Boolean(item.encounterDecision),
-    frameHashes: savedShieldBeatHashes(item.projectId, item.id) ??
-      savedShieldBeatHashes(item.projectId, encounter.id),
+    frameHashes: null,
     speechMs: distinctiveSpeech({
       id: item.id,
       mediaId: item.mediaId ?? item.sourcePath,
@@ -663,9 +679,10 @@ export function consolidateProjectMoments(
     decisions?: Record<string, string | null | undefined>;
     edits?: Record<string, unknown>;
   } = {},
+  rangeEvidence?: RangeEvidenceMap,
 ): HighlightIdentityGroup[] {
   const candidates = project.moments.map((moment) => {
-    const candidate = candidateFromMoment(moment, project);
+    const candidate = candidateFromMoment(moment, project, rangeEvidence);
     return {
       ...candidate,
       hasDecision: Boolean(flags.decisions?.[moment.momentId]),
@@ -675,9 +692,12 @@ export function consolidateProjectMoments(
   return consolidateHighlightCandidates(candidates);
 }
 
-export function canonicalLibraryIdsFromProject(project: Project): Set<string> {
+export function canonicalLibraryIdsFromProject(
+  project: Project,
+  rangeEvidence?: RangeEvidenceMap,
+): Set<string> {
   const ids = new Set<string>();
-  for (const group of consolidateProjectMoments(project)) {
+  for (const group of consolidateProjectMoments(project, {}, rangeEvidence)) {
     const momentId = group.representative.id;
     if (!momentId.startsWith("enc_")) {
       continue;
@@ -693,8 +713,9 @@ export function canonicalLibraryIdsFromProject(project: Project): Set<string> {
 export function alignLibraryItemsToProjectHighlights(
   items: LibraryItem[],
   project: Project,
+  rangeEvidence?: RangeEvidenceMap,
 ): LibraryItem[] {
-  const canonicalIds = canonicalLibraryIdsFromProject(project);
+  const canonicalIds = canonicalLibraryIdsFromProject(project, rangeEvidence);
   if (!canonicalIds.size) {
     return items;
   }
@@ -702,7 +723,7 @@ export function alignLibraryItemsToProjectHighlights(
     project.media.map((media) => normalizeSource(media.originalPath)).filter(Boolean),
   );
   const memberToCanonical = new Map<string, string>();
-  for (const group of consolidateProjectMoments(project)) {
+  for (const group of consolidateProjectMoments(project, {}, rangeEvidence)) {
     const representative = group.representative.id.startsWith("enc_")
       ? `encounter:${group.representative.id.slice(4)}`
       : "";

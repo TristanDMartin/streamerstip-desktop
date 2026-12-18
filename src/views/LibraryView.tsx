@@ -1,5 +1,6 @@
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
 import { ClipStillThumb } from "../components/ClipStillThumb";
+import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
@@ -71,6 +72,7 @@ import {
 } from "../lib/library";
 import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset, Project } from "../types";
 import { alignLibraryItemsToProjectHighlights } from "../lib/highlightIdentity";
+import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
 
 const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
 
@@ -162,6 +164,12 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     () => reportDuplicateHighlightOrigins(catalog.items),
     [catalog.items],
   );
+  const rangeEvidence = useHighlightRangeEvidence(
+    project,
+    previewOrigin,
+    dataDir,
+    onRequestPreviewWindow,
+  );
   const items = useMemo(() => {
     const visible = visibleLibraryItems(catalog.items, catalog.memberships, filter);
     const matched = visible.filter((item) => {
@@ -180,8 +188,12 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     if (!highlights || !project?.moments.length) {
       return contracted;
     }
-    return alignLibraryItemsToProjectHighlights(contracted, project);
-  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter, project]);
+    return alignLibraryItemsToProjectHighlights(
+      contracted,
+      project,
+      rangeEvidence.evidence,
+    );
+  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter, project, rangeEvidence.evidence]);
   const clipGroups = useMemo(
     () => (highlights ? items.map((item) => ({
       key: item.id,
@@ -749,6 +761,16 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
           )}
         </div>
       </div>
+      {rangeEvidence.sample ? (
+        <HighlightRangeSampler
+          src={rangeEvidence.sample.src}
+          seekSecs={rangeEvidence.sample.seekSecs}
+          onReady={(frameHashes) =>
+            rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
+          }
+          onFailed={() => rangeEvidence.skipSample(rangeEvidence.sample!.key)}
+        />
+      ) : null}
     </section>
   );
 }

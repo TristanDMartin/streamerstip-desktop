@@ -29,7 +29,10 @@ import {
   type PreviewWindowCache,
 } from "./previewWindowCache";
 import { creatorClipTitle } from "./highlightClassification";
-import { consolidateProjectMoments } from "./highlightIdentity";
+import {
+  consolidateProjectMoments,
+  type RangeEvidenceMap,
+} from "./highlightIdentity";
 import { videoPlaybackSrc } from "./mediaPlaybackUrl";
 import { applySafeStudioLayout } from "./studioLayout";
 import { reliableWebcamCrop, validStoredCrop } from "./webcamGeometry";
@@ -499,16 +502,40 @@ function identityEditMomentId(
   return memberIds.find((id) => state.edits[id]) ?? representativeId;
 }
 
+function uniqueMomentStill(
+  path: string | null | undefined,
+  mediaThumbnailPath: string | null | undefined,
+): string | null {
+  const still = (path ?? "").trim();
+  if (!still) {
+    return null;
+  }
+  const shared = (mediaThumbnailPath ?? "").trim();
+  if (
+    shared &&
+    still.replace(/\\/g, "/").toLowerCase() ===
+      shared.replace(/\\/g, "/").toLowerCase()
+  ) {
+    return null;
+  }
+  return still;
+}
+
 export function galleryCardsFromProject(
   project: Project,
   state: GalleryPersistedState,
+  rangeEvidence?: RangeEvidenceMap,
 ): GalleryCard[] {
   const mediaById = new Map(project.media.map((item) => [item.mediaId, item]));
   const momentsById = new Map(project.moments.map((moment) => [moment.momentId, moment]));
-  const groups = consolidateProjectMoments(project, {
-    decisions: state.decisions,
-    edits: state.edits,
-  });
+  const groups = consolidateProjectMoments(
+    project,
+    {
+      decisions: state.decisions,
+      edits: state.edits,
+    },
+    rangeEvidence,
+  );
   return groups.map((group) => {
     const moment = momentsById.get(group.representative.id) ?? project.moments[0]!;
     const media = mediaById.get(moment.mediaId) ?? project.media[0] ?? null;
@@ -534,7 +561,7 @@ export function galleryCardsFromProject(
       endMs: edit.endMs,
       durationMs: Math.max(0, edit.endMs - edit.startMs),
       queue: momentGalleryQueue(moment),
-      thumbnailPath: moment.previewPath,
+      thumbnailPath: uniqueMomentStill(moment.previewPath, media?.thumbnailPath),
       libraryItemId: libraryItemIdForMoment(moment.momentId),
       decision: identityDecision(group.memberIds, state),
       edit,

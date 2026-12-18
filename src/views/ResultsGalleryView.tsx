@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { GalleryStillCapture } from "../components/GalleryStillCapture";
+import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
 import { WebcamRegionPicker } from "../components/WebcamRegionPicker";
 import {
   decideHighlight,
@@ -62,6 +63,7 @@ import {
   type GalleryQueue,
 } from "../lib/resultsGallery";
 import { DIRECTOR_PRESETS } from "../lib/studioLayout";
+import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
 import type { AssemblyLayout, EngineIdentity, Project } from "../types";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 
@@ -173,9 +175,15 @@ export function ResultsGalleryView({
   }
 
   const media = project.media[0] ?? null;
+  const rangeEvidence = useHighlightRangeEvidence(
+    project,
+    previewOrigin,
+    dataDir,
+    onRequestPreviewWindow,
+  );
   const cards = useMemo(
-    () => galleryCardsFromProject(project, state),
-    [project, state],
+    () => galleryCardsFromProject(project, state, rangeEvidence.evidence),
+    [project, rangeEvidence.evidence, state],
   );
   const visible = useMemo(
     () => visibleGalleryCards(cards, state.queue),
@@ -357,7 +365,7 @@ export function ResultsGalleryView({
     }
     if (state.mode === "swipe") {
       const remaining = visibleGalleryCards(
-        galleryCardsFromProject(project, next),
+        galleryCardsFromProject(project, next, rangeEvidence.evidence),
         next.queue,
       );
       setActiveMomentId(nextUndecidedCard(remaining, momentId)?.momentId ?? null);
@@ -872,6 +880,16 @@ export function ResultsGalleryView({
         <p className="banner" role="status">
           {note}
         </p>
+      ) : null}
+      {rangeEvidence.sample ? (
+        <HighlightRangeSampler
+          src={rangeEvidence.sample.src}
+          seekSecs={rangeEvidence.sample.seekSecs}
+          onReady={(frameHashes) =>
+            rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
+          }
+          onFailed={() => rangeEvidence.skipSample(rangeEvidence.sample!.key)}
+        />
       ) : null}
       {capturePlayback?.src &&
       captureCard &&

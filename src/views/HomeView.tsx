@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
 import { ClipStillThumb } from "../components/ClipStillThumb";
+import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
 import { TippyMascot } from "../components/TippyMascot";
 import { IconSparkles, IconUpload } from "../components/Icons";
 import { listLibrary } from "../api";
@@ -27,6 +28,7 @@ import {
   readGalleryState,
   resolveGalleryPlayback,
 } from "../lib/resultsGallery";
+import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
 import type {
   AssemblyLayout,
   JobListItem,
@@ -82,19 +84,29 @@ export function HomeView({
         .slice(0, 6),
     [creatorProjects],
   );
+  const rangeEvidence = useHighlightRangeEvidence(
+    project,
+    previewOrigin,
+    dataDir,
+    onRequestPreviewWindow,
+  );
   const galleryCards = useMemo(
     () =>
       project && project.moments.length > 0
-        ? galleryCardsFromProject(project, readGalleryState(project.projectId))
+        ? galleryCardsFromProject(
+            project,
+            readGalleryState(project.projectId),
+            rangeEvidence.evidence,
+          )
         : [],
-    [project],
+    [project, rangeEvidence.evidence],
   );
   const counts = useMemo(
     () =>
       project && project.moments.length > 0
-        ? homeHighlightCountsFromProject(project)
+        ? homeHighlightCountsFromProject(project, rangeEvidence.evidence)
         : homeHighlightCounts(libraryItems),
-    [libraryItems, project],
+    [libraryItems, project, rangeEvidence.evidence],
   );
   const recentGalleryClips = useMemo(
     () => galleryCards.filter((card) => card.queue === "recommended").slice(0, 6),
@@ -247,6 +259,16 @@ export function HomeView({
           dataDir={dataDir}
           onRequestPreviewWindow={onRequestPreviewWindow}
           onOpenHighlights={onOpenHighlights}
+        />
+      ) : null}
+      {rangeEvidence.sample ? (
+        <HighlightRangeSampler
+          src={rangeEvidence.sample.src}
+          seekSecs={rangeEvidence.sample.seekSecs}
+          onReady={(frameHashes) =>
+            rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
+          }
+          onFailed={() => rangeEvidence.skipSample(rangeEvidence.sample!.key)}
         />
       ) : null}
     </section>
