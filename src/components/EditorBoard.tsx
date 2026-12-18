@@ -16,6 +16,7 @@ import {
   PREVIEW_WINDOW_MS,
   type PreviewRequestToken,
   adjacentPrefetchSourceMs,
+  alignPreviewWindowStart,
   cancelObsoletePreviewSchedule,
   nextPreviewRequestToken,
   previewTimeSecToSourceMs,
@@ -134,8 +135,8 @@ import {
 } from "../lib/webcamGeometry";
 import {
   RECORDING_PLAYBACK_READINESS_LABEL,
-  readinessAllowsAiRequest,
   resolveRecordingPlaybackReadiness,
+  sourceValidatedAllowsFindAi,
 } from "../lib/recordingPlaybackReadiness";
 import {
   SHOW_ADVANCED_EDITOR,
@@ -322,6 +323,7 @@ export function EditorBoard({
     };
   }, [findAiBusy, usesLongformFindAi]);
   const autoPreviewKey = useRef("");
+  const coverSyncKey = useRef("");
   const lastPrefetchWindowStart = useRef<number | null>(null);
   const compositionKey = `tippy-assembly-${project.projectId}`;
   const persistedSequence = project.sequences.find(
@@ -762,6 +764,40 @@ export function EditorBoard({
     project.projectId,
     needsBoundedPreview,
     managedPath,
+    importPreparing,
+    previewPreparing,
+    previewBusy,
+    previewBlocked,
+    onRequestPreviewWindow,
+  ]);
+
+  // Scrubber/source sync: if an attached window does not cover the playhead,
+  // open the covering window (do not leave UI at 0:00 against an EOF preview).
+  useEffect(() => {
+    if (!media || !onRequestPreviewWindow) return;
+    if (importPreparing || previewPreparing || previewBusy || previewBlocked) return;
+    if (!usesBoundedWindow || !managedPath) return;
+    const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
+    const sourceMs = clip
+      ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
+      : playhead;
+    if (previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS)) {
+      coverSyncKey.current = "";
+      return;
+    }
+    const aligned = alignPreviewWindowStart(sourceMs, sourceReviewDuration);
+    const key = `${project.projectId}:${media.mediaId}:${aligned}`;
+    if (coverSyncKey.current === key) return;
+    coverSyncKey.current = key;
+    schedulePreviewWindow(sourceMs);
+  }, [
+    media?.mediaId,
+    project.projectId,
+    usesBoundedWindow,
+    managedPath,
+    playhead,
+    previewWindowStartMs,
+    sourceReviewDuration,
     importPreparing,
     previewPreparing,
     previewBusy,
@@ -1961,8 +1997,12 @@ export function EditorBoard({
                           disabled={
                             findAiBusy ||
                             importPreparing ||
-                            previewBusy ||
-                            !readinessAllowsAiRequest(playbackReadiness)
+                            !sourceValidatedAllowsFindAi({
+                              probeComplete: !probeIncomplete,
+                              importPreparing,
+                              analysisUnavailable:
+                                playbackReadiness === "analysis_unavailable",
+                            })
                           }
                           title="Optional — Tippy never starts AI analysis automatically; Scout is never the silent default"
                           onClick={() => {
@@ -2763,8 +2803,12 @@ export function EditorBoard({
                     disabled={
                       findAiBusy ||
                       importPreparing ||
-                      previewBusy ||
-                      !readinessAllowsAiRequest(playbackReadiness)
+                      !sourceValidatedAllowsFindAi({
+                        probeComplete: !probeIncomplete,
+                        importPreparing,
+                        analysisUnavailable:
+                          playbackReadiness === "analysis_unavailable",
+                      })
                     }
                     onClick={() => {
                       if (findAiBusy) return;

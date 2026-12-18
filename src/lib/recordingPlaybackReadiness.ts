@@ -73,3 +73,20 @@ export function readinessAllowsAiRequest(
 ): boolean {
   return readiness === "ready_for_ai" || readiness === "playback_available";
 }
+
+/**
+ * Find AI admission after import+validation.
+ * Independent of playbackVerified / preparing_playback / preview windows.
+ * Guard authorize remains mandatory at the intelligence/canRun layer.
+ */
+export function sourceValidatedAllowsFindAi(input: {
+  probeComplete: boolean;
+  importPreparing: boolean;
+  analysisUnavailable?: boolean;
+}): boolean {
+  return (
+    input.probeComplete &&
+    !input.importPreparing &&
+    !Boolean(input.analysisUnavailable)
+  );
+}

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   readinessAllowsAiRequest,
   resolveRecordingPlaybackReadiness,
+  sourceValidatedAllowsFindAi,
 } from "./recordingPlaybackReadiness";
 
 const verified = { verified: true, failed: false, preparing: false };
@@ -46,5 +47,34 @@ describe("recordingPlaybackReadiness", () => {
       element: { verified: false, failed: true, preparing: false },
     });
     expect(readiness).toBe("playback_failed");
+  });
+
+  it("allows Find AI after source validation even while playback is still preparing", () => {
+    expect(
+      sourceValidatedAllowsFindAi({
+        probeComplete: true,
+        importPreparing: false,
+      }),
+    ).toBe(true);
+    expect(readinessAllowsAiRequest("preparing_playback")).toBe(false);
+    expect(
+      sourceValidatedAllowsFindAi({
+        probeComplete: true,
+        importPreparing: true,
+      }),
+    ).toBe(false);
+    expect(
+      sourceValidatedAllowsFindAi({
+        probeComplete: false,
+        importPreparing: false,
+      }),
+    ).toBe(false);
+    expect(
+      sourceValidatedAllowsFindAi({
+        probeComplete: true,
+        importPreparing: false,
+        analysisUnavailable: true,
+      }),
+    ).toBe(false);
   });
 });
