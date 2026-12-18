@@ -20,6 +20,7 @@ export const FRAME_SEQUENCE_SIMILARITY = 0.9;
 export const MOTION_SIMILARITY = 0.75;
 export const ALIGNED_FRAME_FLOOR = 0.8;
 export const MIN_ALIGN_OVERLAP = 4;
+export const MIN_ALIGN_COVERAGE = 0.5;
 export const EMBEDDING_SIMILARITY = 0.92;
 export const TITLE_SIMILARITY = 0.34;
 export const STATIC_MOTION = 0.08;
@@ -185,6 +186,21 @@ function gapMs(left: HighlightIdentityCandidate, right: HighlightIdentityCandida
   return 0;
 }
 
+const HEX_NIBBLE_BITS = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
+
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) {
+    return code - 48;
+  }
+  if (code >= 97 && code <= 102) {
+    return code - 87;
+  }
+  if (code >= 65 && code <= 70) {
+    return code - 55;
+  }
+  return -1;
+}
+
 function hammingRatio(left: string, right: string): number {
   if (!left || !right) {
     return 0;
@@ -192,18 +208,21 @@ function hammingRatio(left: string, right: string): number {
   if (left === right) {
     return 1;
   }
-  const hex = /^[0-9a-f]+$/i;
-  if (hex.test(left) && hex.test(right) && left.length === right.length) {
-    let bits = 0;
-    let diff = 0;
-    for (let i = 0; i < left.length; i += 1) {
-      const xor = Number.parseInt(left[i]!, 16) ^ Number.parseInt(right[i]!, 16);
-      bits += 4;
-      diff += xor.toString(2).replace(/0/g, "").length;
-    }
-    return bits ? 1 - diff / bits : 0;
+  if (left.length !== right.length) {
+    return 0;
   }
-  return left === right ? 1 : 0;
+  let bits = 0;
+  let diff = 0;
+  for (let i = 0; i < left.length; i += 1) {
+    const leftNibble = hexNibble(left.charCodeAt(i));
+    const rightNibble = hexNibble(right.charCodeAt(i));
+    if (leftNibble < 0 || rightNibble < 0) {
+      return 0;
+    }
+    bits += 4;
+    diff += HEX_NIBBLE_BITS[leftNibble ^ rightNibble]!;
+  }
+  return bits ? 1 - diff / bits : 0;
 }
 
 export function orderedSequenceSimilarity(
@@ -293,7 +312,7 @@ export function visualConflict(
   const leftFrames = visualSequence(left);
   const rightFrames = visualSequence(right);
   if (leftFrames?.length && rightFrames?.length) {
-    return bestSequenceSimilarity(leftFrames, rightFrames) < 0.55;
+    return orderedSequenceSimilarity(leftFrames, rightFrames) < 0.55;
   }
   const embeddings = embeddingSimilarity(left.visualEmbedding, right.visualEmbedding);
   if (left.visualEmbedding?.length && right.visualEmbedding?.length) {
@@ -426,11 +445,42 @@ function alignedSequenceSlices(
   };
 }
 
-function alignedOverlapHasMotion(
+function contextAgrees(
   left: string[],
   right: string[],
+  fromEnd: boolean,
 ): boolean {
-  return !staticSequence(left) || !staticSequence(right);
+  const length = Math.min(left.length, right.length);
+  if (!length) {
+    return false;
+  }
+  const leftContext = fromEnd ? left.slice(-length) : left.slice(0, length);
+  const rightContext = fromEnd ? right.slice(-length) : right.slice(0, length);
+  return orderedSequenceSimilarity(leftContext, rightContext) >= FRAME_SEQUENCE_SIMILARITY;
+}
+
+function staticOverlapSurroundingsAgree(
+  left: string[],
+  right: string[],
+  offset: number,
+  overlap: number,
+): boolean {
+  const leftStart = offset > 0 ? offset : 0;
+  const rightStart = offset < 0 ? -offset : 0;
+  const leftPrefix = left.slice(0, leftStart);
+  const rightPrefix = right.slice(0, rightStart);
+  const leftSuffix = left.slice(leftStart + overlap);
+  const rightSuffix = right.slice(rightStart + overlap);
+  if (leftPrefix.length && rightPrefix.length && !contextAgrees(leftPrefix, rightPrefix, true)) {
+    return false;
+  }
+  if (leftSuffix.length && rightSuffix.length && !contextAgrees(leftSuffix, rightSuffix, false)) {
+    return false;
+  }
+  return (
+    (leftPrefix.length > 0 && rightPrefix.length > 0) ||
+    (leftSuffix.length > 0 && rightSuffix.length > 0)
+  );
 }
 
 function alignedSequenceMatch(
@@ -449,14 +499,33 @@ function alignedSequenceMatch(
     if (!slices) {
       continue;
     }
-    const frames = orderedSequenceSimilarity(slices.left, slices.right);
-    const motion = motionSimilarity(slices.left, slices.right);
-    if (
-      frames >= FRAME_SEQUENCE_SIMILARITY &&
-      motion >= MOTION_SIMILARITY &&
-      minPairSimilarity(slices.left, slices.right) >= ALIGNED_FRAME_FLOOR &&
-      alignedOverlapHasMotion(slices.left, slices.right)
+    for (
+      let overlap = slices.left.length;
+      overlap >= MIN_ALIGN_OVERLAP;
+      overlap -= 1
     ) {
+      const coverage = overlap / Math.min(left.length, right.length);
+      if (coverage <= MIN_ALIGN_COVERAGE) {
+        break;
+      }
+      const leftSlice = slices.left.slice(0, overlap);
+      const rightSlice = slices.right.slice(0, overlap);
+      const frames = orderedSequenceSimilarity(leftSlice, rightSlice);
+      const motion = motionSimilarity(leftSlice, rightSlice);
+      if (
+        frames < FRAME_SEQUENCE_SIMILARITY ||
+        motion < MOTION_SIMILARITY ||
+        minPairSimilarity(leftSlice, rightSlice) < ALIGNED_FRAME_FLOOR
+      ) {
+        continue;
+      }
+      if (
+        staticSequence(leftSlice) &&
+        staticSequence(rightSlice) &&
+        !staticOverlapSurroundingsAgree(left, right, offset, overlap)
+      ) {
+        continue;
+      }
       return true;
     }
   }
@@ -478,25 +547,6 @@ function sequenceVisualMatch(
   return alignedSequenceMatch(left, right);
 }
 
-function bestSequenceSimilarity(
-  left: string[],
-  right: string[],
-): number {
-  let best = orderedSequenceSimilarity(left, right);
-  const maxOffset = Math.max(left.length, right.length) - MIN_ALIGN_OVERLAP;
-  for (let offset = -maxOffset; offset <= maxOffset; offset += 1) {
-    if (offset === 0) {
-      continue;
-    }
-    const slices = alignedSequenceSlices(left, right, offset);
-    if (!slices) {
-      continue;
-    }
-    best = Math.max(best, orderedSequenceSimilarity(slices.left, slices.right));
-  }
-  return best;
-}
-
 function orderedMotionMatch(
   left: HighlightIdentityCandidate,
   right: HighlightIdentityCandidate,
@@ -513,11 +563,11 @@ function orderedMotionMatch(
 }
 
 function contentEvidence(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): DuplicateReason | null {
-  if (visualConflict(left, right)) {
-    return null;
-  }
   if (orderedMotionMatch(left, right)) {
     return "ordered-frame-sequence";
+  }
+  if (visualConflict(left, right)) {
+    return null;
   }
   const frames = orderedSequenceSimilarity(visualSequence(left), visualSequence(right));
   const speech = transcriptSimilarity(left, right);
@@ -612,11 +662,14 @@ export function matchHighlightIdentity(
     if (!canMatchDistantFootage(left) || !canMatchDistantFootage(right)) {
       return { duplicate: false, reason: null };
     }
-    if (visualConflict(left, right) || distinctCreatorEvents(left, right)) {
+    if (distinctCreatorEvents(left, right)) {
       return { duplicate: false, reason: null };
     }
     if (orderedMotionMatch(left, right)) {
       return { duplicate: true, reason: "repeated-footage" };
+    }
+    if (visualConflict(left, right)) {
+      return { duplicate: false, reason: null };
     }
     const embeddings = embeddingSimilarity(left.visualEmbedding, right.visualEmbedding);
     const frames = orderedSequenceSimilarity(visualSequence(left), visualSequence(right));

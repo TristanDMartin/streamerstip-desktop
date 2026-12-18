@@ -1,5 +1,6 @@
 import type { LibraryItem } from "../types";
 import {
+  CROSS_WINDOW_GAP_MS,
   candidateFromLibraryItem,
   remapDuplicateLibraryExports,
   representativeScore,
@@ -86,6 +87,32 @@ function sourceKey(path: string | null | undefined): string {
   return (path ?? "").replace(/\\/g, "/").toLowerCase();
 }
 
+function gapSec(
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+): number {
+  if (aEnd <= bStart) {
+    return bStart - aEnd;
+  }
+  if (bEnd <= aStart) {
+    return aStart - bEnd;
+  }
+  return 0;
+}
+
+function hasFrameEvidence(item: LibraryItem): boolean {
+  const timeline = item.encounter?.evidenceTimeline;
+  if (!timeline?.length) {
+    return false;
+  }
+  return timeline.some(
+    (point) =>
+      /frame|hash|embed|visual/i.test(point.kind) && point.text.trim().length > 1,
+  );
+}
+
 function sameCanonicalMoment(left: LibraryItem, right: LibraryItem): boolean {
   const a = left.encounter;
   const b = right.encounter;
@@ -107,6 +134,13 @@ function sameCanonicalMoment(left: LibraryItem, right: LibraryItem): boolean {
       return false;
     }
     return sameMoment(left, right);
+  }
+  if (
+    gapSec(a.startSec, a.endSec, b.startSec, b.endSec) >
+      CROSS_WINDOW_GAP_MS / 1000 &&
+    (!hasFrameEvidence(left) || !hasFrameEvidence(right))
+  ) {
+    return false;
   }
   return sameLibraryHighlight(left, right);
 }
@@ -159,9 +193,16 @@ export function reportDuplicateHighlightOrigins(items: LibraryItem[]): Duplicate
   for (const sourceItems of groupBySource(encounters)) {
     for (const item of sourceItems) {
       if (seen.has(item.id)) continue;
-      const group = sourceItems.filter((other) => other.id === item.id || sameCanonicalMoment(item, other));
+      const group: LibraryItem[] = [item];
+      for (const other of sourceItems) {
+        if (other.id !== item.id && sameCanonicalMoment(item, other)) {
+          group.push(other);
+        }
+      }
       if (group.length < 2) continue;
-      group.forEach((entry) => seen.add(entry.id));
+      for (const entry of group) {
+        seen.add(entry.id);
+      }
       const canonical = [...group].sort((left, right) => rank(right) - rank(left))[0];
       reports.push({
         canonicalId: canonical.id,

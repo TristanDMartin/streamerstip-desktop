@@ -12,6 +12,7 @@ import {
   consolidateProjectMoments,
   matchHighlightIdentity,
   momentsNeedingDeepEvidence,
+  visualConflict,
   selectStrongestRepresentative,
   type HighlightIdentityCandidate,
 } from "./highlightIdentity";
@@ -1362,6 +1363,129 @@ describe("highlight identity duplicate prevention", () => {
       }),
     );
     expect(match.duplicate).toBe(false);
+  });
+
+  it("consolidates a phase-shifted copy whose overlap is a near-static hold", () => {
+    const hold = [
+      "aaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaab",
+      "aaaaaaaaaaaaaaac",
+      "aaaaaaaaaaaaaaad",
+      "aaaaaaaaaaaaaaae",
+    ];
+    const surround = [
+      "3030303030303030",
+      "4040404040404040",
+    ];
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-hold-phase-a",
+        startMs: 58_200,
+        endMs: 68_200,
+        title: "Lantern hold",
+        transcript: "",
+        frameHashes: [
+          "1010101010101010",
+          "2020202020202020",
+          ...hold,
+          ...surround,
+        ],
+      }),
+      candidate({
+        id: "unseen-hold-phase-b",
+        startMs: 744_600,
+        endMs: 754_600,
+        title: "Lantern hold",
+        transcript: "",
+        frameHashes: [
+          ...hold,
+          ...surround,
+          "5050505050505050",
+          "6060606060606060",
+        ],
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "repeated-footage" });
+  });
+
+  it("keeps clips separate when only a near-static hold is shared", () => {
+    const hold = [
+      "bbbbbbbbbbbbbbbb",
+      "bbbbbbbbbbbbbbbc",
+      "bbbbbbbbbbbbbbbd",
+      "bbbbbbbbbbbbbbbe",
+      "bbbbbbbbbbbbbbbf",
+    ];
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "unseen-hold-only-a",
+        startMs: 63_100,
+        endMs: 73_100,
+        title: "Relic pause",
+        transcript: "",
+        frameHashes: [
+          "0101010101010101",
+          "1212121212121212",
+          ...hold,
+          "2323232323232323",
+        ],
+      }),
+      candidate({
+        id: "unseen-hold-only-b",
+        startMs: 801_400,
+        endMs: 811_400,
+        title: "Relic pause",
+        transcript: "",
+        frameHashes: [
+          "3434343434343434",
+          "4545454545454545",
+          ...hold,
+          "5656565656565656",
+        ],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("keeps a short similar slice from clearing a visual conflict", () => {
+    const slice = [
+      "cccccccccccccccc",
+      "dddddddddddddddd",
+      "eeeeeeeeeeeeeeee",
+      "ffffffffffffffff",
+    ];
+    const left = candidate({
+      id: "unseen-slice-a",
+      startMs: 17_250,
+      endMs: 27_250,
+      title: "Bridge exit",
+      transcript: "",
+      frameHashes: [
+        "1111111111111111",
+        "2222222222222222",
+        "3333333333333333",
+        ...slice,
+        "4444444444444444",
+        "1212121212121212",
+      ],
+    });
+    const right = candidate({
+      id: "unseen-slice-b",
+      startMs: 902_750,
+      endMs: 912_750,
+      title: "Bridge exit",
+      transcript: "",
+      frameHashes: [
+        ...slice,
+        "5555555555555555",
+        "6666666666666666",
+        "7777777777777777",
+        "8888888888888888",
+        "3434343434343434",
+      ],
+    });
+    expect(visualConflict(left, right)).toBe(true);
+    expect(matchHighlightIdentity(left, right).duplicate).toBe(false);
   });
 
   it("consolidates overlapping unseen footage with slightly different boundaries", () => {
