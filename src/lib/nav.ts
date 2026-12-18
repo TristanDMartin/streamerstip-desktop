@@ -45,7 +45,7 @@ export const FOUNDER_NAV: readonly FounderNavItem[] = [
   { id: "projects", label: "Projects", testId: "projects", target: { kind: "projects" } },
   { id: "capture", label: "StreamReady", testId: "streamready", target: { kind: "capture" } },
   { id: "library", label: "Media Library", testId: "library", target: { kind: "library", filter: "all" } },
-  { id: "ai-highlights", label: "AI Highlights", testId: "ai-highlights", target: { kind: "highlights" } },
+  { id: "ai-highlights", label: "Highlights", testId: "ai-highlights", target: { kind: "highlights" } },
   { id: "planner", label: "Planner", testId: "planner", target: { kind: "planner" } },
   { id: "review", label: "Approvals", testId: "approvals", target: { kind: "review" } },
   { id: "tippy-ai", label: "Ask Tippy", testId: "ask-tippy", target: { kind: "tippy" } },
@@ -81,15 +81,14 @@ export const FOUNDER_NAV: readonly FounderNavItem[] = [
   },
 ] as const;
 
-/** V1 clipping-first primary sidebar (hide Projects, Planner, Approvals, Ask Tippy). */
+/** Phase 3.0 primary sidebar. Planner, Approvals, Recordings, Twitch, and Live Clips stay off the rail. */
 const SHELL_PRIMARY_ORDER = [
   "overview",
-  "recordings",
+  "projects",
   "ai-highlights",
-  "twitch-clips",
-  "live-clips",
-  "library",
   "capture",
+  "library",
+  "tippy-ai",
 ] as const;
 
 export const SHELL_NAV: readonly FounderNavItem[] = SHELL_PRIMARY_ORDER.map(

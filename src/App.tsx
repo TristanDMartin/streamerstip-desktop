@@ -75,9 +75,18 @@ import {
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
+import { ResultsGalleryView } from "./views/ResultsGalleryView";
+import { shouldAutoOpenResultsGallery } from "./lib/resultsGallery";
 import { EmptyDestinationView } from "./views/EmptyDestinationView";
 import { ApprovalsView } from "./views/ApprovalsView";
-// HomeView dashboard superseded: Home opens EditClipView studio workspace.
+import { HomeView } from "./views/HomeView";
+import { AskTippyView } from "./views/AskTippyView";
+import { HighlightsEmptyView } from "./views/HighlightsEmptyView";
+import {
+  SHOW_ADVANCED_EDITOR,
+  SHOW_PERSISTENT_CHAT_RAIL,
+  SHOW_PLANNER_NAV,
+} from "./lib/v1ClippingSurface";
 import { LibraryView } from "./views/LibraryView";
 import { NewProjectView, type NewProjectPhase } from "./views/NewProjectView";
 import { OnboardingOverlay } from "./views/OnboardingOverlay";
@@ -96,6 +105,7 @@ type Route =
   | { name: "project"; projectId: string }
   | { name: "capture" }
   | { name: "highlights" }
+  | { name: "results-gallery"; projectId: string }
   | { name: "review" }
   | { name: "planner" }
   | { name: "edit-clip" }
@@ -217,6 +227,11 @@ export function App() {
                 setError(err instanceof Error ? err.message : String(err));
               });
             }
+            if (current.name === "results-gallery") {
+              void refreshOpenProject(current.projectId).catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : String(err));
+              });
+            }
             // ED-017: Home/edit-clip studio must refresh while probe/preview jobs complete.
             if (
               (current.name === "home" || current.name === "edit-clip") &&
@@ -245,6 +260,23 @@ export function App() {
   }, [project?.projectId]);
 
   useEffect(() => {
+    if (route.name !== "highlights" || project) {
+      return;
+    }
+    const lastProjectId = readLastProjectId();
+    if (!lastProjectId) {
+      return;
+    }
+    void openProject(lastProjectId)
+      .then((opened) => {
+        setProject(opened);
+      })
+      .catch(() => {
+        clearLastProjectId();
+      });
+  }, [route.name, project]);
+
+  useEffect(() => {
     const active = jobs.some((job) => {
       const state = job.state;
       return (
@@ -269,6 +301,9 @@ export function App() {
       if (current.name === "new-project" && current.projectId) {
         void refreshOpenProject(current.projectId);
       }
+      if (current.name === "results-gallery") {
+        void refreshOpenProject(current.projectId);
+      }
       if (
         (current.name === "home" || current.name === "edit-clip") &&
         projectIdRef.current
@@ -285,7 +320,10 @@ export function App() {
       const opened = await openProject(projectId);
       setProject(opened);
       writeLastProjectId(opened.projectId);
-      // MED-001 / ED-006: Library + Projects open land in Home studio (bounded preview path).
+      if (opened.moments.length > 0) {
+        setRoute({ name: "results-gallery", projectId: opened.projectId });
+        return;
+      }
       setRoute({ name: "home" });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -309,19 +347,16 @@ export function App() {
       const allComplete =
         opened.jobs.length > 0 && opened.jobs.every((job) => job.state === "completed");
       const mediaOnly = opened.moments.length === 0 && isMediaOnlyImportJobSet(opened.jobs);
-      if (hasPausedOrActive && mediaOnly) {
-        // Media-only import progress belongs in the main editor workspace.
-        setRoute({ name: "home" });
-      } else if (hasPausedOrActive) {
+      if (hasPausedOrActive) {
         setRoute({ name: "new-project", phase: "processing", projectId: existingId });
       } else if (allComplete && mediaOnly) {
         setRoute({ name: "home" });
       } else if (allComplete && opened.moments.length > 0) {
-        setRoute({ name: "new-project", phase: "complete", projectId: existingId });
+        setRoute({ name: "results-gallery", projectId: existingId });
       } else {
         setRoute(
           opened.moments.length > 0
-            ? { name: "project", projectId: existingId }
+            ? { name: "results-gallery", projectId: existingId }
             : { name: "home" },
         );
       }
@@ -332,7 +367,6 @@ export function App() {
     const created = await createProject(fileName);
     const imported = await importVideo(created.projectId, path);
     setProject(imported);
-    // Media-only import: open the studio immediately; progress + preview stay in-editor.
     setRoute({ name: "home" });
     await refreshWorkspace();
   }
@@ -374,6 +408,15 @@ export function App() {
         setRoute({ name: "home" });
         return;
       }
+      if (
+        shouldAutoOpenResultsGallery({
+          momentsCount: project.moments.length,
+          analysisComplete: true,
+        })
+      ) {
+        setRoute({ name: "results-gallery", projectId: project.projectId });
+        return;
+      }
       setRoute({ name: "new-project", phase: "complete", projectId: project.projectId });
     }
   }, [route, project, jobs]);
@@ -383,10 +426,12 @@ export function App() {
       if (detail === "home") setRoute({ name: "home" });
       if (detail === "projects") setRoute({ name: "projects" });
       if (detail === "capture") setRoute({ name: "capture" });
-      if (detail === "highlights") setRoute({ name: "highlights" });
+      if (detail === "highlights") {
+        setRoute({ name: "highlights" });
+      }
       if (detail === "review") setRoute({ name: "review" });
-      if (detail === "planner") setRoute({ name: "planner" });
-      if (detail === "edit-clip") setRoute({ name: "edit-clip" });
+      if (detail === "planner" && SHOW_PLANNER_NAV) setRoute({ name: "planner" });
+      if (detail === "edit-clip" && SHOW_ADVANCED_EDITOR) setRoute({ name: "edit-clip" });
       if (detail === "settings") setRoute({ name: "settings" });
       if (detail === "tippy") setRoute({ name: "tippy" });
       if (detail === "new-project") setRoute({ name: "new-project", phase: "setup" });
@@ -509,6 +554,31 @@ export function App() {
     };
   }, [refreshOpenProject, refreshWorkspace]);
 
+  async function handleFindHighlights() {
+    if (!project) {
+      handleNewProject("import");
+      return;
+    }
+    const media = project.media[project.media.length - 1];
+    if (!media) {
+      setError("No imported recording is available to analyze.");
+      return;
+    }
+    setError(null);
+    try {
+      const next = await startMediaAnalysis(project.projectId, media.mediaId);
+      setProject(next);
+      setRoute({
+        name: "new-project",
+        phase: "processing",
+        projectId: project.projectId,
+      });
+      await refreshWorkspace();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleImport() {
     if (!project) {
       return;
@@ -603,13 +673,19 @@ export function App() {
       route.name === "project" ||
       route.name === "edit-clip" ||
       route.name === "new-project" ||
-      route.name === "library");
-  const showStudioWorkspace = route.name === "home" || route.name === "edit-clip";
+      route.name === "library" ||
+      route.name === "results-gallery" ||
+      route.name === "highlights");
+  const showStudioWorkspace =
+    SHOW_ADVANCED_EDITOR && (route.name === "home" || route.name === "edit-clip");
 
   return (
     <>
       <div className="app-atmosphere" aria-hidden="true" />
-      <div className={navCollapsed ? "app-shell tippy-studio-shell nav-collapsed" : "app-shell tippy-studio-shell"}>
+      <div
+        className={navCollapsed ? "app-shell tippy-studio-shell nav-collapsed" : "app-shell tippy-studio-shell"}
+        data-persistent-chat-rail={SHOW_PERSISTENT_CHAT_RAIL ? "on" : "off"}
+      >
         <header className="topbar studio-topbar">
           <div className="brand-lockup">
             <img
@@ -757,12 +833,12 @@ export function App() {
               const Icon = NAV_ICONS[item.id as keyof typeof NAV_ICONS] ?? IconLibrary;
               const target = item.target;
               const active =
-                (item.id === "overview" && (route.name === "home" || route.name === "edit-clip")) ||
-                (item.id === "recordings" &&
-                  route.name === "library" &&
-                  route.filter === "recordings") ||
+                (item.id === "overview" && route.name === "home") ||
+                (item.id === "projects" && route.name === "projects") ||
+                (item.id === "tippy-ai" && route.name === "tippy") ||
                 (item.id === "capture" && route.name === "capture") ||
-                (item.id === "ai-highlights" && route.name === "highlights") ||
+                (item.id === "ai-highlights" &&
+                  (route.name === "highlights" || route.name === "results-gallery")) ||
                 (target.kind === "placeholder" &&
                   route.name === "placeholder" &&
                   route.id === target.id) ||
@@ -780,9 +856,17 @@ export function App() {
                     if (target.kind === "home") setRoute({ name: "home" });
                     if (target.kind === "projects") setRoute({ name: "projects" });
                     if (target.kind === "capture") setRoute({ name: "capture" });
-                    if (target.kind === "highlights") setRoute({ name: "highlights" });
+                    if (target.kind === "highlights") {
+                      if (project?.moments.length) {
+                        setRoute({ name: "results-gallery", projectId: project.projectId });
+                      } else {
+                        setRoute({ name: "highlights" });
+                      }
+                    }
                     if (target.kind === "review") setRoute({ name: "review" });
-                    if (target.kind === "planner") setRoute({ name: "planner" });
+                    if (target.kind === "planner" && SHOW_PLANNER_NAV) {
+                      setRoute({ name: "planner" });
+                    }
                     if (target.kind === "settings") setRoute({ name: "settings" });
                     if (target.kind === "tippy") setRoute({ name: "tippy" });
                     if (target.kind === "library") {
@@ -848,7 +932,13 @@ export function App() {
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
               onAskTippy={() => setRoute({ name: "tippy" })}
-              onReviewHighlights={() => setRoute({ name: "highlights" })}
+              onReviewHighlights={() => {
+                if (project?.moments.length) {
+                  setRoute({ name: "results-gallery", projectId: project.projectId });
+                  return;
+                }
+                setRoute({ name: "highlights" });
+              }}
             />
             <button
               type="button"
@@ -876,26 +966,37 @@ export function App() {
         </nav>
         <main className="main">
           {error ? <p className="banner">{error}</p> : null}
-          {route.name === "tippy" ? (
-            <section className="workspace" data-testid="ask-tippy-board">
-              <div className="panel empty-destination">
-                <p className="eyebrow">Ask Tippy</p>
-                <h1>Creative assistance</h1>
-                <p className="lede">
-                  Tippy stays available from the Activity Center. Open Home to edit, or start a New Project to import a recording.
-                </p>
-                <div className="new-project-actions">
-                  <button type="button" className="primary" onClick={() => setRoute({ name: "home" })}>
-                    Open Home
-                  </button>
-                  <button type="button" className="ghost" onClick={() => handleNewProject()}>
-                    New Project
-                  </button>
-                </div>
-              </div>
-            </section>
+          {route.name === "home" ? (
+            <HomeView
+              projects={projects}
+              jobs={jobs}
+              guard={tippyGuard.snapshot}
+              onOpen={(id) => void handleOpen(id)}
+              onOpenProjects={() => setRoute({ name: "projects" })}
+              onOpenApprovals={() => setRoute({ name: "highlights" })}
+              onOpenStreamReady={() => setRoute({ name: "capture" })}
+              onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onAskTippy={() => setRoute({ name: "tippy" })}
+              onNewProject={() => handleNewProject()}
+              onImportVideo={() => handleNewProject("import")}
+              onConnectObs={() => setRoute({ name: "capture" })}
+              onOpenGuard={() => setRoute({ name: "settings" })}
+              onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
+              onFindHighlights={
+                project && project.media.length > 0 && project.moments.length === 0
+                  ? () => void handleFindHighlights()
+                  : undefined
+              }
+            />
           ) : null}
-          {route.name === "planner" ? <PlannerView /> : null}
+          {route.name === "tippy" ? (
+            <AskTippyView
+              onOpenHome={() => setRoute({ name: "home" })}
+              onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onNewProject={() => handleNewProject()}
+            />
+          ) : null}
+          {route.name === "planner" && SHOW_PLANNER_NAV ? <PlannerView /> : null}
           {route.name === "capture" ? (
             <CaptureView
               deviceId={meta?.account.ownerId ?? "this-pc"}
@@ -913,17 +1014,20 @@ export function App() {
               onOpen={(id) => void handleOpen(id)}
             />
           ) : null}
-          {(route.name === "highlights" || route.name === "review") && (() => {
-            const openHighlight = async (itemId: string, version: string | null) => {
-              const opened = await projectFromHighlight(itemId, version);
-              setProject(opened);
-              setRoute({ name: "home" });
-              await refreshWorkspace();
-            };
-            return route.name === "review"
-              ? <ApprovalsView onOpenHighlight={openHighlight} />
-              : <LibraryView highlights onOpenHighlight={openHighlight} />;
-          })()}
+          {route.name === "review" ? (
+            <ApprovalsView
+              onOpenHighlight={async (itemId, version) => {
+                const opened = await projectFromHighlight(itemId, version);
+                setProject(opened);
+                setRoute(
+                  opened.moments.length > 0
+                    ? { name: "results-gallery", projectId: opened.projectId }
+                    : { name: "highlights" },
+                );
+                await refreshWorkspace();
+              }}
+            />
+          ) : null}
           {route.name === "library" ? (
             <LibraryView
               projectId={project?.projectId ?? null}
@@ -932,7 +1036,11 @@ export function App() {
               onOpenHighlight={async (itemId, version) => {
                 const opened = await projectFromHighlight(itemId, version);
                 setProject(opened);
-                setRoute({ name: "home" });
+                setRoute(
+                  opened.moments.length > 0
+                    ? { name: "results-gallery", projectId: opened.projectId }
+                    : { name: "highlights" },
+                );
                 await refreshWorkspace();
               }}
               onOpenProject={(id) => void handleOpen(id)}
@@ -1128,7 +1236,13 @@ export function App() {
                 setProject(next);
                 await refreshWorkspace();
               }}
-              onOpenHighlights={() => setRoute({ name: "highlights" })}
+              onOpenHighlights={() => {
+                if (project?.moments.length) {
+                  setRoute({ name: "results-gallery", projectId: project.projectId });
+                  return;
+                }
+                setRoute({ name: "highlights" });
+              }}
               onFindAiHighlights={async () => {
                 if (!project) return;
                 const media = project.media[project.media.length - 1];
@@ -1146,10 +1260,9 @@ export function App() {
               }}
               onOpenProject={() => {
                 if (!project) return;
-                // AI/clip-ready → project review surface; media-only fallback → studio.
                 setRoute(
                   project.moments.length > 0
-                    ? { name: "project", projectId: project.projectId }
+                    ? { name: "results-gallery", projectId: project.projectId }
                     : { name: "home" },
                 );
               }}
@@ -1157,6 +1270,44 @@ export function App() {
               onOpenApprovals={() => setRoute({ name: "review" })}
               onConnectObs={() => setRoute({ name: "capture" })}
               onSelectProject={(projectId) => void openProcessingProject(projectId, "processing")}
+            />
+          ) : null}
+          {(route.name === "results-gallery" || route.name === "highlights") &&
+          project &&
+          project.moments.length > 0 ? (
+            <ResultsGalleryView
+              project={project}
+              previewOrigin={meta?.previewOrigin ?? ""}
+              dataDir={meta?.dataDir ?? ""}
+              engineIdentity={meta?.engineIdentity ?? null}
+              onRequestPreviewWindow={async (mediaId, startMs, prefetch) => {
+                const next = await requestPreviewWindow(
+                  project.projectId,
+                  mediaId,
+                  startMs,
+                  prefetch,
+                );
+                setProject(next);
+                await refreshWorkspace();
+              }}
+              onExportAssembly={async (orientation, settings, previewOnly) => {
+                const next = await exportAssembly(
+                  project.projectId,
+                  orientation,
+                  settings,
+                  previewOnly,
+                );
+                await refreshOpenProject(project.projectId);
+                await refreshWorkspace();
+                return next;
+              }}
+            />
+          ) : null}
+          {(route.name === "results-gallery" || route.name === "highlights") &&
+          !(project && project.moments.length > 0) ? (
+            <HighlightsEmptyView
+              onNewProject={() => handleNewProject()}
+              onOpenProjects={() => setRoute({ name: "projects" })}
             />
           ) : null}
           {route.name === "project" && project ? (

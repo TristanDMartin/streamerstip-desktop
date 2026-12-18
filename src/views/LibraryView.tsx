@@ -34,7 +34,7 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
-import { resolveScannerExportLayout } from "../lib/generateComposition";
+import { resolvePortraitLayout } from "../lib/generateComposition";
 import {
   ASPECT_FILTERS,
   canMoveFolder,
@@ -901,11 +901,12 @@ function LibraryCard({
   const [versionId, setVersionId] = useState("");
   const [exporting, setExporting] = useState(false);
   const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">(
-    () => resolveScannerExportLayout({
-      orientation: "vertical",
-      layout: "full",
-      webcamGeometry: item.webcamGeometry,
-    }) as "full" | "balanced" | "floating" | "gameplay",
+    () =>
+      resolvePortraitLayout({
+        requested: null,
+        facecam: item.webcamGeometry?.crop,
+        geometry: item.webcamGeometry,
+      }),
   );
   const [region, setRegion] = useState(item.webcamGeometry?.crop ?? "");
   const [captions, setCaptions] = useState(true);
@@ -913,15 +914,18 @@ function LibraryCard({
     setExporting(true);
     try {
       const stored = item.webcamGeometry?.crop ?? "";
+      const crop = region.trim() || stored;
       await onExport({
         orientation,
-        layout: resolveScannerExportLayout({
-          orientation,
-          layout,
-          facecam: region.trim() || stored,
-          webcamGeometry: item.webcamGeometry,
-        }) as "full" | "balanced" | "floating" | "gameplay",
-        region: region.trim() || stored,
+        layout:
+          orientation === "horizontal"
+            ? "full"
+            : resolvePortraitLayout({
+                requested: layout,
+                facecam: crop,
+                geometry: item.webcamGeometry,
+              }),
+        region: crop,
         captions,
         version: versionId && versionId !== "evidence" ? versionId : null,
       });

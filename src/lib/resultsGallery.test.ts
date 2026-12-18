@@ -1,0 +1,407 @@
+import { describe, expect, it } from "vitest";
+
+import type { MediaAsset, Moment, Project } from "../types";
+import {
+  GALLERY_ACTIVE_PLAYER_CAP,
+  GALLERY_PAGE_SIZE,
+  GALLERY_PREVIEW_CACHE_CAP,
+  applyGalleryDecision,
+  applyGalleryWebcamLayout,
+  boundGalleryPreviewCache,
+  countActiveGalleryPlayers,
+  createGalleryPreviewCache,
+  defaultCardEdit,
+  defaultGalleryComposition,
+  galleryBatchExportIds,
+  galleryCaptionFrame,
+  galleryCardsFromProject,
+  galleryExportLayout,
+  libraryDecisionForGallery,
+  libraryItemIdForMoment,
+  lookupGalleryPreviewCache,
+  momentGalleryQueue,
+  paginateGalleryCards,
+  persistGalleryEdit,
+  readGalleryState,
+  resolveGalleryPlayback,
+  shouldAutoOpenResultsGallery,
+  swipeDecisionFromDelta,
+  undoGalleryDecision,
+  visibleGalleryCards,
+  writeGalleryState,
+} from "./resultsGallery";
+
+function memoryStorage(): Storage {
+  const data = new Map<string, string>();
+  return {
+    get length() {
+      return data.size;
+    },
+    clear: () => data.clear(),
+    getItem: (key) => data.get(key) ?? null,
+    key: (index) => [...data.keys()][index] ?? null,
+    removeItem: (key) => {
+      data.delete(key);
+    },
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+  };
+}
+
+function media(partial: Partial<MediaAsset> = {}): MediaAsset {
+  return {
+    mediaId: "media_1",
+    originalPath: "C:\\data\\clip.mp4",
+    fileName: "clip.mp4",
+    proxyPath: null,
+    audioPath: null,
+    thumbnailPath: null,
+    previewPath: null,
+    waveform: [],
+    probe: {
+      durationMs: 120_000,
+      width: 1920,
+      height: 1080,
+      frameRate: 60,
+      videoCodec: "h264",
+      audioCodec: "aac",
+      sizeBytes: 12_000_000,
+    },
+    importedAt: "2026-12-18T00:00:00.000Z",
+    sourceBytes: 12_000_000,
+    scenes: [],
+    silences: [],
+    webcamGeometry: {
+      crop: "78,8,18,24",
+      shape: "circular",
+      corner: "top-right",
+      confidence: "high",
+      source: "detected",
+    },
+    ...partial,
+  };
+}
+
+function moment(partial: Partial<Moment> & Pick<Moment, "momentId" | "category">): Moment {
+  return {
+    mediaId: "media_1",
+    startMs: 1000,
+    endMs: 8000,
+    usableMs: 7000,
+    quote: "Shield hold",
+    explanation: "Payoff after the wait",
+    previewPath: null,
+    scores: {
+      hookStrength: 0.8,
+      emotion: 0.7,
+      clarity: 0.8,
+      payoff: 0.9,
+      pacing: 0.6,
+      standaloneContext: 0.8,
+    },
+    ...partial,
+  };
+}
+
+function project(moments: Moment[], assets: MediaAsset[] = [media()]): Project {
+  return {
+    schemaVersion: 1,
+    projectId: "proj_gallery",
+    name: "Gallery fixture",
+    ownerId: "owner",
+    createdAt: "2026-12-18T00:00:00.000Z",
+    updatedAt: "2026-12-18T00:00:00.000Z",
+    media: assets,
+    sequences: [],
+    transcript: {
+      mediaId: "media_1",
+      segments: [
+        {
+          segmentId: "s1",
+          startMs: 1000,
+          endMs: 4000,
+          text: "wait what",
+          speaker: null,
+          profanity: false,
+          words: [
+            { startMs: 1000, endMs: 1800, text: "wait" },
+            { startMs: 1800, endMs: 2600, text: "what" },
+          ],
+        },
+      ],
+    },
+    moments,
+    jobs: [],
+    actions: [],
+    exports: [],
+    brandProfile: {},
+    tippyContext: { privacyMode: "local_first", versions: [] },
+  };
+}
+
+describe("results gallery queues", () => {
+  it("opens automatically only after analysis produced moments", () => {
+    expect(shouldAutoOpenResultsGallery({ momentsCount: 3, analysisComplete: true })).toBe(true);
+    expect(shouldAutoOpenResultsGallery({ momentsCount: 0, analysisComplete: true })).toBe(false);
+    expect(shouldAutoOpenResultsGallery({ momentsCount: 3, analysisComplete: false })).toBe(false);
+  });
+
+  it("keeps Recommended as the primary queue and Needs Review separate", () => {
+    expect(momentGalleryQueue({ category: "Recommended" })).toBe("recommended");
+    expect(momentGalleryQueue({ category: "Needs Review" })).toBe("needs-review");
+    const cards = galleryCardsFromProject(
+      project([
+        moment({ momentId: "enc_a", category: "Recommended", quote: "Clutch" }),
+        moment({ momentId: "enc_b", category: "Needs Review", quote: "Maybe" }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(visibleGalleryCards(cards, "recommended").map((card) => card.momentId)).toEqual(["enc_a"]);
+    expect(visibleGalleryCards(cards, "needs-review").map((card) => card.momentId)).toEqual(["enc_b"]);
+  });
+
+  it("maps scanner moments onto library encounter ids", () => {
+    expect(libraryItemIdForMoment("enc_job-1-lf-visual-11000")).toBe(
+      "encounter:job-1-lf-visual-11000",
+    );
+    expect(libraryItemIdForMoment("scout_1")).toBeNull();
+  });
+});
+
+describe("results gallery review persistence", () => {
+  it("persists approve, pass, and undo across restart", () => {
+    const storage = memoryStorage();
+    let state = readGalleryState("proj_gallery", storage);
+    state = applyGalleryDecision(state, "enc_a", "approved");
+    state = applyGalleryDecision(state, "enc_b", "passed");
+    writeGalleryState("proj_gallery", state, storage);
+    const restored = readGalleryState("proj_gallery", storage);
+    expect(restored.decisions).toEqual({ enc_a: "approved", enc_b: "passed" });
+    const cards = galleryCardsFromProject(
+      project([
+        moment({ momentId: "enc_a", category: "Recommended" }),
+        moment({ momentId: "enc_b", category: "Recommended" }),
+      ]),
+      restored,
+    );
+    expect(visibleGalleryCards(cards, "recommended").map((card) => card.momentId)).toEqual(["enc_a"]);
+    expect(visibleGalleryCards(cards, "passed").map((card) => card.momentId)).toEqual(["enc_b"]);
+    const undone = undoGalleryDecision(restored);
+    expect(undone.decisions).toEqual({ enc_a: "approved" });
+    expect(libraryDecisionForGallery("passed")).toBe("rejected");
+    expect(libraryDecisionForGallery(null)).toBeNull();
+  });
+
+  it("maps swipe right to approve and swipe left to pass", () => {
+    expect(swipeDecisionFromDelta(90)).toBe("approved");
+    expect(swipeDecisionFromDelta(-90)).toBe("passed");
+    expect(swipeDecisionFromDelta(10)).toBeNull();
+  });
+});
+
+describe("results gallery composition and playback bounds", () => {
+  it("defaults vertical preview to accepted Floating Webcam when geometry exists", () => {
+    const composition = defaultGalleryComposition(media());
+    expect(composition.layout).toBe("floating");
+    expect(composition.facecam).toBe("78,8,18,24");
+    expect(composition.cameraShape).toBe("circular");
+  });
+
+  it("falls back to Gameplay Only when webcam geometry is missing", () => {
+    const composition = defaultGalleryComposition(media({ webcamGeometry: null }));
+    expect(composition.layout).toBe("gameplay");
+  });
+
+  it("falls back to Gameplay Only when stored webcam confidence is unreliable", () => {
+    const composition = defaultGalleryComposition(
+      media({
+        webcamGeometry: {
+          crop: "78,8,18,24",
+          shape: "circular",
+          corner: "top-right",
+          confidence: "low",
+          source: "detected",
+        },
+      }),
+    );
+    expect(composition.layout).toBe("gameplay");
+  });
+
+  it("applies captions from existing sourceWords", () => {
+    const frame = galleryCaptionFrame({
+      segments: project([]).transcript.segments,
+      startMs: 1000,
+      endMs: 8000,
+      timeMs: 1200,
+      captionsEnabled: true,
+      fallbackText: "Shield hold",
+    });
+    expect(frame?.activeWord).toBe("wait");
+    expect(
+      galleryCaptionFrame({
+        segments: project([]).transcript.segments,
+        startMs: 1000,
+        endMs: 8000,
+        timeMs: 1200,
+        captionsEnabled: false,
+        fallbackText: "Shield hold",
+      }),
+    ).toBeNull();
+  });
+
+  it("uses loopback playback and one active player with a bounded preview cache", () => {
+    const playback = resolveGalleryPlayback({
+      media: media(),
+      startMs: 1000,
+      endMs: 8000,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    expect(playback.src).toContain("/v/");
+    expect(playback.range).toEqual({ startSec: 1, endSec: 8 });
+    expect(GALLERY_ACTIVE_PLAYER_CAP).toBe(1);
+    expect(countActiveGalleryPlayers(["enc_a"])).toBe(1);
+    expect(countActiveGalleryPlayers(["enc_a", "enc_a"])).toBe(1);
+    let cache = createGalleryPreviewCache();
+    cache = boundGalleryPreviewCache(cache, 0, "win-0.mp4", 1);
+    cache = boundGalleryPreviewCache(cache, 30_000, "win-1.mp4", 2);
+    cache = boundGalleryPreviewCache(cache, 60_000, "win-2.mp4", 3);
+    cache = boundGalleryPreviewCache(cache, 90_000, "win-3.mp4", 4);
+    expect(cache.entries).toHaveLength(GALLERY_PREVIEW_CACHE_CAP);
+    expect(lookupGalleryPreviewCache(cache, 1000)).toBeNull();
+    expect(lookupGalleryPreviewCache(cache, 91_000)).toBe("win-3.mp4");
+  });
+
+  it("requests a bounded preview window for heavy recordings", () => {
+    const playback = resolveGalleryPlayback({
+      media: media({
+        probe: {
+          durationMs: 3_600_000,
+          width: 1920,
+          height: 1080,
+          frameRate: 60,
+          videoCodec: "h264",
+          audioCodec: "aac",
+          sizeBytes: 9_000_000_000,
+        },
+        sourceBytes: 9_000_000_000,
+      }),
+      startMs: 45_000,
+      endMs: 55_000,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    expect(playback.needsPreviewWindow).toBe(true);
+    expect(playback.src).toBe("");
+  });
+});
+
+describe("results gallery quick edit and export plan", () => {
+  it("persists trim and caption edits without encoding", () => {
+    const storage = memoryStorage();
+    const cardEdit = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media(),
+    );
+    const next = persistGalleryEdit(readGalleryState("proj_gallery", storage), "enc_a", {
+      ...cardEdit,
+      startMs: 1500,
+      endMs: 7000,
+      captionsEnabled: false,
+    });
+    writeGalleryState("proj_gallery", next, storage);
+    const restored = readGalleryState("proj_gallery", storage);
+    expect(restored.edits.enc_a.startMs).toBe(1500);
+    expect(restored.edits.enc_a.captionsEnabled).toBe(false);
+  });
+
+  it("reuses accepted vertical layouts and keeps horizontal full on export", () => {
+    const start = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media(),
+    );
+    const balanced = applyGalleryWebcamLayout(start, "balanced", "78,8,18,24");
+    expect(balanced.edit.layout).toBe("balanced");
+    expect(
+      galleryExportLayout(
+        balanced.edit.layout,
+        "vertical",
+        balanced.edit.facecam,
+        media().webcamGeometry,
+      ),
+    ).toBe("balanced");
+    expect(galleryExportLayout(balanced.edit.layout, "horizontal")).toBe("full");
+  });
+
+  it("never exports Horizontal Full as a vertical clip", () => {
+    expect(galleryExportLayout("full", "vertical", "78,8,18,24", media().webcamGeometry)).toBe(
+      "floating",
+    );
+    expect(galleryExportLayout("full", "vertical", "", null)).toBe("gameplay");
+    expect(
+      galleryExportLayout("full", "vertical", "78,8,18,24", {
+        crop: "78,8,18,24",
+        shape: "circular",
+        corner: "top-right",
+        confidence: "low",
+        source: "detected",
+      }),
+    ).toBe("gameplay");
+    const persisted = galleryCardsFromProject(
+      project([moment({ momentId: "enc_a", category: "Recommended" })]),
+      persistGalleryEdit(
+        readGalleryState("proj_gallery", memoryStorage()),
+        "enc_a",
+        {
+          startMs: 1000,
+          endMs: 8000,
+          captionsEnabled: true,
+          layout: "full",
+          facecam: "",
+        },
+        media(),
+      ),
+    );
+    expect(persisted[0]?.edit.layout).toBe("floating");
+  });
+
+  it("exports the selection, otherwise approved clips", () => {
+    const state = applyGalleryDecision(
+      readGalleryState("proj_gallery", memoryStorage()),
+      "enc_a",
+      "approved",
+    );
+    const cards = galleryCardsFromProject(
+      project([
+        moment({ momentId: "enc_a", category: "Recommended" }),
+        moment({ momentId: "enc_b", category: "Recommended" }),
+      ]),
+      state,
+    );
+    expect(galleryBatchExportIds(cards, ["enc_b"])).toEqual(["enc_b"]);
+    expect(galleryBatchExportIds(cards, [])).toEqual(["enc_a"]);
+  });
+
+  it("pages a 310-moment gallery without mounting every card player", () => {
+    const moments = Array.from({ length: 310 }, (_, index) =>
+      moment({
+        momentId: `enc_${index}`,
+        category: index < 40 ? "Recommended" : "Needs Review",
+        startMs: index * 1000,
+        endMs: index * 1000 + 4000,
+      }),
+    );
+    const cards = galleryCardsFromProject(
+      project(moments),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards).toHaveLength(310);
+    expect(visibleGalleryCards(cards, "recommended")).toHaveLength(40);
+    expect(visibleGalleryCards(cards, "needs-review")).toHaveLength(270);
+    expect(paginateGalleryCards(visibleGalleryCards(cards, "needs-review"), 0)).toHaveLength(
+      GALLERY_PAGE_SIZE,
+    );
+    expect(countActiveGalleryPlayers([])).toBe(0);
+  });
+});

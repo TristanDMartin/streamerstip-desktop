@@ -10,20 +10,31 @@ describe("founder nav map", () => {
     expect(home?.target).toEqual({ kind: "home" });
   });
 
-  it("uses the V1 clipping-first sidebar destinations", () => {
+  it("uses the Phase 3.0 sidebar destinations", () => {
     expect(SHELL_NAV.map((item) => item.label)).toEqual([
       "Home",
-      "Recordings",
-      "AI Highlights",
-      "Twitch Clips",
-      "Live Clips",
-      "Media Library",
+      "Projects",
+      "Highlights",
       "StreamReady",
+      "Media Library",
+      "Ask Tippy",
     ]);
     expect(SHELL_SETTINGS_NAV.label).toBe("Settings");
-    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Projects");
+    expect([...SHELL_NAV.map((item) => item.label), SHELL_SETTINGS_NAV.label]).toEqual([
+      "Home",
+      "Projects",
+      "Highlights",
+      "StreamReady",
+      "Media Library",
+      "Ask Tippy",
+      "Settings",
+    ]);
     expect(SHELL_NAV.map((item) => item.label)).not.toContain("Planner");
-    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Ask Tippy");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Approvals");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Recordings");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Twitch Clips");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Live Clips");
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("AI Highlights");
   });
 
   it("keeps Edit Clip off the primary shell rail", () => {

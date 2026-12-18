@@ -195,6 +195,11 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
       itemId: "encounter:fixture", orientation: "vertical", layout: "gameplay", region: "", captions: true, version: "quick",
     }));
+    fireEvent.change(screen.getByLabelText("Director layout"), { target: { value: "full" } });
+    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    await waitFor(() => expect(exportScannerEncounter).toHaveBeenLastCalledWith({
+      itemId: "encounter:fixture", orientation: "vertical", layout: "gameplay", region: "", captions: true, version: "quick",
+    }));
     const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
     expect([...layout.options].map((option) => option.text)).toEqual([
       "Floating Webcam",
@@ -202,7 +207,7 @@ describe("LibraryView", () => {
       "Gameplay Only",
       "Horizontal Full",
     ]);
-    expect(layout.value).toBe("gameplay");
+    expect(layout.value).toBe("full");
   });
 
   it("does not letterbox Export vertical when Horizontal Full is selected", async () => {

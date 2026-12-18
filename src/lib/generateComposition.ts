@@ -12,7 +12,7 @@ import { layoutNeedsFacecam } from "./studioLayout";
 import {
   WEBCAM_MISSING_PROMPT,
   isGenericTopRightFallback,
-  validStoredCrop,
+  reliableWebcamCrop,
   type WebcamGeometry,
 } from "./webcamGeometry";
 
@@ -89,13 +89,36 @@ export function hasReliableWebcamGeometry(input: {
   facecam?: string | null;
   geometry?: WebcamGeometry | null;
 }): boolean {
-  const stored = validStoredCrop(input.facecam ?? "") ||
-    validStoredCrop(input.geometry?.crop ?? "");
-  if (!stored) {
-    return false;
+  return Boolean(
+    reliableWebcamCrop({
+      crop: input.facecam,
+      geometry: input.geometry,
+    }),
+  );
+}
+
+export type PortraitLayout = "floating" | "balanced" | "gameplay";
+
+export function resolvePortraitLayout(input: {
+  requested?: string | null;
+  facecam?: string | null;
+  geometry?: Pick<WebcamGeometry, "crop" | "confidence" | "source"> | null;
+}): PortraitLayout {
+  const crop = reliableWebcamCrop({
+    crop: input.facecam,
+    geometry: input.geometry,
+  });
+  const requested = canonicalScannerLayout(input.requested ?? "");
+  if (requested === "gameplay") {
+    return "gameplay";
   }
-  const confidence = input.geometry?.confidence;
-  return confidence !== "none" && confidence !== "low";
+  if (requested === "balanced") {
+    return crop ? "balanced" : "gameplay";
+  }
+  if (requested === "floating") {
+    return crop ? "floating" : "gameplay";
+  }
+  return crop ? "floating" : "gameplay";
 }
 
 /** Vertical Export must not keep Horizontal Full / Fit as the portrait layout. */
@@ -108,18 +131,11 @@ export function resolveScannerExportLayout(input: {
   if (input.orientation === "horizontal") {
     return "full";
   }
-  const canonical = canonicalScannerLayout(input.layout);
-  if (canonical && canonical !== "full") {
-    return canonical;
-  }
-  const recommended = recommendedGenerateLayout({
-    hasReliableWebcam: hasReliableWebcamGeometry({
-      facecam: input.facecam,
-      geometry: input.webcamGeometry,
-    }),
-    orientation: "vertical",
+  return resolvePortraitLayout({
+    requested: input.layout,
+    facecam: input.facecam,
+    geometry: input.webcamGeometry,
   });
-  return canonicalScannerLayout(recommended) ?? "gameplay";
 }
 
 /** 1080×1920 is not a finished portrait clip when the 16:9 frame is letterboxed. */
@@ -252,14 +268,19 @@ export function prepareGenerate(input: {
     };
   }
   const facecam = input.settings.facecam.trim() || storedCrop;
+  const requestedLayout = canonicalScannerLayout(input.settings.layout);
+  const verticalLayout =
+    (requestedLayout === "floating" || requestedLayout === "balanced") && !facecam
+      ? requestedLayout
+      : resolveScannerExportLayout({
+          orientation: "vertical",
+          layout: input.settings.layout,
+          facecam,
+          webcamGeometry: input.storedGeometry,
+        });
   const settings: AssemblyLayout = {
     ...input.settings,
-    layout: resolveScannerExportLayout({
-      orientation: input.orientation,
-      layout: input.settings.layout,
-      facecam,
-      webcamGeometry: input.storedGeometry,
-    }),
+    layout: input.orientation === "horizontal" ? "full" : verticalLayout,
     facecam,
   };
   const spec = previewAndRenderSpec(settings);

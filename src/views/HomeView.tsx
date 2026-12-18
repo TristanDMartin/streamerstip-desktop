@@ -34,6 +34,7 @@ interface HomeViewProps {
   onConnectObs: () => void;
   onOpenGuard: () => void;
   onViewProgress: (projectId: string) => void;
+  onFindHighlights?: () => void;
 }
 
 function pendingApprovals(items: LibraryItem[]): LibraryItem[] {
@@ -118,6 +119,7 @@ export function HomeView({
   onConnectObs,
   onOpenGuard,
   onViewProgress,
+  onFindHighlights,
 }: HomeViewProps) {
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [obsConnected, setObsConnected] = useState(false);
@@ -197,6 +199,23 @@ export function HomeView({
           </span>
           <em>Get Started</em>
         </button>
+        {onFindHighlights ? (
+          <button
+            type="button"
+            className="home-feature-card tone-ai"
+            data-testid="home-find-highlights"
+            onClick={onFindHighlights}
+          >
+            <span className="home-feature-icon" aria-hidden="true">
+              <IconSparkles />
+            </span>
+            <strong>Find Highlights</strong>
+            <span className="home-feature-sub">
+              Analyze the open recording and open playable clips.
+            </span>
+            <em>Start analysis</em>
+          </button>
+        ) : null}
         <button
           type="button"
           className="home-feature-card tone-obs"
@@ -368,8 +387,8 @@ export function HomeView({
             <span className="home-quick-icon" aria-hidden="true">
               <IconSparkles />
             </span>
-            <strong>AI Highlights</strong>
-            <span>Discover your best moments</span>
+            <strong>Highlights</strong>
+            <span>Watch playable clips</span>
           </button>
           <button type="button" className="home-quick-card tone-mint" onClick={onOpenApprovals}>
             <span className="home-quick-icon" aria-hidden="true">
