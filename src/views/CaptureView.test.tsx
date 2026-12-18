@@ -15,6 +15,8 @@ describe("CaptureView", () => {
     expect(screen.getByTestId("capture-board").textContent).toContain("Chat replay is off");
     expect(screen.getByTestId("capture-board").textContent).toContain("stay on this PC");
     expect(screen.getByTestId("vod-stub").textContent).toContain("Import recording");
-    expect(screen.getByTestId("vod-stub").textContent).toContain("desktopVodIntelligence is off");
+    expect(screen.getByRole("heading", { name: "StreamReady" })).toBeTruthy();
+    expect(screen.queryByText("Tippy Guard")).toBeNull();
+    expect(screen.queryByText("Simulate chat event")).toBeNull();
   });
 });

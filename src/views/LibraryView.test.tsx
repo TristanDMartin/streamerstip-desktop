@@ -38,7 +38,7 @@ describe("LibraryView", () => {
   it("renders the library destination instead of a placeholder", async () => {
     render(<LibraryView />);
     expect(screen.getByTestId("library-view")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Media library" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Media Library" })).toBeTruthy();
     expect(await screen.findByTestId("library-empty")).toBeTruthy();
     expect(screen.getByTestId("library-search")).toBeTruthy();
     expect(screen.getByTestId("library-trash")).toBeTruthy();

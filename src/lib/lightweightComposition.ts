@@ -266,12 +266,14 @@ function clampedFloatingPip(
   spec: ExportCompositionSpec,
   canvas: { width: number; height: number },
 ): PixelRect {
-  const size = (Math.max(18, Math.min(48, spec.cameraSize || 35)) / 100) *
-    canvas.width;
-  const centerX = (spec.cameraX / 100) * canvas.width;
-  const centerY = (spec.cameraY / 100) * canvas.height;
-  const x = clamp(centerX - size / 2, 0, canvas.width - size);
-  const y = clamp(centerY - size / 2, 0, canvas.height - size);
+  const size =
+    Math.floor(
+      (canvas.width *
+        (Math.max(15, Math.min(55, spec.cameraSize ?? 31)) / 100)) /
+        2,
+    ) * 2;
+  const x = clamp(spec.cameraX / 100, 0, 1) * (canvas.width - size);
+  const y = clamp(spec.cameraY / 100, 0, 1) * (canvas.height - size);
   return { x, y, width: size, height: size };
 }
 

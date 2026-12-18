@@ -13,6 +13,7 @@ import {
   defaultCardEdit,
   defaultGalleryComposition,
   galleryBatchExportIds,
+  galleryAssemblyLayout,
   galleryCaptionFrame,
   galleryCardsFromProject,
   galleryExportLayout,
@@ -314,6 +315,31 @@ describe("results gallery quick edit and export plan", () => {
     const restored = readGalleryState("proj_gallery", storage);
     expect(restored.edits.enc_a.startMs).toBe(1500);
     expect(restored.edits.enc_a.captionsEnabled).toBe(false);
+  });
+
+  it("persists webcam drag placement into the shared preview and export layout", () => {
+    const storage = memoryStorage();
+    const cardEdit = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media(),
+    );
+    const next = persistGalleryEdit(readGalleryState("proj_gallery", storage), "enc_a", {
+      ...cardEdit,
+      cameraSize: 28,
+      cameraX: 12,
+      cameraY: 70,
+      placementMode: "manual",
+    });
+    writeGalleryState("proj_gallery", next, storage);
+    const restored = readGalleryState("proj_gallery", storage);
+    const layout = galleryAssemblyLayout(restored.edits.enc_a, media(), "vertical");
+    expect(layout.cameraSize).toBe(28);
+    expect(layout.cameraX).toBe(12);
+    expect(layout.cameraY).toBe(70);
+    expect(layout.placementMode).toBe("manual");
+    expect(galleryAssemblyLayout(restored.edits.enc_a, media(), "horizontal").layout).toBe(
+      "full",
+    );
   });
 
   it("reuses accepted vertical layouts and keeps horizontal full on export", () => {

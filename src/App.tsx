@@ -305,7 +305,9 @@ export function App() {
         void refreshOpenProject(current.projectId);
       }
       if (
-        (current.name === "home" || current.name === "edit-clip") &&
+        (current.name === "home" ||
+          current.name === "projects" ||
+          current.name === "edit-clip") &&
         projectIdRef.current
       ) {
         void refreshOpenProject(projectIdRef.current);
@@ -554,24 +556,28 @@ export function App() {
     };
   }, [refreshOpenProject, refreshWorkspace]);
 
-  async function handleFindHighlights() {
-    if (!project) {
+  async function handleFindHighlights(projectId?: string) {
+    const opened =
+      projectId && project?.projectId !== projectId
+        ? await openProject(projectId)
+        : project;
+    if (!opened) {
       handleNewProject("import");
       return;
     }
-    const media = project.media[project.media.length - 1];
+    const media = opened.media[opened.media.length - 1];
     if (!media) {
       setError("No imported recording is available to analyze.");
       return;
     }
     setError(null);
     try {
-      const next = await startMediaAnalysis(project.projectId, media.mediaId);
+      const next = await startMediaAnalysis(opened.projectId, media.mediaId);
       setProject(next);
       setRoute({
         name: "new-project",
         phase: "processing",
-        projectId: project.projectId,
+        projectId: opened.projectId,
       });
       await refreshWorkspace();
     } catch (err: unknown) {
@@ -970,23 +976,12 @@ export function App() {
             <HomeView
               projects={projects}
               jobs={jobs}
-              guard={tippyGuard.snapshot}
               onOpen={(id) => void handleOpen(id)}
               onOpenProjects={() => setRoute({ name: "projects" })}
-              onOpenApprovals={() => setRoute({ name: "highlights" })}
-              onOpenStreamReady={() => setRoute({ name: "capture" })}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
-              onAskTippy={() => setRoute({ name: "tippy" })}
               onNewProject={() => handleNewProject()}
               onImportVideo={() => handleNewProject("import")}
-              onConnectObs={() => setRoute({ name: "capture" })}
-              onOpenGuard={() => setRoute({ name: "settings" })}
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
-              onFindHighlights={
-                project && project.media.length > 0 && project.moments.length === 0
-                  ? () => void handleFindHighlights()
-                  : undefined
-              }
             />
           ) : null}
           {route.name === "tippy" ? (
@@ -1010,8 +1005,48 @@ export function App() {
           {route.name === "projects" ? (
             <ProjectsView
               projects={projects}
+              jobs={jobs}
+              error={error}
               onNewProject={() => handleNewProject()}
               onOpen={(id) => void handleOpen(id)}
+              onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
+              onFindHighlights={(projectId) => {
+                void handleFindHighlights(projectId);
+              }}
+              onResume={(projectId) => {
+                void (async () => {
+                  if (resumeInFlight.current) return;
+                  resumeInFlight.current = true;
+                  try {
+                    const opened =
+                      project?.projectId === projectId
+                        ? project
+                        : await openProject(projectId);
+                    setProject(opened);
+                    const target =
+                      opened.jobs.find((job) => isCanonicalCheckpointJob(job)) ??
+                      opened.jobs.find(
+                        (job) =>
+                          job.state === "paused" ||
+                          job.state === "failed" ||
+                          job.state === "cancelled",
+                      );
+                    if (!target) {
+                      setRoute({ name: "projects" });
+                      return;
+                    }
+                    const next = await resumeJob(opened.projectId, target.jobId);
+                    setProject(next);
+                    setRoute({ name: "projects" });
+                    await refreshWorkspace();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err));
+                    setRoute({ name: "projects" });
+                  } finally {
+                    resumeInFlight.current = false;
+                  }
+                })();
+              }}
             />
           ) : null}
           {route.name === "review" ? (
@@ -1188,7 +1223,7 @@ export function App() {
               aiEnhancedAvailable={Boolean(meta?.flags.desktopVodIntelligence)}
               onImportPath={handleNewProjectImport}
               onBrowse={pickVideo}
-              onContinueBackground={() => setRoute({ name: "home" })}
+              onContinueBackground={() => setRoute({ name: "projects" })}
               onCancelActive={async () => {
                 if (!project) return;
                 const active = project.jobs.find((job) => isJobActive(job.state) || job.state === "paused" || job.state === "failed");

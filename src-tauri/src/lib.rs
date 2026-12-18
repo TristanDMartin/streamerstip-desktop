@@ -834,10 +834,13 @@ fn record_highlight_feedback(state: State<'_, AppState>, item_id: String, action
 async fn director_export_encounter(
     app: tauri::AppHandle, item_id: String, orientation: String, layout: String, region: String,
     captions: bool, version: Option<String>,
+    camera_size: Option<f64>, camera_x: Option<f64>, camera_y: Option<f64>,
+    placement_mode: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         service::export_scanner_encounter(app.state::<AppState>().inner(), &item_id, &orientation, &layout,
-            &region, captions, version.as_deref()).map_err(|error| error.to_string())
+            &region, captions, version.as_deref(), camera_size, camera_x, camera_y,
+            placement_mode.as_deref()).map_err(|error| error.to_string())
     }).await.map_err(|_| "director_worker_failed".to_string())?
 }
 

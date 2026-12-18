@@ -23,7 +23,8 @@ import {
   boundGalleryPreviewCache,
   countActiveGalleryPlayers,
   createGalleryPreviewCache,
-  defaultGalleryComposition,
+  defaultCardEdit,
+  galleryAssemblyLayout,
   galleryBatchExportIds,
   galleryCaptionFrame,
   galleryCardsFromProject,
@@ -42,11 +43,13 @@ import {
   writeGalleryState,
   type GalleryAspect,
   type GalleryCard,
+  type GalleryCardEdit,
   type GalleryPersistedState,
   type GalleryQueue,
 } from "../lib/resultsGallery";
 import { DIRECTOR_PRESETS } from "../lib/studioLayout";
 import type { AssemblyLayout, EngineIdentity, Project } from "../types";
+import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 
 interface ResultsGalleryViewProps {
   project: Project;
@@ -83,6 +86,7 @@ export function ResultsGalleryView({
   const [aspect, setAspect] = useState<GalleryAspect>("vertical");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [liveEdit, setLiveEdit] = useState<GalleryCardEdit | null>(null);
   const [playheadMs, setPlayheadMs] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -96,12 +100,27 @@ export function ResultsGalleryView({
     setActiveMomentId(null);
     setSelectedIds([]);
     setEditingId(null);
+    setLiveEdit(null);
   }, [project.projectId]);
 
   const persist = (next: GalleryPersistedState) => {
     setState(next);
     writeGalleryState(project.projectId, next);
   };
+
+  function applyWebcamControls(next: FloatingCameraControls) {
+    setLiveEdit((current) => {
+      const base = current ?? editingCard?.edit ?? activeCard?.edit;
+      if (!base) {
+        return current;
+      }
+      return {
+        ...base,
+        ...next,
+        placementMode: "manual",
+      };
+    });
+  }
 
   const media = project.media[0] ?? null;
   const cards = useMemo(
@@ -124,31 +143,48 @@ export function ResultsGalleryView({
     cards.find((card) => card.momentId === activeMomentId) ??
     null;
   const editingCard = cards.find((card) => card.momentId === editingId) ?? null;
-  const composition = defaultGalleryComposition(media);
-  const portraitLayout = resolvePortraitLayout({
-    requested: activeCard?.edit.layout ?? composition.layout,
-    facecam: activeCard?.edit.facecam ?? composition.facecam,
-    geometry: media?.webcamGeometry,
-  });
-  const activeLayout: AssemblyLayout = {
-    ...composition,
-    ...(activeCard
-      ? { layout: portraitLayout, facecam: activeCard.edit.facecam }
-      : { layout: portraitLayout }),
-    gameplay: portraitLayout === "gameplay" ? "0,0,100,100" : composition.gameplay,
-  };
-  const exportSpec = previewAndRenderSpec(
-    aspect === "horizontal" ? { ...activeLayout, layout: "full" } : activeLayout,
-  );
+  const previewEdit =
+    liveEdit ??
+    activeCard?.edit ??
+    defaultCardEdit(
+      project.moments[0] ?? {
+        momentId: "",
+        mediaId: media?.mediaId ?? "",
+        startMs: 0,
+        endMs: 0,
+        usableMs: 0,
+        category: "",
+        quote: "",
+        explanation: "",
+        previewPath: null,
+        scores: {
+          hookStrength: 0,
+          emotion: 0,
+          clarity: 0,
+          payoff: 0,
+          pacing: 0,
+          standaloneContext: 0,
+        },
+      },
+      media,
+    );
+  const activeLayout = galleryAssemblyLayout(previewEdit, media, aspect);
+  const exportSpec = previewAndRenderSpec(activeLayout);
+  const canDragWebcam =
+    Boolean(editingId) &&
+    aspect === "vertical" &&
+    activeLayout.layout === "floating";
+  const previewStartMs = liveEdit?.startMs ?? activeCard?.startMs ?? 0;
+  const previewEndMs = liveEdit?.endMs ?? activeCard?.endMs ?? 0;
   const cachedPreview = activeCard
-    ? lookupGalleryPreviewCache(cacheRef.current, activeCard.startMs)
+    ? lookupGalleryPreviewCache(cacheRef.current, previewStartMs)
     : null;
   const playback =
     media && activeCard
       ? resolveGalleryPlayback({
           media,
-          startMs: activeCard.startMs,
-          endMs: activeCard.endMs,
+          startMs: previewStartMs,
+          endMs: previewEndMs,
           previewOrigin,
           dataDir,
           cachedPreviewPath: cachedPreview,
@@ -158,10 +194,10 @@ export function ResultsGalleryView({
     activeCard && media
       ? galleryCaptionFrame({
           segments: project.transcript?.segments ?? [],
-          startMs: activeCard.startMs,
-          endMs: activeCard.endMs,
+          startMs: previewStartMs,
+          endMs: previewEndMs,
           timeMs: playheadMs,
-          captionsEnabled: activeCard.edit.captionsEnabled,
+          captionsEnabled: previewEdit.captionsEnabled,
           fallbackText: activeCard.title,
         })
       : null;
@@ -247,6 +283,7 @@ export function ResultsGalleryView({
       }
     }
     setEditingId(null);
+    setLiveEdit(null);
   }
 
   async function exportCards(momentIds: string[], orientation: GalleryAspect) {
@@ -262,37 +299,30 @@ export function ResultsGalleryView({
         if (!card) {
           continue;
         }
+        const layout = galleryAssemblyLayout(card.edit, media, orientation);
         if (card.libraryItemId) {
           await exportScannerEncounter({
             itemId: card.libraryItemId,
             orientation: orientation === "horizontal" ? "horizontal" : "vertical",
             layout: galleryExportLayout(
-              card.edit.layout,
+              layout.layout,
               orientation,
-              card.edit.facecam,
+              layout.facecam,
               media?.webcamGeometry,
             ),
-            region: card.edit.facecam,
+            region: layout.facecam,
             captions: card.edit.captionsEnabled,
             version: null,
+            cameraSize: layout.cameraSize,
+            cameraX: layout.cameraX,
+            cameraY: layout.cameraY,
+            placementMode: layout.placementMode,
           });
           continue;
         }
         const next = await onExportAssembly(
           orientation === "horizontal" ? "horizontal" : "vertical",
-          {
-            ...composition,
-            layout:
-              orientation === "horizontal"
-                ? "full"
-                : galleryExportLayout(
-                    card.edit.layout,
-                    "vertical",
-                    card.edit.facecam,
-                    media?.webcamGeometry,
-                  ),
-            facecam: card.edit.facecam,
-          },
+          layout,
           false,
         );
         const path = registeredGenerateOutputPath(
@@ -444,6 +474,8 @@ export function ResultsGalleryView({
                 captionFrame={captionFrame}
                 videoRef={videoRef}
                 onTime={setPlayheadMs}
+                interactiveFloating={canDragWebcam}
+                onFloatingCameraChange={applyWebcamControls}
               />
               <div className="results-gallery-swipe-meta">
                 <strong>{swipeCard.title}</strong>
@@ -512,6 +544,8 @@ export function ResultsGalleryView({
                     captionFrame={captionFrame}
                     videoRef={videoRef}
                     onTime={setPlayheadMs}
+                    interactiveFloating={canDragWebcam}
+                    onFloatingCameraChange={applyWebcamControls}
                   />
                 ) : (
                   <button
@@ -539,7 +573,11 @@ export function ResultsGalleryView({
                     type="button"
                     className="ghost"
                     data-testid={`gallery-edit-${card.momentId}`}
-                    onClick={() => setEditingId(card.momentId)}
+                    onClick={() => {
+                      setEditingId(card.momentId);
+                      setActiveMomentId(card.momentId);
+                      setLiveEdit(card.edit);
+                    }}
                   >
                     Quick Edit
                   </button>
@@ -618,9 +656,13 @@ export function ResultsGalleryView({
       ) : null}
       {editingCard ? (
         <GalleryQuickEdit
-          card={editingCard}
+          edit={liveEdit ?? editingCard.edit}
           recordingCrop={media?.webcamGeometry?.crop ?? ""}
-          onCancel={() => setEditingId(null)}
+          onChange={setLiveEdit}
+          onCancel={() => {
+            setEditingId(null);
+            setLiveEdit(null);
+          }}
           onSave={(edit) =>
             void saveEdit(editingCard, sanitizeGalleryCardEdit(edit, media))
           }
@@ -686,6 +728,8 @@ function GalleryPreview({
   captionFrame,
   videoRef,
   onTime,
+  interactiveFloating = false,
+  onFloatingCameraChange,
 }: {
   card: GalleryCard;
   aspect: GalleryAspect;
@@ -694,6 +738,8 @@ function GalleryPreview({
   captionFrame: ReturnType<typeof galleryCaptionFrame>;
   videoRef: MutableRefObject<HTMLVideoElement | null>;
   onTime: (ms: number) => void;
+  interactiveFloating?: boolean;
+  onFloatingCameraChange?: (next: FloatingCameraControls) => void;
 }) {
   if (!playback?.src) {
     return (
@@ -720,7 +766,12 @@ function GalleryPreview({
         className={aspect === "vertical" ? "results-gallery-source-hidden" : "results-gallery-source"}
       />
       {aspect === "vertical" ? (
-        <CompositionCanvas sourceRef={videoRef} spec={spec} />
+        <CompositionCanvas
+          sourceRef={videoRef}
+          spec={spec}
+          interactiveFloating={interactiveFloating}
+          onFloatingCameraChange={onFloatingCameraChange}
+        />
       ) : null}
       {captionFrame?.phrase ? (
         <p className="editor-caption" data-testid="gallery-caption">
@@ -777,20 +828,25 @@ function GalleryClock({
 }
 
 function GalleryQuickEdit({
-  card,
+  edit,
   recordingCrop,
+  onChange,
   onCancel,
   onSave,
 }: {
-  card: GalleryCard;
+  edit: GalleryCardEdit;
   recordingCrop: string;
+  onChange: (edit: GalleryCardEdit) => void;
   onCancel: () => void;
   onSave: (edit: GalleryCard["edit"]) => void;
 }) {
-  const [edit, setEdit] = useState(card.edit);
   return (
     <div className="results-gallery-edit panel" data-testid="gallery-quick-edit">
       <h2>Quick Edit</h2>
+      <p className="lede">
+        Drag or resize the webcam on the shared preview. Preview and export use
+        the same composition.
+      </p>
       <label>
         Start (ms)
         <input
@@ -798,7 +854,7 @@ function GalleryQuickEdit({
           data-testid="gallery-trim-start"
           value={edit.startMs}
           onChange={(event) =>
-            setEdit((current) => ({ ...current, startMs: Number(event.target.value) }))
+            onChange({ ...edit, startMs: Number(event.target.value) })
           }
         />
       </label>
@@ -809,7 +865,7 @@ function GalleryQuickEdit({
           data-testid="gallery-trim-end"
           value={edit.endMs}
           onChange={(event) =>
-            setEdit((current) => ({ ...current, endMs: Number(event.target.value) }))
+            onChange({ ...edit, endMs: Number(event.target.value) })
           }
         />
       </label>
@@ -819,7 +875,7 @@ function GalleryQuickEdit({
           data-testid="gallery-captions-toggle"
           checked={edit.captionsEnabled}
           onChange={(event) =>
-            setEdit((current) => ({ ...current, captionsEnabled: event.target.checked }))
+            onChange({ ...edit, captionsEnabled: event.target.checked })
           }
         />
         Captions
@@ -833,7 +889,7 @@ function GalleryQuickEdit({
             data-testid={`gallery-layout-${preset.id}`}
             onClick={() => {
               const next = applyGalleryWebcamLayout(edit, preset.layout, recordingCrop);
-              setEdit(next.edit);
+              onChange(next.edit);
             }}
           >
             {preset.label}

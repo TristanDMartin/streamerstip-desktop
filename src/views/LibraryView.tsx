@@ -401,10 +401,10 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     <section className="workspace library-view" data-testid={highlights ? "ai-highlights-view" : "library-view"}>
       <header className="page-head">
         {!highlights && <p className="eyebrow">Library</p>}
-        <h1>{highlights ? "AI Highlights" : initialFilter === "recordings" ? "Recordings" : "Media library"}</h1>
+        <h1>{highlights ? "AI Highlights" : initialFilter === "recordings" ? "Recordings" : "Media Library"}</h1>
         {!highlights && (
           <p className="lede">
-            Folders are labels. Original recordings stay where they are. Trash is recoverable.
+            Browse recordings and exports on this PC. Original files stay where they are.
           </p>
         )}
       </header>

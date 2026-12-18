@@ -3523,9 +3523,18 @@ pub fn record_highlight_feedback(state: &AppState, item_id: &str, action: &str) 
     lock(&state.library).record_encounter_feedback(item_id, action)
 }
 
+fn clamp_camera(value: Option<f64>, fallback: f64, min: f64, max: f64) -> f64 {
+    match value {
+        Some(number) if number.is_finite() => number.round().clamp(min, max),
+        _ => fallback,
+    }
+}
+
 pub fn export_scanner_encounter(
     state: &AppState, item_id: &str, orientation: &str, layout: &str, region: &str,
     captions: bool, version: Option<&str>,
+    camera_size: Option<f64>, camera_x: Option<f64>, camera_y: Option<f64>,
+    placement_mode: Option<&str>,
 ) -> DesktopResult<()> {
     let err = |message: &str| DesktopError::Message(message.into());
     if !state.flags.desktop_vod_intelligence {
@@ -3588,12 +3597,17 @@ pub fn export_scanner_encounter(
         layout: canonical_layout.into(),
         facecam: region.clone(),
         gameplay: String::new(),
-        placement_mode: Some(if region.is_empty() { "automatic".into() } else { "manual".into() }),
+        placement_mode: Some(
+            placement_mode
+                .filter(|mode| *mode == "manual" || *mode == "automatic")
+                .map(str::to_string)
+                .unwrap_or_else(|| if region.is_empty() { "automatic".into() } else { "manual".into() }),
+        ),
         webcam_placement: Some("automatic".into()),
         camera_shape: Some(if canonical_layout == "floating" { "circular".into() } else { "circular".into() }),
-        camera_size: Some(35.0),
-        camera_x: Some(92.0),
-        camera_y: Some(8.0),
+        camera_size: Some(clamp_camera(camera_size, 35.0, 15.0, 55.0)),
+        camera_x: Some(clamp_camera(camera_x, 92.0, 0.0, 100.0)),
+        camera_y: Some(clamp_camera(camera_y, 8.0, 0.0, 100.0)),
         caption_font: None,
         caption_color: None,
         caption_position: None,

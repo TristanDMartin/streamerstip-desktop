@@ -177,7 +177,29 @@ describe("ResultsGalleryView", () => {
     expect(screen.getByTestId("gallery-card-enc_rec")).toBeTruthy();
   });
 
-  it("opens Quick Edit for trim, captions, and webcam layouts", () => {
+  it("keeps Quick Edit webcam drag on the shared floating preview", () => {
+    render(
+      <ResultsGalleryView
+        project={galleryProject()}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onExportAssembly={async () => galleryProject()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("gallery-edit-enc_rec"));
+    const preview = screen.queryByTestId("editor-vertical-preview");
+    if (preview) {
+      expect(preview.getAttribute("data-layout")).toBe("floating");
+      expect(preview.getAttribute("data-interactive-floating")).toBe("true");
+    } else {
+      expect(screen.getByTestId("gallery-preview-waiting")).toBeTruthy();
+    }
+    expect(screen.getByTestId("gallery-quick-edit").textContent).toMatch(
+      /same composition/i,
+    );
+  });
+
+  it("opens Quick Edit for trim, captions, and webcam layouts", async () => {
     render(
       <ResultsGalleryView
         project={galleryProject()}
@@ -192,7 +214,9 @@ describe("ResultsGalleryView", () => {
     fireEvent.click(screen.getByTestId("gallery-captions-toggle"));
     fireEvent.click(screen.getByTestId("gallery-layout-balanced-split"));
     fireEvent.click(screen.getByTestId("gallery-edit-save"));
-    fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("gallery-quick-edit")).toBeNull();
+    });
     expect(screen.queryByTestId("gallery-caption")).toBeNull();
   });
 
@@ -215,6 +239,9 @@ describe("ResultsGalleryView", () => {
         orientation: "vertical",
         layout: "floating",
         captions: true,
+        cameraSize: 35,
+        cameraX: 92,
+        cameraY: 8,
       }),
     );
   });

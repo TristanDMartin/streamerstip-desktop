@@ -908,6 +908,28 @@ textarea:focus,
   gap: 6px;
   flex: none;
 }
+.projects-status-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.projects-status-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.projects-status-card progress {
+  width: min(280px, 100%);
+  margin-top: 8px;
+}
+.projects-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .page-head h1,
 .project-header h1 {
   margin: 4px 0;

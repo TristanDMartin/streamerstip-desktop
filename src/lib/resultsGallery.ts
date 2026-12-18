@@ -48,6 +48,10 @@ export interface GalleryCardEdit {
   captionsEnabled: boolean;
   layout: AssemblyLayout["layout"];
   facecam: string;
+  cameraSize?: number;
+  cameraX?: number;
+  cameraY?: number;
+  placementMode?: AssemblyLayout["placementMode"];
 }
 
 export interface GalleryDecisionRecord {
@@ -150,11 +154,28 @@ export function sanitizeGalleryCardEdit(
     facecam: edit.facecam,
     geometry: media?.webcamGeometry,
   });
+  const defaults = defaultGalleryComposition(media);
   return {
     ...edit,
     layout,
     facecam,
+    cameraSize: finiteCamera(edit.cameraSize, defaults.cameraSize, 15, 55),
+    cameraX: finiteCamera(edit.cameraX, defaults.cameraX, 0, 100),
+    cameraY: finiteCamera(edit.cameraY, defaults.cameraY, 0, 100),
+    placementMode: edit.placementMode === "manual" ? "manual" : "automatic",
   };
+}
+
+function finiteCamera(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.round(value)));
 }
 
 export function defaultCardEdit(
@@ -168,6 +189,10 @@ export function defaultCardEdit(
     captionsEnabled: true,
     layout: composition.layout,
     facecam: composition.facecam,
+    cameraSize: composition.cameraSize,
+    cameraX: composition.cameraX,
+    cameraY: composition.cameraY,
+    placementMode: composition.placementMode,
   };
 }
 
@@ -476,6 +501,31 @@ export function resolveGalleryPlayback(input: {
         !previewWindowCovers(input.startMs, windowStartMs)),
     usesBoundedWindow,
     windowStartMs,
+  };
+}
+
+export function galleryAssemblyLayout(
+  edit: GalleryCardEdit,
+  media: MediaAsset | null,
+  aspect: GalleryAspect,
+): AssemblyLayout {
+  const composition = defaultGalleryComposition(media);
+  const sanitized = sanitizeGalleryCardEdit(edit, media);
+  const portraitLayout = resolvePortraitLayout({
+    requested: sanitized.layout,
+    facecam: sanitized.facecam,
+    geometry: media?.webcamGeometry,
+  });
+  const layout = aspect === "horizontal" ? "full" : portraitLayout;
+  return {
+    ...composition,
+    layout,
+    facecam: sanitized.facecam,
+    cameraSize: sanitized.cameraSize ?? composition.cameraSize,
+    cameraX: sanitized.cameraX ?? composition.cameraX,
+    cameraY: sanitized.cameraY ?? composition.cameraY,
+    placementMode: sanitized.placementMode ?? composition.placementMode,
+    gameplay: layout === "gameplay" ? "0,0,100,100" : composition.gameplay,
   };
 }
 

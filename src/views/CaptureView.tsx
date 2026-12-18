@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { onObsChatCapture } from "../api";
 import { TippyApp, type AppStatus } from "../obs/app";
-import { simulateChatEvent } from "../obs/simulatedChat";
 import { createLocalEditGrant, revokeLocalEditGrant } from "../obs/captureContracts";
 import { bindGlobalHotkey } from "../obs/globalHotkey";
 import {
@@ -27,7 +26,6 @@ import {
   preferredStartupProfile,
   resolveEffectiveProfile,
   RESOURCE_PROFILE_LABELS,
-  RESOURCE_PROFILES,
   type ResourceProfile,
 } from "../obs/resourceProfile";
 import { type ObsObservation, type ProcessingMode } from "../obs/scheduler";
@@ -75,12 +73,12 @@ export function CaptureView({
   const [consent, setConsent] = useState(false);
   const [localEditChecked, setLocalEditChecked] = useState(false);
   const [hotkeyNote, setHotkeyNote] = useState("Registering the global shortcut.");
-  const [resourceProfile, setResourceProfile] = useState<ResourceProfile>(() => loadResourceProfile());
+  const [resourceProfile] = useState<ResourceProfile>(() => loadResourceProfile());
   const [activity, setActivity] = useState<ObsObservation>(idleObservation);
   const effectiveProfile = resolveEffectiveProfile(resourceProfile, activity);
   const profileLimits = limitsForProfile(effectiveProfile);
   const mode: ProcessingMode = profileLimits.processingMode;
-  const [resourceNote, setResourceNote] = useState("Processing is suspended until CPU and memory are measured.");
+  const [, setResourceNote] = useState("Processing is suspended until CPU and memory are measured.");
   const [suspendProcessing, setSuspendProcessing] = useState(true);
   const [criticalPressure, setCriticalPressure] = useState(false);
   const resourceState = useRef(initialResourceState());
@@ -211,8 +209,8 @@ export function CaptureView({
         <p className="eyebrow">Live</p>
         <h1>StreamReady</h1>
         <p className="lede">
-          Replays stay on this PC. Twitch clips are not downloaded. Nothing is
-          uploaded or transcribed from here.
+          Connect OBS, check that clipping is ready, and save moments. Replays
+          stay on this PC. Technical diagnostics live in Settings.
         </p>
       </header>
       <section className="panel" data-testid="obs-readiness">
@@ -229,14 +227,12 @@ export function CaptureView({
             </li>
           ))}
         </ul>
-        <h3>StreamReady findings</h3>
-        <ul data-testid="streamready-findings">
-          {report.streamReady.findings.map((finding) => (
-            <li key={finding.id}>
-              {finding.status} · {finding.summary} {finding.detail}
-            </li>
-          ))}
-        </ul>
+        {report.streamReady.readyForClipping ? null : (
+          <p className="notice" data-testid="streamready-findings">
+            Finish the pre-stream check before you go live. Detailed findings
+            stay in Settings.
+          </p>
+        )}
         <label>
           <input
             type="checkbox"
@@ -397,18 +393,6 @@ export function CaptureView({
         <p data-testid="chat-activity">
           Chat is {status.chatInactive ? "inactive or empty" : "busy"}. Latency compensation {status.latencyMs} ms.
         </p>
-        <button
-          type="button"
-          className="secondary"
-          onClick={() => {
-            const signal = simulateChatEvent();
-            const result = app.ingestChat(signal, chatEnabled);
-            setStatus(app.status());
-            if (!result.accepted) setStatus(app.status());
-          }}
-        >
-          Simulate chat event
-        </button>
         <h3>Automatic clip queue</h3>
         <ul data-testid="clip-queue">
           {status.clipQueue.map((item) => (
@@ -483,58 +467,12 @@ export function CaptureView({
             ))}
         </ul>
       </section>
-      <section className="panel" data-testid="processing-mode">
-        <h2>Tippy Guard</h2>
-        <label>
-          Resource profile
-          <select
-            value={resourceProfile}
-            onChange={(event) => {
-              if (isResourceProfile(event.target.value)) setResourceProfile(event.target.value);
-            }}
-          >
-            {RESOURCE_PROFILES.map((profile) => (
-              <option key={profile} value={profile}>
-                {RESOURCE_PROFILE_LABELS[profile]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className="lede">
-          Effective now: {RESOURCE_PROFILE_LABELS[effectiveProfile]}
-          {resourceProfile === "automatic" ? " (Automatic)" : ""}. Emergency protection stays on; OBS always takes priority. Full Tippy Guard diagnostics live in Settings.
+      {criticalPressure || suspendProcessing ? (
+        <p className="notice" data-testid="streamready-protection-hint">
+          Tippy paused intensive work to protect this PC. Open Settings for
+          protection details, then resume when processing can run.
         </p>
-        <button
-          type="button"
-          className="secondary"
-          data-testid="check-system-resources"
-          onClick={() => {
-            void sampleResources(
-              app,
-              status.connected,
-              resourceState,
-              resourceProfile,
-              setActivity,
-              setResourceNote,
-              setSuspendProcessing,
-              setCriticalPressure,
-            );
-          }}
-        >
-          Check system resources
-        </button>
-        <p>{resourceNote}</p>
-        {criticalPressure ? (
-          <p className="notice" data-testid="critical-pressure-hint" role="alert">
-            Critical resource pressure detected. Intensive work stays paused until CPU, memory, and GPU headroom recover through the safety cooldown. Resume only after Processing can run.
-          </p>
-        ) : null}
-        {suspendProcessing ? (
-          <p className="notice" data-testid="resource-recovery-hint">
-            Analysis will not start while suspended. Free CPU/memory, keep a safe profile, then click Check system resources until it says Processing can run, and press Process or Resume again. New intensive jobs stay blocked until then.
-          </p>
-        ) : null}
-      </section>
+      ) : null}
       <VodPanel
         enabled={vodEnabled}
         defaultScannerCli={vodScannerCli}
@@ -544,6 +482,7 @@ export function CaptureView({
         mode={mode}
         activity={activity}
         suspendProcessing={suspendProcessing}
+        creatorMode
         replayPath={inventory.find((item) => item.editGrant && item.editGrant.revokedAt === null)?.localPath ?? ""}
         replayAuthorized={inventory.some((item) => item.editGrant && item.editGrant.revokedAt === null)}
         replaySavedAt={new Date(inventory.find((item) => item.editGrant && item.editGrant.revokedAt === null)?.triggerTimestamp ?? 0).toISOString()}

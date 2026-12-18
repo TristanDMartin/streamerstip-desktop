@@ -21,7 +21,8 @@ export function AskTippyView({
         <p className="eyebrow">Ask Tippy</p>
         <h1>Creative assistance</h1>
         <p className="lede">
-          Ask Tippy from this page. Chat is not pinned beside the workspace.
+          Ask for highlights, a new project, or help reviewing clips. Chat is
+          not pinned beside the workspace.
         </p>
       </header>
       <TippyRail
