@@ -11,6 +11,7 @@ import {
   consolidateHighlightCandidates,
   consolidateProjectMoments,
   matchHighlightIdentity,
+  momentsNeedingDeepEvidence,
   selectStrongestRepresentative,
   type HighlightIdentityCandidate,
 } from "./highlightIdentity";
@@ -756,5 +757,360 @@ describe("highlight identity duplicate prevention", () => {
       encounter("lib_c", 200, 212, "Chest loot"),
     ]);
     expect(unique.map((item) => item.id).sort()).toEqual(["encounter:lib_a", "encounter:lib_c"]);
+  });
+
+  it("consolidates identical unseen footage at distant timestamps", () => {
+    const groups = consolidateHighlightCandidates([
+      candidate({
+        id: "unseen-early",
+        startMs: 41250,
+        endMs: 49800,
+        title: "Ridge push",
+        transcript: "push the ridge now",
+        frameHashes: ["a1b2c3d4e5f60718", "91a0b8c7d6e5f403", "0f1e2d3c4b5a6978"],
+      }),
+      candidate({
+        id: "unseen-late",
+        startMs: 880400,
+        endMs: 889100,
+        title: "Ridge push",
+        transcript: "push the ridge now",
+        frameHashes: ["a1b2c3d4e5f60718", "91a0b8c7d6e5f403", "0f1e2d3c4b5a6978"],
+        scores: { ...SCORES, hookStrength: 0.91, payoff: 0.9 },
+      }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.representative.id).toBe("unseen-late");
+    expect(groups[0]?.reasons).toContain("repeated-footage");
+  });
+
+  it("keeps distant footage separate when resolution hashes do not match", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "res-keep-a",
+        startMs: 22000,
+        endMs: 31000,
+        title: "Bridge hold",
+        transcript: "hold the bridge",
+        frameHashes: ["ffff0000aaaabbbb", "1111222233334444", "abcdabcdabcdabcd"],
+      }),
+      candidate({
+        id: "res-keep-b",
+        startMs: 640000,
+        endMs: 649000,
+        title: "Bridge hold",
+        transcript: "hold the bridge",
+        frameHashes: ["0000ffff55554444", "9999888877776666", "1234123412341234"],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("does not collapse distant clips from dialogue and audio alone", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "audio-line-a",
+        startMs: 18000,
+        endMs: 27000,
+        title: "Callout",
+        transcript: "behind you watch out",
+        audioSignature: "1234567890123456",
+        frameHashes: null,
+      }),
+      candidate({
+        id: "audio-line-b",
+        startMs: 710000,
+        endMs: 719000,
+        title: "Callout",
+        transcript: "behind you watch out",
+        audioSignature: "1234567890123456",
+        frameHashes: null,
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("consolidates unseen footage when stored embeddings and speech agree", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "embed-early",
+        startMs: 54000,
+        endMs: 63000,
+        title: "Roof drop",
+        transcript: "dropping onto the roof",
+        visualEmbedding: [0.2, 0.8, 0.1, 0.4],
+        frameHashes: null,
+      }),
+      candidate({
+        id: "embed-late",
+        startMs: 802000,
+        endMs: 811000,
+        title: "Roof drop",
+        transcript: "dropping onto the roof",
+        visualEmbedding: [0.21, 0.79, 0.11, 0.39],
+        frameHashes: null,
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "perceptual-similarity" });
+  });
+
+  it("does not treat embeddings alone as a duplicate", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "embed-only-a",
+        startMs: 11000,
+        endMs: 20000,
+        title: "Quiet hall",
+        transcript: "",
+        visualEmbedding: [0.9, 0.1, 0.2, 0.3],
+        frameHashes: null,
+      }),
+      candidate({
+        id: "embed-only-b",
+        startMs: 410000,
+        endMs: 419000,
+        title: "Quiet hall",
+        transcript: "",
+        visualEmbedding: [0.91, 0.11, 0.19, 0.31],
+        frameHashes: null,
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("consolidates the same footage at different resolutions when hashes stay close", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "res-1080",
+        startMs: 22000,
+        endMs: 31000,
+        frameHashes: ["ffff0000aaaabbbb", "1111222233334444", "abcdabcdabcdabcd"],
+      }),
+      candidate({
+        id: "res-720",
+        startMs: 640000,
+        endMs: 649000,
+        frameHashes: ["fffe0000aaaabbbb", "1111222233334444", "abcdabcdabcdabce"],
+      }),
+    );
+    expect(match.duplicate).toBe(true);
+  });
+
+  it("consolidates the same event with slightly different boundaries", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "bound-a",
+        startMs: 54000,
+        endMs: 63000,
+        title: "Vault open",
+        transcript: "the vault is open",
+      }),
+      candidate({
+        id: "bound-b",
+        startMs: 54600,
+        endMs: 63800,
+        title: "Vault open",
+        transcript: "the vault is open",
+      }),
+    );
+    expect(match).toEqual({ duplicate: true, reason: "overlapping-window" });
+  });
+
+  it("preserves the same gameplay with a genuinely different reaction", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "react-calm",
+        startMs: 70000,
+        endMs: 80000,
+        title: "Quiet clear",
+        transcript: "cleared the room",
+        frameHashes: ["map111", "room222", "clear333"],
+      }),
+      candidate({
+        id: "react-scream",
+        startMs: 410000,
+        endMs: 420000,
+        title: "Panic clear",
+        transcript: "cleared the room",
+        frameHashes: ["map111", "room222", "scream999"],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("preserves different kills on the same FPS map", () => {
+    const groups = consolidateHighlightCandidates([
+      candidate({
+        id: "kill-a",
+        startMs: 120000,
+        endMs: 129000,
+        title: "Mid pick",
+        transcript: "got one mid",
+        frameHashes: ["dust-mid", "peek-left", "kill-one"],
+      }),
+      candidate({
+        id: "kill-b",
+        startMs: 310000,
+        endMs: 319000,
+        title: "Long pick",
+        transcript: "got one long",
+        frameHashes: ["dust-mid", "hold-long", "kill-two"],
+      }),
+    ]);
+    expect(groups.map((group) => group.representative.id).sort()).toEqual(["kill-a", "kill-b"]);
+  });
+
+  it("preserves different jump scares in the same hallway", () => {
+    const groups = consolidateHighlightCandidates([
+      candidate({
+        id: "scare-a",
+        startMs: 15000,
+        endMs: 24000,
+        title: "Hall scare",
+        transcript: "",
+        frameHashes: ["hall-dark", "hall-dark", "figure-close"],
+      }),
+      candidate({
+        id: "scare-b",
+        startMs: 205000,
+        endMs: 214000,
+        title: "Hall scare",
+        transcript: "",
+        frameHashes: ["hall-dark", "door-slam", "empty-hall"],
+      }),
+    ]);
+    expect(groups).toHaveLength(2);
+  });
+
+  it("does not treat repeated dialogue alone as a duplicate", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "line-game",
+        startMs: 33000,
+        endMs: 42000,
+        title: "Callout",
+        transcript: "behind you watch out",
+        frameHashes: ["arena-a", "turn-a", "fight-a"],
+      }),
+      candidate({
+        id: "line-other",
+        startMs: 510000,
+        endMs: 519000,
+        title: "Callout",
+        transcript: "behind you watch out",
+        frameHashes: ["street-b", "car-b", "crash-b"],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("does not treat a static webcam or HUD still as a duplicate", () => {
+    const match = matchHighlightIdentity(
+      candidate({
+        id: "static-a",
+        startMs: 8000,
+        endMs: 17000,
+        title: "Lobby wait",
+        transcript: "",
+        frameHashes: ["camstatic", "camstatic", "camstatic"],
+      }),
+      candidate({
+        id: "static-b",
+        startMs: 260000,
+        endMs: 269000,
+        title: "Lobby wait",
+        transcript: "",
+        frameHashes: ["camstatic", "camstatic", "camstatic"],
+      }),
+    );
+    expect(match.duplicate).toBe(false);
+  });
+
+  it("groups horizontal and vertical versions under one highlight", () => {
+    const items = uniqueLibraryMediaItems([
+      encounter("hv-one", 48, 57, "Bridge hold"),
+      {
+        ...encounter("hv-h", 48, 57, "horizontal.mp4"),
+        id: "export:hv-h",
+        kind: "export",
+        encounter: undefined,
+        encounterId: "hv-one",
+        aspect: "horizontal",
+      } as LibraryItem,
+      {
+        ...encounter("hv-v", 48, 57, "vertical.mp4"),
+        id: "export:hv-v",
+        kind: "export",
+        encounter: undefined,
+        encounterId: "hv-one",
+        aspect: "vertical",
+      } as LibraryItem,
+    ]);
+    expect(items.filter((item) => item.encounter)).toHaveLength(1);
+    expect(items.filter((item) => item.kind === "export")).toHaveLength(2);
+  });
+
+  it("asks for deep evidence only when cheap overlap cannot decide", () => {
+    const overlapping = project([
+      moment({ momentId: "cheap-a", startMs: 10000, endMs: 18000 }),
+      moment({ momentId: "cheap-b", startMs: 10400, endMs: 18200 }),
+    ]);
+    expect(momentsNeedingDeepEvidence(overlapping)).toEqual([]);
+    const distant = project(
+      [
+        moment({ momentId: "deep-a", startMs: 10000, endMs: 18000, previewPath: null }),
+        moment({ momentId: "deep-b", startMs: 90000, endMs: 98000, previewPath: null }),
+      ],
+      "",
+    );
+    expect(momentsNeedingDeepEvidence(distant).sort()).toEqual(["deep-a", "deep-b"]);
+  });
+
+  it("measures cheap duplicate detection overhead on unseen candidates", () => {
+    const rows = Array.from({ length: 240 }, (_, index) =>
+      candidate({
+        id: `perf-${index}`,
+        startMs: index * 15000,
+        endMs: index * 15000 + 8000,
+        title: `Event ${index}`,
+        transcript: `unique line ${index} happens now`,
+        frameHashes: [`h${index}a`, `h${index}b`, `h${index}c`],
+      }),
+    );
+    const started = performance.now();
+    const groups = consolidateHighlightCandidates(rows);
+    const elapsed = performance.now() - started;
+    expect(groups).toHaveLength(240);
+    expect(elapsed).toBeLessThan(250);
+  });
+
+  it("keeps fixture names and expected counts out of production identity logic", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const files = [
+      "src/lib/highlightIdentity.ts",
+      "src/lib/highlightFrameEvidence.ts",
+      "src/lib/highlightDedupe.ts",
+      "src/lib/useHighlightRangeEvidence.ts",
+      "src/lib/highlightDedupe.ts",
+      "src-tauri/src/highlight_identity.rs",
+    ];
+    const forbidden = [
+      "proj_b24b8e5874554de6bbe30e20bb08da3b",
+      "lf-visual-168000",
+      "lf-visual-191000",
+      "lf-visual-497000",
+      "lf-visual-1094000",
+      "lf-visual-1395000",
+      "longform-30min",
+      "what you mean a door",
+      "wide-shield-door",
+    ];
+    for (const file of files) {
+      const source = readFileSync(resolve(process.cwd(), file), "utf8");
+      for (const token of forbidden) {
+        expect(source.toLowerCase()).not.toContain(token.toLowerCase());
+      }
+    }
   });
 });

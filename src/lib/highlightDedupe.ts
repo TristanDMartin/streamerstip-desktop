@@ -4,6 +4,7 @@ import {
   remapDuplicateLibraryExports,
   representativeScore,
   sameLibraryHighlight,
+  visualConflict,
 } from "./highlightIdentity";
 
 function overlap(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
@@ -82,6 +83,15 @@ function rank(item: LibraryItem): number {
 }
 
 function sameCanonicalMoment(left: LibraryItem, right: LibraryItem): boolean {
+  const leftCandidate = candidateFromLibraryItem(left);
+  const rightCandidate = candidateFromLibraryItem(right);
+  if (
+    leftCandidate &&
+    rightCandidate &&
+    visualConflict(leftCandidate, rightCandidate)
+  ) {
+    return false;
+  }
   if (sameMoment(left, right)) {
     return true;
   }

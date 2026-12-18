@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import type { HighlightIdentityEvidence } from "./highlightIdentity";
+import {
+  momentsNeedingDeepEvidence,
+  type HighlightIdentityEvidence,
+} from "./highlightIdentity";
 import {
   collectProjectRangeEvidence,
   rangeEvidenceKey,
@@ -10,14 +13,22 @@ import { gallerySeekCandidatesSec } from "./galleryThumbnails";
 import { resolveGalleryPlayback } from "./resultsGallery";
 import type { Project } from "../types";
 
-function momentNeedsFrames(project: Project): Array<{
+function momentNeedsFrames(
+  project: Project,
+  evidence: Record<string, HighlightIdentityEvidence>,
+): Array<{
   mediaId: string;
   startMs: number;
   endMs: number;
   key: string;
 }> {
+  const uncertain = new Set(momentsNeedingDeepEvidence(project, evidence));
   return project.moments
-    .filter((moment) => !moment.identityEvidence?.frameHashes?.length)
+    .filter(
+      (moment) =>
+        uncertain.has(moment.momentId) &&
+        !moment.identityEvidence?.frameHashes?.length,
+    )
     .map((moment) => ({
       mediaId: moment.mediaId,
       startMs: moment.startMs,
@@ -83,7 +94,7 @@ export function useHighlightRangeEvidence(
       return null;
     }
     return (
-      momentNeedsFrames(project).find((range) => {
+      momentNeedsFrames(project, evidence).find((range) => {
         if (skipped.includes(range.key)) {
           return false;
         }

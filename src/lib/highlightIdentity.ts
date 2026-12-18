@@ -16,7 +16,10 @@ export const CROSS_WINDOW_GAP_MS = 1200;
 export const DURATION_SIMILARITY = 0.82;
 export const TRANSCRIPT_SIMILARITY = 0.72;
 export const FRAME_SEQUENCE_SIMILARITY = 0.9;
+export const MOTION_SIMILARITY = 0.75;
+export const EMBEDDING_SIMILARITY = 0.92;
 export const TITLE_SIMILARITY = 0.34;
+export const STATIC_MOTION = 0.08;
 
 export type DuplicateReason =
   | "exact"
@@ -31,6 +34,7 @@ export type DuplicateReason =
 export interface HighlightIdentityEvidence {
   frameHashes?: string[] | null;
   audioSignature?: string | null;
+  visualEmbedding?: number[] | null;
 }
 
 export interface HighlightIdentityCandidate {
@@ -46,6 +50,7 @@ export interface HighlightIdentityCandidate {
   transcript?: string | null;
   audioSignature?: string | null;
   frameHashes?: string[] | null;
+  visualEmbedding?: number[] | null;
   uniquePreviewPath?: string | null;
   evidenceSequence?: string[] | null;
   outcome?: string | null;
@@ -213,24 +218,89 @@ export function orderedSequenceSimilarity(
   return score / length;
 }
 
-function visualConflict(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
-  const frameScore = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
-  if (left.frameHashes?.length && right.frameHashes?.length) {
-    return frameScore < 0.55;
+export function sequenceMotion(hashes: string[] | null | undefined): number {
+  if (!hashes || hashes.length < 2) {
+    return 0;
   }
-  const evidenceScore = orderedSequenceSimilarity(left.evidenceSequence, right.evidenceSequence);
-  if (left.evidenceSequence?.length && right.evidenceSequence?.length) {
-    return evidenceScore < 0.55;
+  let total = 0;
+  for (let i = 1; i < hashes.length; i += 1) {
+    total += 1 - hammingRatio(hashes[i - 1]!, hashes[i]!);
+  }
+  return total / (hashes.length - 1);
+}
+
+function staticSequence(hashes: string[] | null | undefined): boolean {
+  return Boolean(hashes?.length) && sequenceMotion(hashes) < STATIC_MOTION;
+}
+
+function motionSimilarity(
+  left: string[] | null | undefined,
+  right: string[] | null | undefined,
+): number {
+  if (!left?.length || !right?.length) {
+    return 0;
+  }
+  if (left.length < 2 || right.length < 2) {
+    return orderedSequenceSimilarity(left, right);
+  }
+  const steps = Math.min(left.length, right.length) - 1;
+  let score = 0;
+  for (let i = 1; i <= steps; i += 1) {
+    const leftMotion = 1 - hammingRatio(left[i - 1]!, left[i]!);
+    const rightMotion = 1 - hammingRatio(right[i - 1]!, right[i]!);
+    score += 1 - Math.abs(leftMotion - rightMotion);
+  }
+  return score / steps;
+}
+
+export function embeddingSimilarity(
+  left: number[] | null | undefined,
+  right: number[] | null | undefined,
+): number {
+  if (!left?.length || !right?.length || left.length !== right.length) {
+    return 0;
+  }
+  let dot = 0;
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let i = 0; i < left.length; i += 1) {
+    dot += left[i]! * right[i]!;
+    leftNorm += left[i]! * left[i]!;
+    rightNorm += right[i]! * right[i]!;
+  }
+  if (!leftNorm || !rightNorm) {
+    return 0;
+  }
+  return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm));
+}
+
+function visualSequence(
+  candidate: HighlightIdentityCandidate,
+): string[] | null {
+  if (candidate.frameHashes?.length) {
+    return candidate.frameHashes;
+  }
+  return candidate.evidenceSequence?.length ? candidate.evidenceSequence : null;
+}
+
+export function visualConflict(
+  left: HighlightIdentityCandidate,
+  right: HighlightIdentityCandidate,
+): boolean {
+  const leftFrames = visualSequence(left);
+  const rightFrames = visualSequence(right);
+  if (leftFrames?.length && rightFrames?.length) {
+    return orderedSequenceSimilarity(leftFrames, rightFrames) < 0.55;
+  }
+  const embeddings = embeddingSimilarity(left.visualEmbedding, right.visualEmbedding);
+  if (left.visualEmbedding?.length && right.visualEmbedding?.length) {
+    return embeddings < 0.7;
   }
   return false;
 }
 
 function transcriptText(candidate: HighlightIdentityCandidate): string {
   return (candidate.transcript ?? "").trim();
-}
-
-function bothSilent(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
-  return !transcriptText(left) && !transcriptText(right);
 }
 
 function distinctiveSpeech(candidate: HighlightIdentityCandidate): boolean {
@@ -253,9 +323,10 @@ function adjacentSpeechJoinsSilentBeat(
   if (visualConflict(left, right)) {
     return false;
   }
-  const frames = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
   const audio = audioMatch(left, right);
-  if (left.frameHashes?.length && right.frameHashes?.length && frames < 0.75 && !audio) {
+  const visual = orderedSequenceSimilarity(visualSequence(left), visualSequence(right));
+  const embeddings = embeddingSimilarity(left.visualEmbedding, right.visualEmbedding);
+  if (visual < 0.75 && !audio && embeddings < EMBEDDING_SIMILARITY) {
     return false;
   }
   const adjacent = silent.adjacentTranscript ?? "";
@@ -295,9 +366,9 @@ function distinctCreatorEvents(left: HighlightIdentityCandidate, right: Highligh
   if (titleSimilarity(left, right) >= TITLE_SIMILARITY) {
     return false;
   }
-  const frames = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
-  const evidence = orderedSequenceSimilarity(left.evidenceSequence, right.evidenceSequence);
-  if (frames >= FRAME_SEQUENCE_SIMILARITY || evidence >= FRAME_SEQUENCE_SIMILARITY) {
+  const frames = orderedSequenceSimilarity(visualSequence(left), visualSequence(right));
+  const motion = motionSimilarity(visualSequence(left), visualSequence(right));
+  if (frames >= FRAME_SEQUENCE_SIMILARITY && motion >= MOTION_SIMILARITY) {
     return false;
   }
   return true;
@@ -305,12 +376,6 @@ function distinctCreatorEvents(left: HighlightIdentityCandidate, right: Highligh
 
 function normalizeStillPath(path: string | null | undefined): string {
   return (path ?? "").trim().replace(/\\/g, "/").toLowerCase();
-}
-
-function uniquePreviewMatch(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
-  const a = normalizeStillPath(left.uniquePreviewPath);
-  const b = normalizeStillPath(right.uniquePreviewPath);
-  return Boolean(a) && a === b;
 }
 
 function isSharedRecordingStill(
@@ -328,41 +393,49 @@ function audioMatch(left: HighlightIdentityCandidate, right: HighlightIdentityCa
   return Boolean(a) && a === b;
 }
 
+function orderedMotionMatch(
+  left: HighlightIdentityCandidate,
+  right: HighlightIdentityCandidate,
+): boolean {
+  const leftFrames = visualSequence(left);
+  const rightFrames = visualSequence(right);
+  const frames = orderedSequenceSimilarity(leftFrames, rightFrames);
+  const motion = motionSimilarity(leftFrames, rightFrames);
+  if (frames < FRAME_SEQUENCE_SIMILARITY || motion < MOTION_SIMILARITY) {
+    return false;
+  }
+  if (staticSequence(leftFrames) && staticSequence(rightFrames)) {
+    return audioMatch(left, right);
+  }
+  return true;
+}
+
 function contentEvidence(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): DuplicateReason | null {
   if (visualConflict(left, right)) {
     return null;
   }
-  const frames = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
-  if (frames >= FRAME_SEQUENCE_SIMILARITY) {
+  if (orderedMotionMatch(left, right)) {
     return "ordered-frame-sequence";
   }
-  const evidence = orderedSequenceSimilarity(left.evidenceSequence, right.evidenceSequence);
-  if (evidence >= FRAME_SEQUENCE_SIMILARITY) {
-    return "ordered-frame-sequence";
-  }
+  const frames = orderedSequenceSimilarity(visualSequence(left), visualSequence(right));
   const speech = transcriptSimilarity(left, right);
   const audio = audioMatch(left, right);
-  if (
-    speech >= TRANSCRIPT_SIMILARITY &&
-    similarDuration(left, right) &&
-    distinctiveSpeech(left) &&
-    distinctiveSpeech(right)
-  ) {
-    return "repeated-footage";
-  }
-  if (speech >= TRANSCRIPT_SIMILARITY && (audio || uniquePreviewMatch(left, right) || frames >= 0.75)) {
+  const embeddings = embeddingSimilarity(left.visualEmbedding, right.visualEmbedding);
+  const visualAgrees =
+    frames >= 0.75 || embeddings >= EMBEDDING_SIMILARITY;
+  if (speech >= TRANSCRIPT_SIMILARITY && (audio || visualAgrees)) {
     return "audio-transcript";
   }
   if (adjacentSpeechJoinsSilentBeat(left, right)) {
     return "repeated-footage";
   }
-  if (audio && similarDuration(left, right) && (speech >= 0.5 || bothSilent(left, right))) {
+  if (audio && visualAgrees && similarDuration(left, right)) {
     return "audio-transcript";
   }
   if (
-    uniquePreviewMatch(left, right) &&
+    embeddings >= EMBEDDING_SIMILARITY &&
     similarDuration(left, right) &&
-    (speech >= TRANSCRIPT_SIMILARITY || (bothSilent(left, right) && frames >= 0.75))
+    (audio || speech >= TRANSCRIPT_SIMILARITY || frames >= 0.75)
   ) {
     return "perceptual-similarity";
   }
@@ -428,12 +501,21 @@ export function matchHighlightIdentity(
     }
   }
   if (gap > CROSS_WINDOW_GAP_MS && similarDuration(left, right)) {
-    const evidence = contentEvidence(left, right);
-    if (evidence === "ordered-frame-sequence") {
+    if (visualConflict(left, right) || distinctCreatorEvents(left, right)) {
+      return { duplicate: false, reason: null };
+    }
+    if (orderedMotionMatch(left, right)) {
       return { duplicate: true, reason: "repeated-footage" };
     }
-    if (evidence) {
-      return { duplicate: true, reason: evidence };
+    const embeddings = embeddingSimilarity(left.visualEmbedding, right.visualEmbedding);
+    const frames = orderedSequenceSimilarity(visualSequence(left), visualSequence(right));
+    const speech = transcriptSimilarity(left, right);
+    const audio = audioMatch(left, right);
+    if (
+      embeddings >= EMBEDDING_SIMILARITY &&
+      (audio || speech >= TRANSCRIPT_SIMILARITY || frames >= 0.75)
+    ) {
+      return { duplicate: true, reason: "perceptual-similarity" };
     }
   }
   return { duplicate: false, reason: null };
@@ -619,6 +701,7 @@ export function candidateFromMoment(
       sampled?.audioSignature ??
       mediaAudioSignature(media, moment.startMs, moment.endMs),
     frameHashes: stored?.frameHashes ?? sampled?.frameHashes ?? null,
+    visualEmbedding: stored?.visualEmbedding ?? sampled?.visualEmbedding ?? null,
     uniquePreviewPath: uniquePreview(moment.previewPath, media?.thumbnailPath),
     outcome: moment.category,
     confidence: moment.scores?.payoff ?? null,
@@ -633,7 +716,8 @@ export function candidateFromLibraryItem(item: LibraryItem): HighlightIdentityCa
     return null;
   }
   const evidenceSequence = (encounter.evidenceTimeline ?? [])
-    .map((point) => `${point.kind}:${point.text}`.trim())
+    .filter((point) => /frame|hash|embed|visual/i.test(point.kind))
+    .map((point) => point.text.trim())
     .filter((value) => value.length > 1);
   return {
     id: item.id,
@@ -651,7 +735,8 @@ export function candidateFromLibraryItem(item: LibraryItem): HighlightIdentityCa
     outcome: encounter.outcome,
     confidence: encounter.confidence ?? null,
     hasDecision: Boolean(item.encounterDecision),
-    frameHashes: null,
+    frameHashes: evidenceSequence.length ? evidenceSequence : null,
+    visualEmbedding: null,
     speechMs: distinctiveSpeech({
       id: item.id,
       mediaId: item.mediaId ?? item.sourcePath,
@@ -690,6 +775,37 @@ export function consolidateProjectMoments(
     };
   });
   return consolidateHighlightCandidates(candidates);
+}
+
+export function momentsNeedingDeepEvidence(
+  project: Project,
+  rangeEvidence?: RangeEvidenceMap,
+): string[] {
+  const candidates = project.moments.map((moment) =>
+    candidateFromMoment(moment, project, rangeEvidence),
+  );
+  const needed = new Set<string>();
+  for (let i = 0; i < candidates.length; i += 1) {
+    const left = candidates[i]!;
+    if (visualSequence(left)?.length) {
+      continue;
+    }
+    for (let j = 0; j < candidates.length; j += 1) {
+      if (i === j) {
+        continue;
+      }
+      const right = candidates[j]!;
+      if (!sameMedia(left, right) || !similarDuration(left, right)) {
+        continue;
+      }
+      if (temporalOverlap(left, right) > 0) {
+        continue;
+      }
+      needed.add(left.id);
+      break;
+    }
+  }
+  return [...needed];
 }
 
 export function canonicalLibraryIdsFromProject(

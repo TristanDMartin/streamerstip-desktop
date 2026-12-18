@@ -126,6 +126,41 @@ describe("highlightDedupe", () => {
     expect(unique.some((item) => item.id === "encounter:door-speech")).toBe(false);
   });
 
+  it("keeps overlapping library cards when ordered frames conflict", () => {
+    const left = encounter({
+      id: "encounter:kill-mid",
+      title: "Nice shot",
+      startSec: 40,
+      endSec: 50,
+    });
+    const right = encounter({
+      id: "encounter:kill-long",
+      title: "Nice shot",
+      startSec: 41,
+      endSec: 51,
+    });
+    left.encounter = {
+      ...left.encounter!,
+      evidenceTimeline: [
+        { atSec: 40, kind: "frame", text: "dust-mid" },
+        { atSec: 44, kind: "frame", text: "peek-left" },
+        { atSec: 48, kind: "frame", text: "kill-one" },
+      ],
+    };
+    right.encounter = {
+      ...right.encounter!,
+      evidenceTimeline: [
+        { atSec: 41, kind: "frame", text: "dust-mid" },
+        { atSec: 45, kind: "frame", text: "hold-long" },
+        { atSec: 49, kind: "frame", text: "kill-two" },
+      ],
+    };
+    expect(uniqueHighlightItems([left, right]).map((item) => item.id).sort()).toEqual([
+      "encounter:kill-long",
+      "encounter:kill-mid",
+    ]);
+  });
+
   it("library media view keeps canonical encounters and drops duplicate-linked exports from the list", () => {
     const items = [
       encounter({ id: "encounter:wide", title: "Wait, what just happened?", startSec: 2.3, endSec: 37 }),

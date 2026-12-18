@@ -75,9 +75,53 @@ fn gap(left: &ScannerEncounter, right: &ScannerEncounter) -> f64 {
 fn sequence(row: &ScannerEncounter) -> Vec<String> {
     row.evidence_timeline
         .iter()
-        .map(|point| format!("{}:{}", point.kind, point.text))
+        .filter(|point| {
+            let kind = point.kind.to_ascii_lowercase();
+            kind.contains("frame")
+                || kind.contains("hash")
+                || kind.contains("embed")
+                || kind.contains("visual")
+        })
+        .map(|point| point.text.trim().to_string())
         .filter(|value| value.len() > 1)
         .collect()
+}
+
+fn is_hex_hash(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+fn hash_similarity(left: &str, right: &str) -> f64 {
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    if normalize_text(left) == normalize_text(right) {
+        return 1.0;
+    }
+    if is_hex_hash(left) && is_hex_hash(right) && left.len() == right.len() {
+        let bits = (left.len() * 4) as f64;
+        let diff = left
+            .chars()
+            .zip(right.chars())
+            .map(|(a, b)| {
+                let xor = a.to_digit(16).unwrap_or(0) as u8 ^ b.to_digit(16).unwrap_or(0) as u8;
+                xor.count_ones()
+            })
+            .sum::<u32>() as f64;
+        return if bits == 0.0 { 0.0 } else { 1.0 - diff / bits };
+    }
+    0.0
+}
+
+fn sequence_motion(values: &[String]) -> f64 {
+    if values.len() < 2 {
+        return 0.0;
+    }
+    let total: f64 = values
+        .windows(2)
+        .map(|pair| 1.0 - hash_similarity(&pair[0], &pair[1]))
+        .sum();
+    total / (values.len() - 1) as f64
 }
 
 fn sequence_similarity(left: &[String], right: &[String]) -> f64 {
@@ -88,8 +132,8 @@ fn sequence_similarity(left: &[String], right: &[String]) -> f64 {
     let shared = left
         .iter()
         .zip(right.iter())
-        .filter(|(a, b)| normalize_text(a) == normalize_text(b))
-        .count() as f64;
+        .map(|(a, b)| hash_similarity(a, b))
+        .sum::<f64>();
     shared / length
 }
 
@@ -133,12 +177,15 @@ fn distinct_creator_events(left: &ScannerEncounter, right: &ScannerEncounter) ->
 }
 
 fn content_evidence(left: &ScannerEncounter, right: &ScannerEncounter) -> bool {
-    let frames = sequence_similarity(&sequence(left), &sequence(right));
-    if frames >= SEQUENCE_SIMILARITY {
+    let left_frames = sequence(left);
+    let right_frames = sequence(right);
+    let frames = sequence_similarity(&left_frames, &right_frames);
+    let motion_ok = (sequence_motion(&left_frames) - sequence_motion(&right_frames)).abs() <= 0.25;
+    if frames >= SEQUENCE_SIMILARITY && motion_ok && sequence_motion(&left_frames) >= 0.08 {
         return true;
     }
     let speech = transcript_similarity(left, right);
-    speech >= 0.72 && similar_duration(left, right) && frames >= 0.75
+    speech >= 0.72 && similar_duration(left, right) && frames >= 0.75 && motion_ok
 }
 
 pub fn same_highlight_event(left: &ScannerEncounter, right: &ScannerEncounter) -> bool {
@@ -174,7 +221,7 @@ pub fn same_highlight_event(left: &ScannerEncounter, right: &ScannerEncounter) -
     }
     distance > CROSS_WINDOW_GAP_SEC
         && similar_duration(left, right)
-        && sequence_similarity(&sequence(left), &sequence(right)) >= SEQUENCE_SIMILARITY
+        && content_evidence(left, right)
 }
 
 pub fn representative_score(row: &ScannerEncounter) -> f64 {
@@ -279,5 +326,65 @@ mod tests {
         let right = row("b", 21.0, 31.0, "Chest loot", &["hall", "chest", "loot"]);
         assert!(!same_highlight_event(&left, &right));
         assert_eq!(consolidate_encounters(&[left, right]).len(), 2);
+    }
+
+    #[test]
+    fn repeated_dialogue_with_different_frames_stays() {
+        let mut left = row("kill-a", 40.0, 50.0, "Nice shot", &["map", "peek", "kill"]);
+        let mut right = row("kill-b", 90.0, 100.0, "Nice shot", &["map", "rotate", "miss"]);
+        left.description = Some("Nice shot".into());
+        right.description = Some("Nice shot".into());
+        assert!(!same_highlight_event(&left, &right));
+    }
+
+    #[test]
+    fn close_hex_hashes_collapse_resolution_variants() {
+        let left = row(
+            "res-1080",
+            22.0,
+            31.0,
+            "Bridge hold",
+            &["ffff0000aaaabbbb", "1111222233334444", "abcdabcdabcdabcd"],
+        );
+        let right = row(
+            "res-720",
+            640.0,
+            649.0,
+            "Bridge hold",
+            &["fffe0000aaaabbbb", "1111222233334444", "abcdabcdabcdabce"],
+        );
+        assert!(same_highlight_event(&left, &right));
+    }
+
+    #[test]
+    fn distant_resolution_mismatch_stays() {
+        let left = row(
+            "res-a",
+            22.0,
+            31.0,
+            "Bridge hold",
+            &["ffff0000aaaabbbb", "1111222233334444", "abcdabcdabcdabcd"],
+        );
+        let right = row(
+            "res-b",
+            640.0,
+            649.0,
+            "Bridge hold",
+            &["0000ffff55554444", "9999888877776666", "1234123412341234"],
+        );
+        assert!(!same_highlight_event(&left, &right));
+    }
+
+    #[test]
+    fn hud_text_alone_does_not_collapse_distant_events() {
+        let mut left = row("hud-a", 12.0, 22.0, "Round start", &[]);
+        let mut right = row("hud-b", 80.0, 90.0, "Round start", &[]);
+        left.evidence_timeline = vec![EvidencePoint {
+            at_sec: 12.0,
+            kind: "Screen text".into(),
+            text: "HEALTH 100".into(),
+        }];
+        right.evidence_timeline = left.evidence_timeline.clone();
+        assert!(!same_highlight_event(&left, &right));
     }
 }

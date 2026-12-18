@@ -98,6 +98,7 @@ export interface MomentScores {
 export interface MomentIdentityEvidence {
   frameHashes?: string[] | null;
   audioSignature?: string | null;
+  visualEmbedding?: number[] | null;
 }
 
 export interface Moment {
