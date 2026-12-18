@@ -495,6 +495,70 @@ fn patch_intensive_marker_user_cancelled(job_dir: &std::path::Path, now: &str) {
     let _ = crate::atomic::write_json(&marker_path, &marker);
 }
 
+/// Replace one JSON string field in the original document bytes.
+/// Cancel must not round-trip identity through serde_json::Value (BTreeMap alphabetizes keys).
+fn replace_json_quoted_field(raw: &str, key: &str, new_value: &str) -> Option<String> {
+    let key_token = format!("\"{key}\"");
+    let mut search_from = 0usize;
+    while let Some(rel) = raw[search_from..].find(&key_token) {
+        let key_at = search_from + rel;
+        let mut idx = key_at + key_token.len();
+        let bytes = raw.as_bytes();
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if idx >= bytes.len() || bytes[idx] != b':' {
+            search_from = key_at + 1;
+            continue;
+        }
+        idx += 1;
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if idx >= bytes.len() || bytes[idx] != b'"' {
+            search_from = key_at + 1;
+            continue;
+        }
+        let value_start = idx;
+        idx += 1;
+        while idx < bytes.len() {
+            if bytes[idx] == b'\\' {
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            if bytes[idx] == b'"' {
+                let value_end = idx + 1;
+                let encoded = serde_json::to_string(new_value).ok()?;
+                let mut out = String::with_capacity(raw.len() + encoded.len());
+                out.push_str(&raw[..value_start]);
+                out.push_str(&encoded);
+                out.push_str(&raw[value_end..]);
+                return Some(out);
+            }
+            idx += 1;
+        }
+        return None;
+    }
+    None
+}
+
+fn patch_checkpoint_cancelled_preserving_identity(raw: &str, now: &str) -> Option<String> {
+    let parsed = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let status = parsed
+        .get("status")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if status == "completed" || status == "cancelled" {
+        return None;
+    }
+    let with_status = replace_json_quoted_field(raw, "status", "cancelled")?;
+    if with_status.contains("\"updatedAt\"") {
+        replace_json_quoted_field(&with_status, "updatedAt", now)
+    } else {
+        Some(with_status)
+    }
+}
+
 fn patch_longform_checkpoints_cancelled(job_dir: &std::path::Path, now: &str) {
     let cache_root = job_dir.join("analysis-cache");
     let Ok(entries) = std::fs::read_dir(&cache_root) else {
@@ -508,19 +572,10 @@ fn patch_longform_checkpoints_cancelled(job_dir: &std::path::Path, now: &str) {
         let Ok(raw) = std::fs::read_to_string(&checkpoint) else {
             continue;
         };
-        let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Some(patched) = patch_checkpoint_cancelled_preserving_identity(&raw, now) else {
             continue;
         };
-        let status = parsed
-            .get("status")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        if status == "completed" || status == "cancelled" {
-            continue;
-        }
-        parsed["status"] = serde_json::Value::String("cancelled".into());
-        parsed["updatedAt"] = serde_json::Value::String(now.to_string());
-        let _ = crate::atomic::write_json(&checkpoint, &parsed);
+        let _ = crate::atomic::atomic_write(&checkpoint, patched.as_bytes());
     }
 }
 
@@ -1293,6 +1348,61 @@ mod tests {
         .unwrap();
         assert_eq!(checkpoint["status"], "cancelled");
         assert_eq!(checkpoint["lastCompletedIndex"], 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancel_preserves_engine_checkpoint_identity_key_order() {
+        let root = std::env::temp_dir().join(format!(
+            "tippy-cancel-identity-order-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cache = root.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        let checkpoint = cache.join("longform-checkpoint.json");
+        let original = concat!(
+            "{\n",
+            "  \"version\": \"tippy.longform-checkpoint.v1\",\n",
+            "  \"schemaVersion\": 3,\n",
+            "  \"cacheKey\": \"key\",\n",
+            "  \"identity\": {\n",
+            "    \"schemaVersion\": 3,\n",
+            "    \"sourcePath\": \"E:\\\\clip.mp4\",\n",
+            "    \"sizeBytes\": 12,\n",
+            "    \"mtimeMs\": 1.5,\n",
+            "    \"sampledHash\": \"abc\",\n",
+            "    \"durationSec\": 1802.856,\n",
+            "    \"audioTrack\": 0,\n",
+            "    \"category\": \"universal\",\n",
+            "    \"faceMode\": \"yunet\",\n",
+            "    \"providerVersions\": {\n",
+            "      \"fasterWhisper\": \"faster-whisper-small.en\",\n",
+            "      \"ocr\": \"rapidocr\",\n",
+            "      \"siglip\": \"siglip-base-patch16-224\",\n",
+            "      \"qwen\": \"qwen3-vl\",\n",
+            "      \"yunet\": \"yunet.onnx\"\n",
+            "    }\n",
+            "  },\n",
+            "  \"status\": \"running\",\n",
+            "  \"lastCompletedIndex\": 7,\n",
+            "  \"updatedAt\": \"2026-12-18T02:00:00.000Z\"\n",
+            "}\n"
+        );
+        std::fs::write(&checkpoint, original).unwrap();
+        super::mark_scanner_job_user_cancelled(&root);
+        let patched = std::fs::read_to_string(&checkpoint).unwrap();
+        assert!(patched.contains("\"status\": \"cancelled\""));
+        assert!(patched.contains("\"siglip\": \"siglip-base-patch16-224\",\n      \"qwen\": \"qwen3-vl\""));
+        assert!(!patched.contains("\"qwen\": \"qwen3-vl\",\n      \"siglip\": \"siglip-base-patch16-224\""));
+        let identity_start = original.find("\"identity\"").unwrap();
+        let identity_end = original.find("\"status\"").unwrap();
+        assert_eq!(
+            &patched[patched.find("\"identity\"").unwrap()..patched.find("\"status\"").unwrap()],
+            &original[identity_start..identity_end]
+        );
+        let value: serde_json::Value = serde_json::from_str(&patched).unwrap();
+        assert_eq!(value["status"], "cancelled");
+        assert_eq!(value["lastCompletedIndex"], 7);
         let _ = std::fs::remove_dir_all(&root);
     }
 
