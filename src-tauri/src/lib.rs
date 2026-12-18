@@ -192,6 +192,13 @@ fn guard_resume_safe_mode(
         "info",
         "Tippy Guard: Resume in Safe Mode cleared crash recovery after admission checks",
     );
+    if guard::is_canonical_session_authorized() {
+        log::log_line(
+            &state.log_path,
+            "info",
+            "Tippy Guard re-authorized canonical session after Resume in Safe Mode",
+        );
+    }
     let snap = guard::snapshot_dto(&persisted);
     let _ = app.emit("tippy://guard/snapshot", &snap);
     Ok(snap)
@@ -1232,8 +1239,12 @@ mod startup_telemetry_tests {
         let source = include_str!("lib.rs");
         let startup = source.rsplit_once("pub fn run()").unwrap().1
             .split_once("write_canonical_preflight(&dir").unwrap().0;
-        assert_eq!(startup.matches("match authorize_at_startup()").count(), 2);
+        assert_eq!(startup.matches("match authorize_at_startup()").count(), 1);
         assert!(!startup.contains("guard::authorize_canonical_session()"));
+        let recover_at = startup.find("service::recover_all(&state)").unwrap();
+        let crash_at = startup.find("guard::on_crash_safe_startup").unwrap();
+        let auth_at = startup.find("match authorize_at_startup()").unwrap();
+        assert!(recover_at < crash_at && crash_at < auth_at);
         let helper = source.split_once("fn authorize_at_startup()").unwrap().1
             .split_once("#[cfg(test)]").unwrap().0;
         let (_, after_publish) = helper.split_once("publish_host_metrics_cache(host)").unwrap();
@@ -1286,39 +1297,49 @@ pub fn run() {
                     "info",
                     "TIPPY_SAFE_STARTUP: intensive VOD intelligence disabled until manually enabled",
                 );
-                if session_authorize {
-                    match authorize_at_startup() {
-                        Ok(()) => {
-                            // Process-local only — does not rewrite flags.json / production defaults.
-                            state.flags.desktop_vod_intelligence = true;
-                            log::log_line(
-                                &state.log_path,
-                                "info",
-                                "Tippy Guard admitted canonical session authorization for this Preview process",
-                            );
-                        }
-                        Err(err) => {
-                            guard::mark_canonical_session_blocked(&err);
-                            log::log_line(
-                                &state.log_path,
-                                "warn",
-                                &format!(
-                                    "Canonical session authorization blocked (no Scout fallback while requested): {err}"
-                                ),
-                            );
-                        }
-                    }
-                }
             } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
                 state.flags.desktop_vod_intelligence = true;
-            } else if session_authorize {
+            }
+            let data_dir = {
+                let store = state.store.lock().expect("store");
+                store.root().to_path_buf()
+            };
+            guard::set_runtime_data_dir(data_dir.clone());
+            // Classify cancel / restart / crash before session authorization so
+            // crash-safe startup cannot wipe a session that Guard just admitted.
+            let ids = service::recover_all(&state);
+            let guard_state = guard::on_crash_safe_startup(&data_dir, ids.len());
+            if !ids.is_empty() || guard_state.crash_recovery {
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    &format!(
+                        "Tippy Guard recovery: {} project(s) settled; crash_recovery={} restart_loop_blocked={}",
+                        ids.len(),
+                        guard_state.crash_recovery,
+                        guard_state.restart_loop_blocked
+                    ),
+                );
+            }
+            let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
+            let guard_locked = guard_state.crash_recovery
+                || guard_state.emergency_active
+                || guard_state.restart_loop_blocked;
+            let want_session = session_authorize
+                || (!safe_startup && state.flags.desktop_vod_intelligence);
+            if want_session && !guard_locked {
                 match authorize_at_startup() {
                     Ok(()) => {
+                        // Process-local only — does not rewrite flags.json / production defaults.
                         state.flags.desktop_vod_intelligence = true;
                         log::log_line(
                             &state.log_path,
                             "info",
-                            "Tippy Guard admitted canonical session authorization for this process",
+                            if safe_startup {
+                                "Tippy Guard admitted canonical session authorization for this Preview process"
+                            } else {
+                                "Tippy Guard admitted canonical session authorization for this process"
+                            },
                         );
                     }
                     Err(err) => {
@@ -1326,10 +1347,18 @@ pub fn run() {
                         log::log_line(
                             &state.log_path,
                             "warn",
-                            &format!("Canonical session authorization blocked: {err}"),
+                            &format!(
+                                "Canonical session authorization blocked (no Scout fallback while requested): {err}"
+                            ),
                         );
                     }
                 }
+            } else if want_session && guard_locked {
+                log::log_line(
+                    &state.log_path,
+                    "warn",
+                    "Canonical session authorization deferred until Tippy Guard crash/emergency/restart-loop lock is cleared",
+                );
             }
             write_canonical_preflight(&dir, &state);
             if matches!(
@@ -1377,26 +1406,6 @@ pub fn run() {
                     "OBS chat channel is off until desktopChatReplay is true",
                 );
             }
-            let ids = service::recover_all(&state);
-            let data_dir = {
-                let store = state.store.lock().expect("store");
-                store.root().to_path_buf()
-            };
-            let guard_state = guard::on_crash_safe_startup(&data_dir, ids.len());
-            if !ids.is_empty() || guard_state.crash_recovery {
-                log::log_line(
-                    &state.log_path,
-                    "info",
-                    &format!(
-                        "Tippy Guard recovery: {} project(s) settled; crash_recovery={} restart_loop_blocked={}",
-                        ids.len(),
-                        guard_state.crash_recovery,
-                        guard_state.restart_loop_blocked
-                    ),
-                );
-            }
-            guard::set_runtime_data_dir(data_dir.clone());
-            let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
             // Backend watchdog — independent of React/WebView. Uses native memory counters.
             {
                 let handle = app.handle().clone();
@@ -1965,6 +1974,15 @@ mod pick_video_regression_tests {
         assert!(
             src.contains("WindowEvent::CloseRequested") || src.contains("WindowEvent::Destroyed"),
             "CloseRequested/Destroyed must cancel in-flight work"
+        );
+        let service = include_str!("service.rs");
+        assert!(
+            service.contains("mark_scanner_job_user_cancelled"),
+            "close/quit must mark intensive work user-cancelled so reopen is not crash recovery"
+        );
+        assert!(
+            service.contains("reauthorize_canonical_session_if_unlocked"),
+            "Resume Analysis must re-authorize a canonical session after Guard admits"
         );
     }
 

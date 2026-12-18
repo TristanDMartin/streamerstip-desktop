@@ -294,18 +294,48 @@ fn terminate_pid_tree(pid: u32) {
     }
 }
 
+static EXPLICIT_CANONICAL_RESUME: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn mark_explicit_canonical_resume() {
+    EXPLICIT_CANONICAL_RESUME.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn take_explicit_canonical_resume() -> bool {
+    EXPLICIT_CANONICAL_RESUME.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(crate) fn kill_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
 pub fn start(program: &str, args: &[String]) -> Result<String, String> {
-    start_checked(program, args, None)
+    start_checked(program, args, None, false)
+}
+
+/// User-clicked Resume Analysis. Engine crash markers still require this
+/// explicit authorization; first Find AI must not set it.
+pub fn start_explicit_resume(program: &str, args: &[String]) -> Result<String, String> {
+    start_checked(program, args, None, true)
 }
 
 pub(crate) fn start_recovery(args: &[String], job_id: &str) -> Result<String, String> {
     if !crate::guard::is_canonical_session_authorized() || args.get(2).map(String::as_str) != Some("job") {
         return Err("Unauthorized recovery".into());
     }
-    start_checked("node", args, Some(job_id))
+    start_checked("node", args, Some(job_id), true)
 }
 
-fn start_checked(program: &str, args: &[String], recovery: Option<&str>) -> Result<String, String> {
+fn start_checked(
+    program: &str,
+    args: &[String],
+    recovery: Option<&str>,
+    manual_resume: bool,
+) -> Result<String, String> {
     validate(program, args)?;
     let scanner = if args.get(2).map(String::as_str) == Some("job") {
         let options = parse_job_options(&args[3..])?;
@@ -340,6 +370,11 @@ fn start_checked(program: &str, args: &[String], recovery: Option<&str>) -> Resu
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if manual_resume {
+        command.env("TIPPY_MANUAL_INTENSIVE_RESUME", "1");
+    } else {
+        command.env_remove("TIPPY_MANUAL_INTENSIVE_RESUME");
+    }
     // Windows: hidden + suspended so containment is verified before the worker runs.
     crate::win_cmd::apply_create_no_window_suspended(&mut command);
     let mut child = command.spawn().map_err(|_| "sidecar_failed".to_string())?;
@@ -945,15 +980,6 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
 #[cfg(test)]
 mod tests {
     use super::{parse_job_options, validate};
-    use std::sync::{Mutex, OnceLock};
-
-    /// Process-global kill tests share JOBS; serialize so parallel runners do not steal dummies.
-    fn kill_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-    }
 
     #[test]
     fn refuses_a_shell_a_relative_cli_and_a_remote_argument() {
@@ -973,7 +999,7 @@ mod tests {
 
     #[test]
     fn harmless_dummy_is_terminated_by_emergency_stop_all() {
-        let _guard = kill_test_lock();
+        let _guard = super::kill_test_lock();
         let _ = super::emergency_stop_all();
         let (id, pid) = super::spawn_harmless_dummy().expect("dummy");
         assert!(
@@ -1002,7 +1028,7 @@ mod tests {
     #[test]
     fn shutdown_path_kills_spawned_job_with_no_leftover_workers() {
         // M1: close/quit uses the same kill path as Guard emergency_stop_all.
-        let _guard = kill_test_lock();
+        let _guard = super::kill_test_lock();
         let _ = super::emergency_stop_all();
         let (_id, pid) = super::spawn_harmless_dummy().expect("dummy");
         assert!(super::process_is_alive(pid));
@@ -1410,7 +1436,7 @@ mod tests {
     #[test]
     fn df86e_desktop_cancel_then_engine_admission_probe() {
         let engine = std::env::var("TIPPY_STREAMERSTIP_REACT_ROOT").unwrap_or_else(|_| {
-            r"E:\streamerstipReact-unified-pin".to_string()
+            r"E:\streamerstipReact-longform-resume-pin-fc63404b".to_string()
         });
         let probe = std::path::Path::new(&engine)
             .join("services")
@@ -1489,6 +1515,65 @@ mod tests {
             admitted.status.code(),
             Some(0),
             "user-cancel must admit: {}",
+            String::from_utf8_lossy(&admitted.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Crash marker stays refused until explicit manual resume; user-cancel admits.
+    #[test]
+    fn crash_marker_requires_manual_resume_engine_admission() {
+        let probe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("scripts")
+            .join("windows")
+            .join("guard-session-admission-probe.mjs");
+        if !probe.is_file() {
+            eprintln!("skip: missing admission probe at {}", probe.display());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "tippy-crash-manual-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::atomic::write_json(
+            &root.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 2147000111u64,
+                "startedAt": "2026-12-18T02:25:38.840Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        let blocked = std::process::Command::new("node")
+            .args([
+                "--experimental-strip-types",
+                probe.to_str().unwrap(),
+                root.to_str().unwrap(),
+            ])
+            .env_remove("TIPPY_MANUAL_INTENSIVE_RESUME")
+            .output()
+            .expect("spawn crash admission probe");
+        assert_ne!(blocked.status.code(), Some(0), "crash must refuse auto-resume");
+        let admitted = std::process::Command::new("node")
+            .args([
+                "--experimental-strip-types",
+                probe.to_str().unwrap(),
+                root.to_str().unwrap(),
+            ])
+            .env("TIPPY_MANUAL_INTENSIVE_RESUME", "1")
+            .output()
+            .expect("spawn manual resume admission probe");
+        assert_eq!(
+            admitted.status.code(),
+            Some(0),
+            "explicit manual resume must admit crash marker: {}",
             String::from_utf8_lossy(&admitted.stderr)
         );
         let _ = std::fs::remove_dir_all(&root);

@@ -215,6 +215,27 @@ pub fn authorize_canonical_session() -> Result<(), String> {
     authorize_canonical_session_at(runtime_data_dir())
 }
 
+/// Re-admit a canonical session after Guard is unlocked. Never clears
+/// crash / emergency / restart-loop locks that must stay locked.
+pub fn reauthorize_canonical_session_if_unlocked(data_dir: &Path) -> Result<(), String> {
+    let snap = snapshot_dto(&load_state(data_dir));
+    if snap.restart_loop_blocked {
+        let reason = snap
+            .last_issue
+            .unwrap_or_else(|| "Tippy Guard restart-loop lock is active.".into());
+        mark_canonical_session_blocked(&reason);
+        return Err(reason);
+    }
+    if snap.crash_recovery || snap.emergency_active {
+        let reason = snap.last_issue.unwrap_or_else(|| {
+            "Tippy Guard crash recovery / emergency lock blocks canonical session auth.".into()
+        });
+        mark_canonical_session_blocked(&reason);
+        return Err(reason);
+    }
+    authorize_canonical_session_at(Some(data_dir))
+}
+
 pub fn authorize_canonical_session_at(data_dir: Option<&Path>) -> Result<(), String> {
     // Request is active for this process until auth succeeds or crash clears it.
     CANONICAL_SCOUT_FALLBACK_FORBIDDEN.store(true, Ordering::SeqCst);
@@ -245,7 +266,11 @@ pub fn authorize_canonical_session_at(data_dir: Option<&Path>) -> Result<(), Str
             return Err(reason);
         }
     }
-    if let Err(err) = admit_media_spawn(CANONICAL_SESSION_ADMIT_KIND) {
+    let admit_dir = match data_dir {
+        Some(dir) => Some(dir),
+        None => runtime_data_dir(),
+    };
+    if let Err(err) = admit_media_spawn_at(CANONICAL_SESSION_ADMIT_KIND, admit_dir) {
         mark_canonical_session_blocked(&err);
         return Err(err);
     }
@@ -546,7 +571,11 @@ pub fn resume_safe_mode(data_dir: &Path) -> DesktopResult<GuardPersistedState> {
         )));
     }
     set_profile(data_dir, "streaming_safe")?;
-    clear_crash_recovery(data_dir)
+    let cleared = clear_crash_recovery(data_dir)?;
+    // Safe Mode clears the persisted crash lock after admission. Re-establish
+    // the process-local canonical session only when Guard now admits it.
+    let _ = reauthorize_canonical_session_if_unlocked(data_dir);
+    Ok(cleared)
 }
 
 /// Probe live recovery claims for the emergency popup (no invented "verified").
@@ -816,7 +845,11 @@ pub fn set_pressure_label(
 /// Admit media/FFmpeg spawns. Lightweight probe/thumb allowed until critical;
 /// intensive work requires Normal/Elevated only (and no crash lock).
 pub fn admit_media_spawn(kind: &str) -> Result<(), String> {
-    let Some(data_dir) = runtime_data_dir() else {
+    admit_media_spawn_at(kind, runtime_data_dir())
+}
+
+fn admit_media_spawn_at(kind: &str, data_dir: Option<&Path>) -> Result<(), String> {
+    let Some(data_dir) = data_dir else {
         #[cfg(test)]
         {
             return Ok(());
@@ -1131,6 +1164,7 @@ mod tests {
     fn admit_lightweight_probe_when_telemetry_unavailable_persisted() {
         // CI hosts report real native RAM. Inject Unavailable explicitly — do not
         // assume a fresh RUNTIME_DATA_DIR OnceLock or empty host cache.
+        let _lock = canonical_session_test_lock();
         resources::clear_host_metrics_cache_for_test();
         record_telemetry_fault(resources::TelemetryHealth::Unavailable);
         let dir = runtime_data_dir()
@@ -1144,6 +1178,7 @@ mod tests {
                 set_runtime_data_dir(created.clone());
                 created
             });
+        std::fs::create_dir_all(&dir).unwrap();
         let mut state = load_state(&dir);
         state.pressure_level = "telemetry_unavailable".into();
         state.crash_recovery = false;
@@ -1171,6 +1206,7 @@ mod tests {
 
     #[test]
     fn admit_refuses_intensive_when_telemetry_unavailable_persisted() {
+        let _lock = canonical_session_test_lock();
         resources::clear_host_metrics_cache_for_test();
         record_telemetry_fault(resources::TelemetryHealth::Unavailable);
         let dir = runtime_data_dir()
@@ -1184,6 +1220,7 @@ mod tests {
                 set_runtime_data_dir(created.clone());
                 created
             });
+        std::fs::create_dir_all(&dir).unwrap();
         let mut state = load_state(&dir);
         state.pressure_level = "telemetry_unavailable".into();
         state.crash_recovery = false;
@@ -1377,6 +1414,7 @@ mod tests {
 
     #[test]
     fn resume_safe_mode_clears_crash_recovery_when_pressure_normal() {
+        let _lock = canonical_session_test_lock();
         let dir = std::env::temp_dir().join(format!(
             "tippy-guard-resume-{}",
             uuid::Uuid::new_v4().simple()
@@ -1391,6 +1429,89 @@ mod tests {
         assert!(!next.crash_recovery);
         assert!(!next.emergency_active);
         assert_eq!(next.profile, "streaming_safe");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_startup_then_safe_mode_reauthorizes_canonical_session() {
+        let _lock = canonical_session_test_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-reauth-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        reset_canonical_session_for_test();
+        record_telemetry_ok();
+        authorize_canonical_session_at(Some(dir.as_path())).unwrap();
+        assert!(is_canonical_session_authorized());
+        let crashed = on_crash_safe_startup(&dir, 1);
+        assert!(crashed.crash_recovery);
+        assert!(!is_canonical_session_authorized());
+        assert_eq!(
+            canonical_session_block_reason().as_deref(),
+            Some("Tippy Guard crash-safe startup cleared canonical session authorization.")
+        );
+        let refused = reauthorize_canonical_session_if_unlocked(&dir).expect_err("crash lock stays");
+        assert!(!refused.is_empty());
+        assert!(load_state(&dir).crash_recovery);
+        assert!(load_state(&dir).emergency_active);
+        assert!(!is_canonical_session_authorized());
+        record_telemetry_ok();
+        let next = resume_safe_mode(&dir).unwrap();
+        assert!(!next.crash_recovery);
+        assert!(!next.emergency_active);
+        assert!(is_canonical_session_authorized());
+        assert!(canonical_session_block_reason().is_none());
+        reset_canonical_session_for_test();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_or_restart_startup_does_not_clear_or_block_session_auth() {
+        let _lock = canonical_session_test_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-cancel-restart-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        reset_canonical_session_for_test();
+        record_telemetry_ok();
+        let clean = on_crash_safe_startup(&dir, 0);
+        assert!(!clean.crash_recovery);
+        assert!(!clean.emergency_active);
+        assert!(!clean.restart_loop_blocked);
+        authorize_canonical_session_at(Some(dir.as_path())).unwrap();
+        assert!(is_canonical_session_authorized());
+        reauthorize_canonical_session_if_unlocked(&dir).unwrap();
+        assert!(is_canonical_session_authorized());
+        reset_canonical_session_for_test();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_loop_stays_locked_and_session_auth_stays_refused() {
+        let _lock = canonical_session_test_lock();
+        let dir = std::env::temp_dir().join(format!(
+            "tippy-guard-loop-session-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut state = GuardPersistedState::default();
+        state.crash_recovery = true;
+        state.emergency_active = true;
+        state.restart_loop_blocked = true;
+        state.last_issue = Some("restart-loop lock".into());
+        save_state(&dir, &state).unwrap();
+        reset_canonical_session_for_test();
+        let err = resume_safe_mode(&dir).expect_err("restart loop must refuse Safe Mode");
+        assert!(err.to_string().to_lowercase().contains("restart-loop"));
+        assert!(load_state(&dir).restart_loop_blocked);
+        assert!(load_state(&dir).crash_recovery);
+        let auth = reauthorize_canonical_session_if_unlocked(&dir)
+            .expect_err("restart loop must refuse session auth");
+        assert!(auth.to_lowercase().contains("restart"));
+        assert!(!is_canonical_session_authorized());
+        reset_canonical_session_for_test();
         let _ = fs::remove_dir_all(&dir);
     }
 

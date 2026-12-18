@@ -136,6 +136,8 @@ pub struct ShutdownCancelReport {
 /// Production quit/close: flip cancel flags, SIGTERM/Job-Object-kill children, Cancel every
 /// in-flight job so Tippy Activity cannot show "working on your content" after relaunch.
 pub fn shutdown_cancel_all_work(state: &AppState) -> DesktopResult<ShutdownCancelReport> {
+    #[cfg(test)]
+    let _kill_lock = crate::sidecar::kill_test_lock();
     if let Ok(cancels) = state.cancels.lock() {
         for flag in cancels.values() {
             flag.store(true, Ordering::Relaxed);
@@ -152,8 +154,19 @@ pub fn shutdown_cancel_all_work(state: &AppState) -> DesktopResult<ShutdownCance
     let projects_settled = cancel_all_inflight_jobs(&mut projects);
     {
         let store = lock(&state.store);
+        let root = store.root().to_path_buf();
         for project in &projects {
             store.save_project(project, true)?;
+            for media in &project.media {
+                let work = crate::canonical::scanner_work_dir(
+                    &root,
+                    &project.project_id,
+                    &media.media_id,
+                );
+                if work.is_dir() {
+                    crate::sidecar::mark_scanner_job_user_cancelled(&work);
+                }
+            }
         }
     }
     let workers_alive_after = sidecar::any_worker_alive();
@@ -1238,6 +1251,12 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
                 "Tippy Guard refused resume until resources clear: {err}"
             ))
         })?;
+        crate::guard::reauthorize_canonical_session_if_unlocked(&data_dir).map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused resume until canonical session is authorized: {err}"
+            ))
+        })?;
+        crate::sidecar::mark_explicit_canonical_resume();
     }
     let dependencies_met = crate::jobs::dependencies_satisfied(&project.jobs, &project.jobs[index]);
     let marked = if cancel_resume {
@@ -1464,6 +1483,8 @@ const PROVIDER_RECOVERY: &str = "recover-failed-temporal-v1";
 /// An explicit continuation keeps the old job id, owner, media, cancellation
 /// snapshot and scanner directory. No automatic recovery on project open.
 pub fn recover_analysis_job(state: &AppState, project_id: &str, job_id: &str) -> Result<Project, String> {
+    let data_dir = lock(&state.store).root().to_path_buf();
+    let _ = crate::guard::reauthorize_canonical_session_if_unlocked(&data_dir);
     if !crate::guard::is_canonical_session_authorized() || !crate::canonical::readiness(&state.flags).can_run {
         return Err("Recovery needs an authorized canonical session".into());
     }
@@ -2597,8 +2618,11 @@ fn run_canonical_vod_job(
     );
     // Guard admission happens inside sidecar::start for job.
     let recovery = claimed.subject_id == PROVIDER_RECOVERY;
+    let explicit_resume = crate::sidecar::take_explicit_canonical_resume();
     let sidecar_id = if recovery {
         crate::sidecar::start_recovery(&args, &claimed.job_id)?
+    } else if explicit_resume {
+        crate::sidecar::start_explicit_resume("node", &args)?
     } else {
         crate::sidecar::start("node", &args)?
     };
@@ -4986,5 +5010,72 @@ mod tests {
         let worker = director_assembly_worker(Path::new("/tmp/engine"));
         assert_eq!(worker.file_name().and_then(|name| name.to_str()), Some("desktopAssembly.ts"));
         assert_ne!(worker.file_name().and_then(|name| name.to_str()), Some("desktopDirector.ts"));
+    }
+
+    #[test]
+    fn close_and_reopen_after_cancel_is_not_crash_recovery() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Cancel close").unwrap();
+        let imported = import_video(&state, &project.project_id, &source).unwrap();
+        let media_id = imported.media[0].media_id.clone();
+        let work = crate::canonical::scanner_work_dir(&root, &project.project_id, &media_id);
+        let job = work.join("jobs").join("closehash");
+        std::fs::create_dir_all(job.join("analysis-cache").join("key")).unwrap();
+        crate::atomic::write_json(
+            &work.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 0,
+                "startedAt": "2026-12-18T02:00:00.000Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &job.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 21780,
+                "startedAt": "2026-12-18T02:00:00.000Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &job.join("source-identity.json"),
+            &serde_json::json!({ "id": "closehash" }),
+        )
+        .unwrap();
+        {
+            let store = lock(&state.store);
+            let mut saved = store.load_project(&project.project_id).unwrap();
+            saved.jobs[0].state = JobState::Running;
+            store.save_project(&saved, true).unwrap();
+        }
+        shutdown_cancel_all_work(&state).unwrap();
+        let nested: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(job.join("intensive-work.marker.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nested["exitReason"], "user-cancelled");
+        drop(state);
+        let relaunched = AppState::open(
+            root.clone(),
+            Box::new(FakeEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        let ids = recover_all(&relaunched);
+        assert!(ids.is_empty(), "intentional close already settled jobs");
+        let guard = crate::guard::on_crash_safe_startup(&root, ids.len());
+        assert!(!guard.crash_recovery);
+        assert!(!guard.emergency_active);
+        if crate::guard::runtime_data_dir() != Some(root.as_path()) {
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 }
