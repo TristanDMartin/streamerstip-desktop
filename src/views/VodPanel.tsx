@@ -22,6 +22,7 @@ interface VodPanelProps {
   mode: ProcessingMode;
   activity: ObsObservation;
   suspendProcessing: boolean;
+  creatorMode?: boolean;
   replayPath: string;
   replayAuthorized: boolean;
   replaySavedAt: string;
@@ -45,6 +46,7 @@ export function VodPanel({
   mode,
   activity,
   suspendProcessing,
+  creatorMode = false,
   replayPath,
   replayAuthorized,
   replaySavedAt,
@@ -124,6 +126,38 @@ export function VodPanel({
     } finally {
       setProcessing(false);
     }
+  }
+
+  if (creatorMode) {
+    return (
+      <section className="panel" data-testid="vod-stub">
+        <h2>Import recording</h2>
+        <p>
+          {enabled
+            ? "Add a local recording. Analysis stays on this PC."
+            : "Recording import is ready. Start analysis from New Project."}
+        </p>
+        <button
+          type="button"
+          className="secondary"
+          disabled={processing || !enabled}
+          onClick={async () => {
+            try {
+              const path = await pickVideo();
+              if (path) {
+                setFiles(path);
+                setAuthorized(false);
+              }
+            } catch (error) {
+              setProgress(String(error));
+            }
+          }}
+        >
+          Browse recording
+        </button>
+        {files ? <p data-testid="streamready-import-path">{files}</p> : null}
+      </section>
+    );
   }
 
   return (

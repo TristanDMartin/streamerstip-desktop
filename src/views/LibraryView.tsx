@@ -1,4 +1,5 @@
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { CompositionCanvas } from "../components/CompositionCanvas";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
   highlightClassification,
@@ -34,7 +35,16 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
-import { resolveScannerExportLayout } from "../lib/generateComposition";
+import {
+  previewAndRenderSpec,
+  resolvePortraitLayout,
+} from "../lib/generateComposition";
+import {
+  galleryExportLayout,
+  librarySharedComposition,
+  persistLibraryGalleryCamera,
+} from "../lib/resultsGallery";
+import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 import {
   ASPECT_FILTERS,
   canMoveFolder,
@@ -401,10 +411,10 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     <section className="workspace library-view" data-testid={highlights ? "ai-highlights-view" : "library-view"}>
       <header className="page-head">
         {!highlights && <p className="eyebrow">Library</p>}
-        <h1>{highlights ? "AI Highlights" : initialFilter === "recordings" ? "Recordings" : "Media library"}</h1>
+        <h1>{highlights ? "AI Highlights" : initialFilter === "recordings" ? "Recordings" : "Media Library"}</h1>
         {!highlights && (
           <p className="lede">
-            Folders are labels. Original recordings stay where they are. Trash is recoverable.
+            Browse recordings and exports on this PC. Original files stay where they are.
           </p>
         )}
       </header>
@@ -901,33 +911,57 @@ function LibraryCard({
   const [versionId, setVersionId] = useState("");
   const [exporting, setExporting] = useState(false);
   const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">(
-    () => resolveScannerExportLayout({
-      orientation: "vertical",
-      layout: "full",
-      webcamGeometry: item.webcamGeometry,
-    }) as "full" | "balanced" | "floating" | "gameplay",
+    () =>
+      resolvePortraitLayout({
+        requested: null,
+        facecam: item.webcamGeometry?.crop,
+        geometry: item.webcamGeometry,
+      }),
   );
   const [region, setRegion] = useState(item.webcamGeometry?.crop ?? "");
   const [captions, setCaptions] = useState(true);
+  const [compositionTick, setCompositionTick] = useState(0);
+  const sharedComposition = librarySharedComposition({
+    item,
+    layout,
+    facecam: region.trim() || item.webcamGeometry?.crop || "",
+    aspect: "vertical",
+  });
+  const exportSpec = previewAndRenderSpec(sharedComposition);
   const exportAs = async (orientation: "horizontal" | "vertical") => {
     setExporting(true);
     try {
       const stored = item.webcamGeometry?.crop ?? "";
+      const crop = region.trim() || stored;
+      const composition = librarySharedComposition({
+        item,
+        layout,
+        facecam: crop,
+        aspect: orientation,
+      });
       await onExport({
         orientation,
-        layout: resolveScannerExportLayout({
+        layout: galleryExportLayout(
+          composition.layout,
           orientation,
-          layout,
-          facecam: region.trim() || stored,
-          webcamGeometry: item.webcamGeometry,
-        }) as "full" | "balanced" | "floating" | "gameplay",
-        region: region.trim() || stored,
+          composition.facecam,
+          item.webcamGeometry,
+        ),
+        region: composition.facecam,
         captions,
         version: versionId && versionId !== "evidence" ? versionId : null,
+        cameraSize: composition.cameraSize,
+        cameraX: composition.cameraX,
+        cameraY: composition.cameraY,
+        placementMode: composition.placementMode,
       });
     }
     finally { setExporting(false); }
   };
+  function applyLibraryWebcam(next: FloatingCameraControls) {
+    persistLibraryGalleryCamera(item, next, sharedComposition);
+    setCompositionTick((value) => value + 1);
+  }
   const encounter = item.encounter;
   const versions = encounter?.editorial?.versions ?? [];
   const playback = resolveClipPlayback(item, {
@@ -983,23 +1017,43 @@ function LibraryCard({
           <span>Play</span>
         </button>
       ) : canPreview ? (
-        <ClipRangeVideo
-          startPlaying={initialSeek == null}
-          initialSeek={initialSeek}
-          key={`${item.sourcePath}:${range.startSec}:${range.endSec}:${playback.isSourceView ? "source" : "clip"}`}
-          sourcePath={item.sourcePath}
-          deferRepair
-          ref={video}
-          className="library-preview"
-          style={{ aspectRatio }}
-          src={previewSrc}
-          poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
-          muted
-          range={range}
-          width={item.width ?? undefined}
-          height={item.height ?? undefined}
-          aria-label={playback.isSourceView ? "Source recording preview" : "Clip preview"}
-        />
+        <div
+          className={encounter ? "library-composition-preview" : undefined}
+          data-testid={
+            encounter ? `library-composition-${item.id}` : undefined
+          }
+          data-composition-tick={compositionTick}
+        >
+          <ClipRangeVideo
+            startPlaying={initialSeek == null}
+            initialSeek={initialSeek}
+            key={`${item.sourcePath}:${range.startSec}:${range.endSec}:${playback.isSourceView ? "source" : "clip"}`}
+            sourcePath={item.sourcePath}
+            deferRepair
+            ref={video}
+            className={
+              encounter
+                ? "library-preview results-gallery-source-hidden"
+                : "library-preview"
+            }
+            style={{ aspectRatio }}
+            src={previewSrc}
+            poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
+            muted
+            range={range}
+            width={item.width ?? undefined}
+            height={item.height ?? undefined}
+            aria-label={playback.isSourceView ? "Source recording preview" : "Clip preview"}
+          />
+          {encounter ? (
+            <CompositionCanvas
+              sourceRef={video}
+              spec={exportSpec}
+              interactiveFloating={sharedComposition.layout === "floating"}
+              onFloatingCameraChange={applyLibraryWebcam}
+            />
+          ) : null}
+        </div>
       ) : heavySource && !item.missing ? (
         <div className="library-preview" style={{ aspectRatio }} data-testid="library-heavy-offline">
           {item.thumbnailPath ? (

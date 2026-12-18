@@ -358,6 +358,10 @@ export function exportScannerEncounter(options: {
   region: string;
   captions: boolean;
   version: string | null;
+  cameraSize?: number;
+  cameraX?: number;
+  cameraY?: number;
+  placementMode?: "automatic" | "manual";
 }): Promise<void> {
   return invoke<void>("director_export_encounter", options);
 }

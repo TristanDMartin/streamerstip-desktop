@@ -35,7 +35,7 @@ export function messageForAskTippyCommand(command: TippyCreatorCommand): string 
     case "improve_clip":
       return "Use Review to edit boundaries, then approve the Quick, Social, or Full version you prefer. Changes persist in your library.";
     case "find_highlights":
-      return "Open AI Highlights to review Tippy’s recommendations with evidence and durations. Empty chat still yields speech and visual discoveries when present.";
+      return "Open Highlights to watch Tippy’s playable clips. Empty chat still yields speech and visual discoveries when present.";
     default:
       return null;
   }

@@ -46,11 +46,14 @@ export function SettingsView({
         <p className="eyebrow">Studio</p>
         <h1>Settings</h1>
         <p className="lede">
-          Tippy Guard, appearance, and recovery prefs stay local. Intelligence and media
-          contracts are unchanged.
+          Appearance, recovery, and technical diagnostics stay on this page.
+          Tippy Guard details live here.
         </p>
       </header>
       <div className="settings-grid">
+        <p className="section-label" data-testid="settings-diagnostics">
+          Technical diagnostics
+        </p>
         <TippyGuardPanel
           snapshot={guardSnapshot}
           profile={guardProfile}

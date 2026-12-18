@@ -4,6 +4,12 @@
  */
 export const SHOW_ADVANCED_EDITOR = false;
 
+/** Persistent right-rail Tippy chat stays hidden; Ask Tippy is a destination. */
+export const SHOW_PERSISTENT_CHAT_RAIL = false;
+
+/** Planner stays in the tree for saved drafts; it is not a primary destination. */
+export const SHOW_PLANNER_NAV = false;
+
 /** One source player for recording review; H/V composition only after clip select. */
 export const V1_RECORDING_REVIEW = !SHOW_ADVANCED_EDITOR;
 

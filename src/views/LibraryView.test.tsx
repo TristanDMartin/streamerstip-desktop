@@ -32,13 +32,14 @@ import { folderDropTargetId } from "../lib/library";
 describe("LibraryView", () => {
   afterEach(() => {
     cleanup();
+    localStorage.clear();
     vi.mocked(listLibrary).mockResolvedValue({ folders: [], items: [], memberships: [] });
   });
 
   it("renders the library destination instead of a placeholder", async () => {
     render(<LibraryView />);
     expect(screen.getByTestId("library-view")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Media library" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Media Library" })).toBeTruthy();
     expect(await screen.findByTestId("library-empty")).toBeTruthy();
     expect(screen.getByTestId("library-search")).toBeTruthy();
     expect(screen.getByTestId("library-trash")).toBeTruthy();
@@ -193,7 +194,30 @@ describe("LibraryView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Quick Cut" }));
     fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
-      itemId: "encounter:fixture", orientation: "vertical", layout: "gameplay", region: "", captions: true, version: "quick",
+      itemId: "encounter:fixture",
+      orientation: "vertical",
+      layout: "gameplay",
+      region: "",
+      captions: true,
+      version: "quick",
+      cameraSize: 35,
+      cameraX: 92,
+      cameraY: 8,
+      placementMode: "automatic",
+    }));
+    fireEvent.change(screen.getByLabelText("Director layout"), { target: { value: "full" } });
+    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    await waitFor(() => expect(exportScannerEncounter).toHaveBeenLastCalledWith({
+      itemId: "encounter:fixture",
+      orientation: "vertical",
+      layout: "gameplay",
+      region: "",
+      captions: true,
+      version: "quick",
+      cameraSize: 35,
+      cameraX: 92,
+      cameraY: 8,
+      placementMode: "automatic",
     }));
     const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
     expect([...layout.options].map((option) => option.text)).toEqual([
@@ -202,7 +226,7 @@ describe("LibraryView", () => {
       "Gameplay Only",
       "Horizontal Full",
     ]);
-    expect(layout.value).toBe("gameplay");
+    expect(layout.value).toBe("full");
   });
 
   it("does not letterbox Export vertical when Horizontal Full is selected", async () => {
@@ -227,7 +251,16 @@ describe("LibraryView", () => {
     expect(screen.getByText(/not a finished vertical clip/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
-      itemId: "encounter:fixture", orientation: "vertical", layout: "gameplay", region: "", captions: true, version: null,
+      itemId: "encounter:fixture",
+      orientation: "vertical",
+      layout: "gameplay",
+      region: "",
+      captions: true,
+      version: null,
+      cameraSize: 35,
+      cameraX: 92,
+      cameraY: 8,
+      placementMode: "automatic",
     }));
   });
 
@@ -265,6 +298,78 @@ describe("LibraryView", () => {
       region: "82.5,3.3333,15,20",
       captions: true,
       version: null,
+      cameraSize: 35,
+      cameraX: 92,
+      cameraY: 8,
+      placementMode: "automatic",
+    }));
+    expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
+      "floating",
+    );
+  });
+
+  it("exports the dragged webcam placement from the shared gallery composition", async () => {
+    localStorage.setItem(
+      "tippy-results-gallery:proj_lib",
+      JSON.stringify({
+        decisions: {},
+        undoStack: [],
+        edits: {
+          enc_fixture: {
+            startMs: 10000,
+            endMs: 14000,
+            captionsEnabled: true,
+            layout: "floating",
+            facecam: "82.5,3.3333,15,20",
+            cameraSize: 28,
+            cameraX: 12,
+            cameraY: 70,
+            placementMode: "manual",
+          },
+        },
+        mode: "grid",
+        queue: "recommended",
+      }),
+    );
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [], memberships: [],
+      items: [{
+        id: "encounter:fixture", kind: "encounter", title: "Source encounter",
+        sourcePath: "/tmp/source.mp4", projectId: "proj_lib", mediaId: "media_1", width: null,
+        height: null, durationMs: 4000, sizeBytes: 50_000_000, favorite: false, trashedAt: null,
+        createdAt: "2026-11-30T00:00:00.000Z", missing: false,
+        thumbnailPath: "/tmp/frame.jpg",
+        webcamGeometry: {
+          crop: "82.5,3.3333,15,20",
+          shape: "circular",
+          corner: "top-right",
+          confidence: "medium",
+          source: "detected",
+        },
+        encounter: {
+          id: "fixture", startSec: 10, endSec: 14, outcome: "needs-review", reason: "Unconfirmed",
+        },
+      }],
+    });
+    render(<LibraryView />);
+    expect(screen.getByRole("heading", { name: "Media Library" })).toBeTruthy();
+    expect(await screen.findByText(/Unconfirmed/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Play"));
+    expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
+      "floating",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
+      itemId: "encounter:fixture",
+      orientation: "vertical",
+      layout: "floating",
+      region: "82.5,3.3333,15,20",
+      captions: true,
+      version: null,
+      cameraSize: 28,
+      cameraX: 12,
+      cameraY: 70,
+      placementMode: "manual",
     }));
   });
 
