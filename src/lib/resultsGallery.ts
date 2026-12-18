@@ -1,0 +1,483 @@
+import type {
+  AssemblyLayout,
+  MediaAsset,
+  Moment,
+  Project,
+  TranscriptSegment,
+} from "../types";
+import {
+  captionFrameAt,
+  clipRelativeWordsFromTranscript,
+  type CaptionFrame,
+} from "./captionPreview";
+import {
+  canDirectH264LoopbackPlayback,
+  isHeavyProjectMedia,
+} from "./clipPlayback";
+import { defaultAssemblyLayout } from "./exportCompositionSpec";
+import { recommendedGenerateLayout } from "./generateComposition";
+import {
+  PREVIEW_WINDOW_CACHE_CAP,
+  createPreviewWindowCache,
+  lookupPreviewWindowCache,
+  touchPreviewWindowCache,
+  type PreviewWindowCache,
+} from "./previewWindowCache";
+import { videoPlaybackSrc } from "./mediaPlaybackUrl";
+import { applySafeStudioLayout } from "./studioLayout";
+import { validStoredCrop } from "./webcamGeometry";
+import { alignPreviewWindowStart, previewWindowCovers } from "./previewWindow";
+
+export const GALLERY_STORAGE_PREFIX = "tippy-results-gallery:";
+export const GALLERY_PAGE_SIZE = 24;
+export const GALLERY_ACTIVE_PLAYER_CAP = 1;
+export const GALLERY_PREVIEW_CACHE_CAP = PREVIEW_WINDOW_CACHE_CAP;
+export const GALLERY_SWIPE_THRESHOLD_PX = 72;
+
+export type GalleryQueue = "recommended" | "needs-review" | "passed";
+export type GalleryMode = "grid" | "swipe";
+export type GalleryDecision = "approved" | "passed";
+export type GalleryAspect = "vertical" | "horizontal";
+
+export interface GalleryCardEdit {
+  startMs: number;
+  endMs: number;
+  captionsEnabled: boolean;
+  layout: AssemblyLayout["layout"];
+  facecam: string;
+}
+
+export interface GalleryDecisionRecord {
+  momentId: string;
+  previous: GalleryDecision | null;
+}
+
+export interface GalleryPersistedState {
+  decisions: Record<string, GalleryDecision>;
+  undoStack: GalleryDecisionRecord[];
+  edits: Record<string, GalleryCardEdit>;
+  mode: GalleryMode;
+  queue: GalleryQueue;
+}
+
+export interface GalleryCard {
+  momentId: string;
+  mediaId: string;
+  title: string;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  queue: "recommended" | "needs-review";
+  thumbnailPath: string | null;
+  libraryItemId: string | null;
+  decision: GalleryDecision | null;
+  edit: GalleryCardEdit;
+}
+
+export interface GalleryPlayback {
+  sourcePath: string;
+  src: string;
+  range: { startSec: number; endSec: number };
+  needsPreviewWindow: boolean;
+  usesBoundedWindow: boolean;
+  windowStartMs: number;
+}
+
+const EMPTY_STATE: GalleryPersistedState = {
+  decisions: {},
+  undoStack: [],
+  edits: {},
+  mode: "grid",
+  queue: "recommended",
+};
+
+export function galleryStorageKey(projectId: string): string {
+  return `${GALLERY_STORAGE_PREFIX}${projectId}`;
+}
+
+export function shouldAutoOpenResultsGallery(input: {
+  momentsCount: number;
+  analysisComplete: boolean;
+}): boolean {
+  return input.analysisComplete && input.momentsCount > 0;
+}
+
+export function momentGalleryQueue(
+  moment: Pick<Moment, "category">,
+): "recommended" | "needs-review" {
+  return /needs review/i.test(moment.category) ? "needs-review" : "recommended";
+}
+
+export function libraryItemIdForMoment(momentId: string): string | null {
+  if (!momentId.startsWith("enc_")) {
+    return null;
+  }
+  const encounterId = momentId.slice(4).trim();
+  return encounterId ? `encounter:${encounterId}` : null;
+}
+
+export function defaultGalleryComposition(media: MediaAsset | null): AssemblyLayout {
+  const storedCrop = validStoredCrop(media?.webcamGeometry?.crop ?? "") ?? "";
+  const layoutId = recommendedGenerateLayout({
+    hasReliableWebcam: Boolean(storedCrop),
+    orientation: "vertical",
+  });
+  return defaultAssemblyLayout({
+    layout: layoutId === "floating-webcam" ? "floating" : "gameplay",
+    facecam: storedCrop,
+    gameplay: layoutId === "gameplay-only" ? "0,0,100,100" : "",
+  });
+}
+
+export function defaultCardEdit(
+  moment: Moment,
+  media: MediaAsset | null,
+): GalleryCardEdit {
+  const composition = defaultGalleryComposition(media);
+  return {
+    startMs: moment.startMs,
+    endMs: moment.endMs,
+    captionsEnabled: true,
+    layout: composition.layout,
+    facecam: composition.facecam,
+  };
+}
+
+export function readGalleryState(
+  projectId: string,
+  storage: Pick<Storage, "getItem"> = localStorage,
+): GalleryPersistedState {
+  try {
+    const raw = storage.getItem(galleryStorageKey(projectId));
+    if (!raw) {
+      return { ...EMPTY_STATE, decisions: {}, undoStack: [], edits: {} };
+    }
+    const parsed = JSON.parse(raw) as Partial<GalleryPersistedState>;
+    return {
+      decisions: parsed.decisions ?? {},
+      undoStack: Array.isArray(parsed.undoStack) ? parsed.undoStack : [],
+      edits: parsed.edits ?? {},
+      mode: parsed.mode === "swipe" ? "swipe" : "grid",
+      queue:
+        parsed.queue === "needs-review" || parsed.queue === "passed"
+          ? parsed.queue
+          : "recommended",
+    };
+  } catch {
+    return { ...EMPTY_STATE, decisions: {}, undoStack: [], edits: {} };
+  }
+}
+
+export function writeGalleryState(
+  projectId: string,
+  state: GalleryPersistedState,
+  storage: Pick<Storage, "setItem"> = localStorage,
+): void {
+  storage.setItem(galleryStorageKey(projectId), JSON.stringify(state));
+}
+
+export function applyGalleryDecision(
+  state: GalleryPersistedState,
+  momentId: string,
+  decision: GalleryDecision,
+): GalleryPersistedState {
+  const previous = state.decisions[momentId] ?? null;
+  return {
+    ...state,
+    decisions: { ...state.decisions, [momentId]: decision },
+    undoStack: [...state.undoStack, { momentId, previous }],
+  };
+}
+
+export function undoGalleryDecision(
+  state: GalleryPersistedState,
+): GalleryPersistedState {
+  const last = state.undoStack.at(-1);
+  if (!last) {
+    return state;
+  }
+  const decisions = { ...state.decisions };
+  if (last.previous) {
+    decisions[last.momentId] = last.previous;
+  } else {
+    delete decisions[last.momentId];
+  }
+  return {
+    ...state,
+    decisions,
+    undoStack: state.undoStack.slice(0, -1),
+  };
+}
+
+export function persistGalleryEdit(
+  state: GalleryPersistedState,
+  momentId: string,
+  edit: GalleryCardEdit,
+): GalleryPersistedState {
+  return {
+    ...state,
+    edits: { ...state.edits, [momentId]: edit },
+  };
+}
+
+export function galleryCardsFromProject(
+  project: Project,
+  state: GalleryPersistedState,
+): GalleryCard[] {
+  const mediaById = new Map(project.media.map((item) => [item.mediaId, item]));
+  return project.moments.map((moment) => {
+    const media = mediaById.get(moment.mediaId) ?? project.media[0] ?? null;
+    const edit = state.edits[moment.momentId] ?? defaultCardEdit(moment, media);
+    return {
+      momentId: moment.momentId,
+      mediaId: moment.mediaId,
+      title: moment.quote.trim() || moment.explanation.trim() || "Highlight",
+      startMs: edit.startMs,
+      endMs: edit.endMs,
+      durationMs: Math.max(0, edit.endMs - edit.startMs),
+      queue: momentGalleryQueue(moment),
+      thumbnailPath: moment.previewPath,
+      libraryItemId: libraryItemIdForMoment(moment.momentId),
+      decision: state.decisions[moment.momentId] ?? null,
+      edit,
+    };
+  });
+}
+
+export function visibleGalleryCards(
+  cards: GalleryCard[],
+  queue: GalleryQueue,
+): GalleryCard[] {
+  if (queue === "passed") {
+    return cards.filter((card) => card.decision === "passed");
+  }
+  return cards.filter(
+    (card) => card.queue === queue && card.decision !== "passed",
+  );
+}
+
+export function paginateGalleryCards(
+  cards: GalleryCard[],
+  page: number,
+  pageSize: number = GALLERY_PAGE_SIZE,
+): GalleryCard[] {
+  const start = Math.max(0, page) * pageSize;
+  return cards.slice(start, start + pageSize);
+}
+
+export function nextUndecidedCard(
+  cards: GalleryCard[],
+  currentMomentId: string | null,
+): GalleryCard | null {
+  const pending = cards.filter((card) => card.decision == null);
+  if (pending.length === 0) {
+    return null;
+  }
+  if (!currentMomentId) {
+    return pending[0] ?? null;
+  }
+  const index = pending.findIndex((card) => card.momentId === currentMomentId);
+  return pending[index + 1] ?? pending[0] ?? null;
+}
+
+export function swipeDecisionFromDelta(
+  deltaX: number,
+  threshold: number = GALLERY_SWIPE_THRESHOLD_PX,
+): GalleryDecision | null {
+  if (deltaX >= threshold) {
+    return "approved";
+  }
+  if (deltaX <= -threshold) {
+    return "passed";
+  }
+  return null;
+}
+
+export function countActiveGalleryPlayers(activeMomentIds: readonly string[]): number {
+  return new Set(activeMomentIds.filter(Boolean)).size;
+}
+
+export function boundGalleryPreviewCache(
+  cache: PreviewWindowCache,
+  windowStartMs: number,
+  path: string,
+  nowMs: number = Date.now(),
+): PreviewWindowCache {
+  return touchPreviewWindowCache(cache, windowStartMs, path, 1, nowMs);
+}
+
+export function createGalleryPreviewCache(): PreviewWindowCache {
+  return createPreviewWindowCache(GALLERY_PREVIEW_CACHE_CAP);
+}
+
+export function lookupGalleryPreviewCache(
+  cache: PreviewWindowCache,
+  sourceMs: number,
+): string | null {
+  return lookupPreviewWindowCache(cache, sourceMs)?.path ?? null;
+}
+
+export function applyGalleryWebcamLayout(
+  edit: GalleryCardEdit,
+  nextLayout: AssemblyLayout["layout"],
+  recordingCrop: string,
+): { edit: GalleryCardEdit; note: string; canPreview: boolean } {
+  const applied = applySafeStudioLayout(
+    defaultAssemblyLayout({
+      layout: edit.layout,
+      facecam: edit.facecam,
+    }),
+    nextLayout,
+    Boolean(validStoredCrop(edit.facecam) || validStoredCrop(recordingCrop)),
+    recordingCrop,
+  );
+  return {
+    edit: {
+      ...edit,
+      layout: applied.settings.layout,
+      facecam: applied.settings.facecam,
+    },
+    note: applied.note,
+    canPreview: applied.canGenerate || nextLayout === "gameplay" || nextLayout === "full",
+  };
+}
+
+export function galleryCaptionFrame(input: {
+  segments: TranscriptSegment[];
+  startMs: number;
+  endMs: number;
+  timeMs: number;
+  captionsEnabled: boolean;
+  fallbackText: string;
+}): CaptionFrame | null {
+  if (!input.captionsEnabled) {
+    return null;
+  }
+  const words = clipRelativeWordsFromTranscript({
+    segments: input.segments,
+    sourceInMs: input.startMs,
+    sourceOutMs: input.endMs,
+  });
+  const timeSec = Math.max(0, (input.timeMs - input.startMs) / 1000);
+  if (words.length > 0) {
+    return captionFrameAt(words, timeSec);
+  }
+  const text = input.fallbackText.trim();
+  if (!text) {
+    return null;
+  }
+  return {
+    style: "classic",
+    timeSec,
+    phrase: text,
+    activeIndex: -1,
+    activeWord: null,
+    text,
+  };
+}
+
+export function resolveGalleryPlayback(input: {
+  media: MediaAsset;
+  startMs: number;
+  endMs: number;
+  previewOrigin: string;
+  dataDir: string;
+  cachedPreviewPath?: string | null;
+}): GalleryPlayback {
+  const media = input.media;
+  const heavySource = isHeavyProjectMedia({
+    durationMs: media.probe?.durationMs,
+    sizeBytes: media.probe?.sizeBytes,
+    sourceBytes: media.sourceBytes,
+  });
+  const prefersDirectH264 =
+    !heavySource &&
+    canDirectH264LoopbackPlayback({
+      videoCodec: media.probe?.videoCodec,
+      audioCodec: media.probe?.audioCodec,
+      durationMs: media.probe?.durationMs,
+      sizeBytes: media.probe?.sizeBytes ?? media.sourceBytes,
+    });
+  const cachedPath = input.cachedPreviewPath?.trim() || "";
+  const previewPath = cachedPath || media.previewPath || "";
+  const windowStartMs = cachedPath
+    ? alignPreviewWindowStart(input.startMs, media.probe?.durationMs ?? 0)
+    : (media.previewWindowStartMs ?? 0);
+  const hasProxy = Boolean(media.proxyPath);
+  const hasPreviewWindow = Boolean(previewPath);
+  const usesBoundedWindow = Boolean(
+    hasPreviewWindow && !hasProxy && !prefersDirectH264,
+  );
+  const needsPreviewWindow = !prefersDirectH264 && !hasProxy && !hasPreviewWindow;
+  const sourcePath = hasProxy
+    ? media.proxyPath!
+    : prefersDirectH264
+      ? media.originalPath
+      : hasPreviewWindow
+        ? previewPath
+        : media.originalPath;
+  const src =
+    needsPreviewWindow || !sourcePath
+      ? ""
+      : videoPlaybackSrc(input.previewOrigin, sourcePath);
+  const bounded = usesBoundedWindow;
+  const startSec = bounded
+    ? Math.max(0, (input.startMs - windowStartMs) / 1000)
+    : input.startMs / 1000;
+  const endSec = bounded
+    ? Math.max(startSec + 0.1, (input.endMs - windowStartMs) / 1000)
+    : Math.max(startSec + 0.1, input.endMs / 1000);
+  return {
+    sourcePath,
+    src,
+    range: { startSec, endSec },
+    needsPreviewWindow:
+      needsPreviewWindow ||
+      (usesBoundedWindow &&
+        !previewWindowCovers(input.startMs, windowStartMs)),
+    usesBoundedWindow,
+    windowStartMs,
+  };
+}
+
+export function galleryExportLayout(
+  layout: AssemblyLayout["layout"],
+  aspect: GalleryAspect,
+): "full" | "balanced" | "floating" | "gameplay" {
+  if (aspect === "horizontal") {
+    return "full";
+  }
+  if (layout === "balanced") {
+    return "balanced";
+  }
+  if (layout === "gameplay") {
+    return "gameplay";
+  }
+  return "floating";
+}
+
+export function galleryBatchExportIds(
+  cards: GalleryCard[],
+  selectedIds: readonly string[],
+): string[] {
+  const selected = new Set(selectedIds);
+  const chosen = cards.filter((card) => selected.has(card.momentId));
+  if (chosen.length > 0) {
+    return chosen.map((card) => card.momentId);
+  }
+  return cards
+    .filter((card) => card.decision === "approved")
+    .map((card) => card.momentId);
+}
+
+export function libraryDecisionForGallery(
+  decision: GalleryDecision | null,
+): "approved" | "rejected" | null {
+  if (decision === "approved") {
+    return "approved";
+  }
+  if (decision === "passed") {
+    return "rejected";
+  }
+  return null;
+}
