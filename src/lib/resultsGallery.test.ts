@@ -164,6 +164,23 @@ describe("results gallery queues", () => {
     expect(visibleGalleryCards(cards, "needs-review").map((card) => card.momentId)).toEqual(["enc_b"]);
   });
 
+  it("uses creator titles instead of eligibility text", () => {
+    const cards = galleryCardsFromProject(
+      project([
+        moment({
+          momentId: "enc_visual",
+          category: "Recommended",
+          quote: "A significant visual change is eligible without speech.",
+          explanation: "A significant visual change is eligible without speech.",
+          startMs: 164000,
+          endMs: 174000,
+        }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards[0]?.title).toBe("Clip at 2:44");
+  });
+
   it("maps scanner moments onto library encounter ids", () => {
     expect(libraryItemIdForMoment("enc_job-1-lf-visual-11000")).toBe(
       "encounter:job-1-lf-visual-11000",

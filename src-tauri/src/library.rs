@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::atomic::write_json;
+use crate::atomic::{atomic_write, write_json};
 use crate::error::{DesktopError, DesktopResult};
 use crate::project::{new_id, now_iso, Project, ProjectStore, WebcamGeometry};
 
@@ -177,13 +177,21 @@ impl LibraryStore {
     }
 
     pub fn snapshot(&mut self) -> LibrarySnapshot {
-        self.refresh_missing();
-        self.refresh_aspects();
         let catalog = self.catalog.items.clone();
         let items = catalog
             .iter()
             .map(|item| {
                 let mut hydrated = item.clone();
+                hydrated.missing = !Path::new(&hydrated.source_path).is_file();
+                if hydrated.aspect == ASPECT_UNKNOWN {
+                    let next = aspect_from_dimensions(hydrated.width, hydrated.height);
+                    if next != ASPECT_UNKNOWN {
+                        hydrated.aspect = next;
+                    }
+                } else if hydrated.width.is_some() && hydrated.height.is_some() {
+                    hydrated.aspect =
+                        aspect_from_dimensions(hydrated.width, hydrated.height);
+                }
                 if hydrated.webcam_geometry.is_none() {
                     if let Some(geometry) = inherited_webcam_geometry(item, &catalog) {
                         hydrated.webcam_geometry = Some(geometry.clone());
@@ -694,10 +702,18 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
+        let aspect = aspect_from_dimensions(Some(width), Some(height));
+        if existing.width == Some(width)
+            && existing.height == Some(height)
+            && existing.duration_ms == Some(duration_ms)
+            && existing.aspect == aspect
+        {
+            return Ok(false);
+        }
         existing.width = Some(width);
         existing.height = Some(height);
         existing.duration_ms = Some(duration_ms);
-        existing.aspect = aspect_from_dimensions(Some(width), Some(height));
+        existing.aspect = aspect;
         self.persist()?;
         Ok(true)
     }
@@ -782,26 +798,19 @@ impl LibraryStore {
     }
 
     fn persist(&self) -> DesktopResult<()> {
-        write_json(&self.path, &self.catalog)?;
+        let mut bytes = serde_json::to_vec_pretty(&self.catalog)
+            .map_err(|err| DesktopError::Message(err.to_string()))?;
+        bytes.push(b'\n');
+        if fs::read(&self.path).ok().as_deref() == Some(bytes.as_slice()) {
+            return Ok(());
+        }
+        atomic_write(&self.path, &bytes)?;
         Ok(())
     }
 
     fn refresh_missing(&mut self) {
         for item in &mut self.catalog.items {
             item.missing = !Path::new(&item.source_path).is_file();
-        }
-    }
-
-    fn refresh_aspects(&mut self) {
-        for item in &mut self.catalog.items {
-            if item.aspect == ASPECT_UNKNOWN {
-                let next = aspect_from_dimensions(item.width, item.height);
-                if next != ASPECT_UNKNOWN {
-                    item.aspect = next;
-                }
-            } else if item.width.is_some() && item.height.is_some() {
-                item.aspect = aspect_from_dimensions(item.width, item.height);
-            }
         }
     }
 
@@ -1546,6 +1555,47 @@ mod tests {
         assert_eq!(snapshot.items.len(), 2);
         let again = index_all(&projects, &mut library).unwrap();
         assert_eq!(again.items.len(), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn listing_a_completed_catalog_does_not_rewrite_library_or_add_encounters() {
+        let (dir, mut library) = store();
+        let original = write_video(&dir, "stream.mp4");
+        let project = project_with_media(&dir, &original, None);
+        let projects = ProjectStore::new(dir.clone()).unwrap();
+        index_project(&projects, &mut library, &project.project_id).unwrap();
+        library
+            .ingest_scanner(
+                &original.display().to_string(),
+                vec![encounter_row(
+                    "clip-1",
+                    "recommended",
+                    10.0,
+                    18.0,
+                    Some("Door open"),
+                )],
+                Vec::new(),
+            )
+            .unwrap();
+        let before = fs::read(dir.join("library.json")).unwrap();
+        let encounter_count = library
+            .catalog
+            .items
+            .iter()
+            .filter(|item| item.kind == "encounter")
+            .count();
+        let snapshot = index_all(&projects, &mut library).unwrap();
+        let after = fs::read(dir.join("library.json")).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(
+            snapshot
+                .items
+                .iter()
+                .filter(|item| item.kind == "encounter")
+                .count(),
+            encounter_count
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

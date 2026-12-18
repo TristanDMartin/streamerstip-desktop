@@ -1,4 +1,5 @@
 import type { LibraryItem } from "../types";
+import { formatDuration } from "./format";
 
 export type HighlightClassificationLabel =
   | "Top Highlight"
@@ -37,6 +38,41 @@ export const HIGHLIGHT_CLASSIFICATION_FILTERS: HighlightClassificationLabel[] = 
 export function isBoilerplateEditorialExplanation(text: string | null | undefined): boolean {
   if (!text?.trim()) return false;
   return /existing recommendation policy determines this outcome/i.test(text);
+}
+
+const ELIGIBILITY_TITLE =
+  /eligible without speech|significant visual change|speech alone does not|available observations do not|^encounter at\s+\d/i;
+
+export function isCreatorClipTitle(text: string | null | undefined): boolean {
+  const value = text?.trim() ?? "";
+  if (!value) {
+    return false;
+  }
+  return (
+    !ELIGIBILITY_TITLE.test(value) &&
+    !isBoilerplateEditorialExplanation(value)
+  );
+}
+
+export function creatorClipTitle(input: {
+  quote?: string | null;
+  explanation?: string | null;
+  title?: string | null;
+  description?: string | null;
+  startMs: number;
+}): string {
+  const candidates = [
+    input.quote,
+    input.title,
+    input.description,
+    input.explanation,
+  ];
+  for (const candidate of candidates) {
+    if (isCreatorClipTitle(candidate)) {
+      return candidate!.trim();
+    }
+  }
+  return `Clip at ${formatDuration(input.startMs)}`;
 }
 
 /** Hide clip-worthy marketing chrome when outcome is not recommended. */

@@ -157,6 +157,25 @@ describe("ResultsGalleryView", () => {
     );
   });
 
+  it("does not reuse the recording still or eligibility titles on gallery cards", () => {
+    const project = galleryProject();
+    project.media[0]!.thumbnailPath = "C:\\data\\thumb.png";
+    project.moments[0]!.quote =
+      "A significant visual change is eligible without speech.";
+    project.moments[0]!.explanation =
+      "A significant visual change is eligible without speech.";
+    project.moments[0]!.previewPath = "C:\\data\\thumb.png";
+    project.moments[0]!.startMs = 164000;
+    project.moments[0]!.endMs = 174000;
+    renderGallery(project);
+    expect(screen.getByText("Clip at 2:44")).toBeTruthy();
+    expect(
+      screen.queryByText("A significant visual change is eligible without speech."),
+    ).toBeNull();
+    expect(screen.getByTestId("gallery-thumb-preparing-enc_rec")).toBeTruthy();
+    expect(document.querySelector(".results-gallery-thumb img")).toBeNull();
+  });
+
   it("mounts only one active player and applies vertical composition", () => {
     renderGallery();
     expect(document.querySelectorAll("[data-testid='gallery-active-preview'] video")).toHaveLength(0);
@@ -220,6 +239,8 @@ describe("ResultsGalleryView", () => {
     renderGallery();
     fireEvent.click(screen.getByTestId("gallery-edit-enc_rec"));
     expect(screen.getByTestId("gallery-quick-edit")).toBeTruthy();
+    expect(screen.getByTestId("gallery-quick-edit-stage")).toBeTruthy();
+    expect(screen.getByTestId("gallery-quick-edit-stage").querySelector(".results-gallery-preview")).toBeTruthy();
     fireEvent.change(screen.getByTestId("gallery-trim-start"), { target: { value: "1500" } });
     fireEvent.click(screen.getByTestId("gallery-captions-toggle"));
     fireEvent.click(screen.getByTestId("gallery-layout-balanced-split"));
@@ -250,6 +271,9 @@ describe("ResultsGalleryView", () => {
     renderGallery();
     fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
     expect(screen.getByTestId("gallery-export-confirm")).toBeTruthy();
+    expect(screen.getByTestId("gallery-export-confirm").getAttribute("role")).toBe(
+      "dialog",
+    );
     expect(exportScannerEncounter).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("gallery-export-confirm-go"));
     await waitFor(() => {

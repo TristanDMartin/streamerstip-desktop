@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  creatorClipTitle,
   creatorProjectName,
   homeHighlightCounts,
+  homeHighlightCountsFromProject,
   isHighlightPreviewProject,
   recentHomeClips,
   visibleCreatorProjects,
 } from "./creatorProjects";
-import type { LibraryItem, ProjectCard } from "../types";
+import type { LibraryItem, Moment, Project, ProjectCard } from "../types";
 
 const project = (name: string, projectId = name): ProjectCard => ({
   projectId,
@@ -74,4 +76,82 @@ describe("creator projects", () => {
       encounter("b", "needs-review", 20),
     ]).map((item) => item.id)).toEqual(["encounter:a"]);
   });
+
+  it("uses creator titles instead of eligibility sentences", () => {
+    expect(
+      creatorClipTitle({
+        quote: "A significant visual change is eligible without speech.",
+        explanation: "A significant visual change is eligible without speech.",
+        startMs: 164000,
+      }),
+    ).toBe("Clip at 2:44");
+    expect(
+      creatorClipTitle({
+        title: "Encounter at 164.0s",
+        description: "The door opens",
+        startMs: 164000,
+      }),
+    ).toBe("The door opens");
+  });
+
+  it("counts Home highlights from the same gallery cards as Highlights", () => {
+    const project = {
+      schemaVersion: 1,
+      projectId: "proj_counts",
+      name: "longform-30min",
+      ownerId: "owner",
+      createdAt: "2026-12-18T00:00:00.000Z",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+      media: [],
+      sequences: [],
+      transcript: { mediaId: "media_1", segments: [] },
+      moments: [
+        moment("enc_a", "Recommended", 1000),
+        moment("enc_b", "Needs Review", 20000),
+        moment("enc_c", "Needs Review", 40000),
+      ],
+      jobs: [],
+      actions: [],
+      exports: [],
+      brandProfile: {},
+      tippyContext: { privacyMode: "local_first", versions: [] },
+    } as Project;
+    expect(homeHighlightCountsFromProject(project)).toEqual({
+      recommended: 1,
+      needsReview: 2,
+      uniqueMoments: 3,
+    });
+    expect(
+      homeHighlightCounts([
+        encounter("a", "recommended", 1),
+        encounter("b", "needs-review", 20),
+      ]).needsReview,
+    ).toBe(1);
+  });
 });
+
+function moment(
+  momentId: string,
+  category: string,
+  startMs: number,
+): Moment {
+  return {
+    momentId,
+    mediaId: "media_1",
+    startMs,
+    endMs: startMs + 8000,
+    usableMs: 8000,
+    category,
+    quote: "A significant visual change is eligible without speech.",
+    explanation: "A significant visual change is eligible without speech.",
+    previewPath: null,
+    scores: {
+      hookStrength: 0.8,
+      emotion: 0.7,
+      clarity: 0.8,
+      payoff: 0.8,
+      pacing: 0.5,
+      standaloneContext: 0.7,
+    },
+  };
+}

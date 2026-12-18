@@ -51,6 +51,30 @@ describe("gallery thumbnails", () => {
     expect(isStillImagePath("/tmp/clip.jpg")).toBe(true);
   });
 
+  it("rejects the shared recording still for every clip", () => {
+    expect(
+      resolveGalleryThumbnail({
+        momentPreviewPath: "/tmp/recording-thumb.png",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+        cachedStill: null,
+      }),
+    ).toEqual({ state: "preparing", path: null });
+    expect(
+      resolveGalleryThumbnail({
+        momentPreviewPath: null,
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+        cachedStill: null,
+      }),
+    ).toEqual({ state: "preparing", path: null });
+    expect(
+      resolveGalleryThumbnail({
+        momentPreviewPath: "/tmp/clip-164.jpg",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+        cachedStill: null,
+      }),
+    ).toEqual({ state: "ready", path: "/tmp/clip-164.jpg" });
+  });
+
   it("keys stills by clip, format, and layout", () => {
     expect(
       galleryThumbnailCacheKey({

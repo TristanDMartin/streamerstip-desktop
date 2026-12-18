@@ -1,5 +1,11 @@
-import type { LibraryItem, ProjectCard } from "../types";
+import type { LibraryItem, Project, ProjectCard } from "../types";
 import { applyCanonicalMediaContract } from "./highlightDedupe";
+import {
+  galleryCardsFromProject,
+  readGalleryState,
+} from "./resultsGallery";
+
+export { creatorClipTitle, isCreatorClipTitle } from "./highlightClassification";
 
 const ENCOUNTER_PROJECT_NAME = /^encounter at\s+\d+(?:\.\d+)?s$/i;
 
@@ -60,6 +66,22 @@ export function homeHighlightCounts(items: LibraryItem[]): HomeHighlightCounts {
     recommended,
     needsReview,
     uniqueMoments: unique.length,
+  };
+}
+
+export function homeHighlightCountsFromProject(
+  project: Project,
+): HomeHighlightCounts {
+  const cards = galleryCardsFromProject(
+    project,
+    readGalleryState(project.projectId),
+  );
+  const recommended = cards.filter((card) => card.queue === "recommended").length;
+  const needsReview = cards.filter((card) => card.queue === "needs-review").length;
+  return {
+    recommended,
+    needsReview,
+    uniqueMoments: cards.length,
   };
 }
 

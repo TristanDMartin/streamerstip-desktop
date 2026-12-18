@@ -1021,6 +1021,22 @@ export function App() {
             <HomeView
               projects={projects}
               jobs={jobs}
+              project={project}
+              previewOrigin={meta?.previewOrigin ?? ""}
+              dataDir={meta?.dataDir ?? ""}
+              onRequestPreviewWindow={
+                project
+                  ? async (mediaId, startMs, prefetch) => {
+                      const next = await requestPreviewWindow(
+                        project.projectId,
+                        mediaId,
+                        startMs,
+                        prefetch,
+                      );
+                      setProject(next);
+                    }
+                  : undefined
+              }
               onOpen={(id) => void handleOpen(id)}
               onOpenProjects={() => setRoute({ name: "projects" })}
               onOpenHighlights={() => setRoute({ name: "highlights" })}
@@ -1112,7 +1128,22 @@ export function App() {
             <LibraryView
               projectId={project?.projectId ?? null}
               projectMedia={project?.media ?? []}
+              previewOrigin={meta?.previewOrigin ?? ""}
+              dataDir={meta?.dataDir ?? ""}
               initialFilter={route.filter}
+              onRequestPreviewWindow={
+                project
+                  ? async (mediaId, startMs, prefetch) => {
+                      const next = await requestPreviewWindow(
+                        project.projectId,
+                        mediaId,
+                        startMs,
+                        prefetch,
+                      );
+                      setProject(next);
+                    }
+                  : undefined
+              }
               onOpenHighlight={async (itemId, version) => {
                 const opened = await projectFromHighlight(itemId, version);
                 setProject(opened);

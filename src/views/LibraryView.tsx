@@ -1,7 +1,9 @@
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { ClipStillThumb } from "../components/ClipStillThumb";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
+  creatorClipTitle,
   highlightClassification,
   HIGHLIGHT_CLASSIFICATION_FILTERS,
   isBoilerplateEditorialExplanation,
@@ -35,6 +37,8 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
+import { galleryThumbnailCacheKey, uniqueClipStillPath } from "../lib/galleryThumbnails";
+import { pathWithinDataDir, videoPlaybackSrc } from "../lib/mediaPlaybackUrl";
 import {
   previewAndRenderSpec,
   resolvePortraitLayout,
@@ -42,7 +46,9 @@ import {
 import {
   galleryExportLayout,
   librarySharedComposition,
+  mediaFromLibraryItem,
   persistLibraryGalleryCamera,
+  resolveGalleryPlayback,
 } from "../lib/resultsGallery";
 import { groupLibraryClips, libraryClipFormats } from "../lib/libraryClipGroups";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
@@ -70,8 +76,15 @@ const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
 interface LibraryViewProps {
   projectId?: string | null;
   projectMedia?: MediaAsset[];
+  previewOrigin?: string;
+  dataDir?: string;
   initialFilter?: LibraryFilter;
   highlights?: boolean;
+  onRequestPreviewWindow?: (
+    mediaId: string,
+    startMs?: number,
+    prefetch?: boolean,
+  ) => Promise<void>;
   onOpenHighlight?: (itemId: string, version: string | null) => Promise<void>;
   /** Open a linked project in the studio (originals / indexed media). */
   onOpenProject?: (projectId: string) => void;
@@ -87,7 +100,7 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false, onOpenHighlight, onOpenProject }: LibraryViewProps) {
+export function LibraryView({ projectId, projectMedia = [], previewOrigin = "", dataDir = "", initialFilter = "all", highlights = false, onRequestPreviewWindow, onOpenHighlight, onOpenProject }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -178,6 +191,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
   // one page of variable-height cards and one explicitly requested decoder.
   const pageSize = 24;
   const [page, setPage] = useState(0);
+  const [capturedIds, setCapturedIds] = useState<string[]>([]);
   const [preview, setPreview] = useState<{ id: string; seek?: number } | null>(null);
   const pages = Math.max(1, Math.ceil((highlights ? items.length : clipGroups.length) / pageSize));
   const current = Math.min(page, pages - 1);
@@ -200,6 +214,53 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     setPage(next);
     grid.current?.scrollIntoView?.({ block: "start" });
   }
+  const sharedStillPath =
+    catalog.items.find((item) => item.kind === "original" && item.thumbnailPath)
+      ?.thumbnailPath ??
+    projectMedia[0]?.thumbnailPath ??
+    null;
+  const pageItems = highlights
+    ? items.slice(offset, offset + pageSize)
+    : clipGroups.slice(offset, offset + pageSize).map((group) => group.item);
+  const captureItem =
+    pageItems.find(
+      (item) =>
+        item.encounter &&
+        !capturedIds.includes(item.id) &&
+        !uniqueClipStillPath(item.thumbnailPath, sharedStillPath),
+    ) ?? null;
+  const captureMedia =
+    projectMedia.find((media) => media.originalPath === captureItem?.sourcePath) ??
+    (captureItem ? mediaFromLibraryItem(captureItem) : null);
+  const captureStartMs = Math.round((captureItem?.encounter?.startSec ?? 0) * 1000);
+  const capturePlayback =
+    captureMedia && captureItem
+      ? resolveGalleryPlayback({
+          media: captureMedia,
+          startMs: captureStartMs,
+          endMs: Math.round((captureItem.encounter?.endSec ?? 0) * 1000),
+          previewOrigin,
+          dataDir,
+        })
+      : null;
+
+  useEffect(() => {
+    if (
+      !captureItem ||
+      !captureMedia ||
+      !onRequestPreviewWindow ||
+      !capturePlayback?.needsPreviewWindow
+    ) {
+      return;
+    }
+    void onRequestPreviewWindow(captureMedia.mediaId, captureStartMs, true);
+  }, [
+    captureItem?.id,
+    captureMedia?.mediaId,
+    capturePlayback?.needsPreviewWindow,
+    captureStartMs,
+    onRequestPreviewWindow,
+  ]);
 
   async function consolidateDuplicateHighlights() {
     if (!duplicateOrigins.length) {
@@ -591,6 +652,16 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   item={item}
                   clipGroup={highlights ? undefined : group}
                   showEvidence={highlights}
+                  sharedStillPath={sharedStillPath}
+                  previewOrigin={previewOrigin}
+                  dataDir={dataDir}
+                  projectMedia={projectMedia}
+                  captureEnabled={captureItem?.id === item.id}
+                  onThumbReady={() =>
+                    setCapturedIds((current) =>
+                      current.includes(item.id) ? current : [...current, item.id],
+                    )
+                  }
                   active={preview?.id === item.id}
                   initialSeek={preview?.id === item.id ? preview.seek : undefined}
                   activate={(seek) => setPreview({ id: item.id, seek })}
@@ -884,6 +955,12 @@ function LibraryCard({
   item,
   clipGroup,
   showEvidence,
+  sharedStillPath = null,
+  previewOrigin = "",
+  dataDir = "",
+  projectMedia = [],
+  captureEnabled = false,
+  onThumbReady,
   useApprovedRange,
   folders,
   onSaveBounds,
@@ -906,6 +983,12 @@ function LibraryCard({
     horizontal: LibraryItem | null;
     vertical: LibraryItem | null;
   };
+  sharedStillPath?: string | null;
+  previewOrigin?: string;
+  dataDir?: string;
+  projectMedia?: MediaAsset[];
+  captureEnabled?: boolean;
+  onThumbReady?: () => void;
   active: boolean;
   activate: (seek?: number) => void;
   initialSeek?: number;
@@ -992,6 +1075,34 @@ function LibraryCard({
     setCompositionTick((value) => value + 1);
   }
   const encounter = item.encounter;
+  const displayTitle = encounter
+    ? creatorClipTitle({
+        title: item.title,
+        description: encounter.description,
+        explanation: encounter.reason,
+        startMs: Math.round(encounter.startSec * 1000),
+      })
+    : item.title;
+  const cardMedia =
+    projectMedia.find((media) => media.originalPath === item.sourcePath) ??
+    mediaFromLibraryItem(item);
+  const cardStartMs = Math.round((encounter?.startSec ?? 0) * 1000);
+  const cardEndMs = Math.round((encounter?.endSec ?? 0) * 1000);
+  const cardPlayback = encounter
+    ? resolveGalleryPlayback({
+        media: cardMedia,
+        startMs: cardStartMs,
+        endMs: cardEndMs,
+        previewOrigin,
+        dataDir,
+      })
+    : null;
+  const captureSrc =
+    cardPlayback &&
+    !cardPlayback.needsPreviewWindow &&
+    pathWithinDataDir(dataDir, cardPlayback.sourcePath)
+      ? videoPlaybackSrc(previewOrigin, cardPlayback.sourcePath)
+      : "";
   const versions = encounter?.editorial?.versions ?? [];
   const playback = resolveClipPlayback(item, {
     versionId: versionId || null,
@@ -1038,11 +1149,37 @@ function LibraryCard({
         event.dataTransfer.effectAllowed = "move";
       }}
     >
-      {canPreview && !active ? (
+      {(canPreview || encounter) && !active && !item.missing ? (
         <button type="button" className="library-preview library-play" style={{ aspectRatio }}
-          aria-label={"Play " + item.title}
+          aria-label={"Play " + displayTitle}
           onClick={(event) => { event.stopPropagation(); activate(); }}>
-          {item.thumbnailPath && <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />}
+          {encounter ? (
+            <ClipStillThumb
+              stillPath={item.thumbnailPath ?? null}
+              sharedStillPath={sharedStillPath}
+              captureSrc={captureSrc}
+              seekSec={
+                cardPlayback
+                  ? cardPlayback.range.startSec +
+                    (cardPlayback.range.endSec - cardPlayback.range.startSec) * 0.35
+                  : 0
+              }
+              layout={sharedComposition}
+              cacheKey={galleryThumbnailCacheKey({
+                projectId: item.projectId ?? "library",
+                momentId: item.id,
+                aspect: "vertical",
+                startMs: cardStartMs,
+                endMs: cardEndMs,
+                layout: sharedComposition.layout,
+              })}
+              capture={captureEnabled}
+              onReady={() => onThumbReady?.()}
+              testId={`library-thumb-${item.id}`}
+            />
+          ) : item.thumbnailPath ? (
+            <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />
+          ) : null}
           <span>Play</span>
         </button>
       ) : canPreview ? (
@@ -1094,7 +1231,7 @@ function LibraryCard({
         </div>
       ) : null}
       <div className="library-card-head">
-        <strong>{item.title}</strong>
+        <strong>{displayTitle}</strong>
         {item.missing ? (
           <span className="library-missing" data-testid="library-missing">
             Missing file

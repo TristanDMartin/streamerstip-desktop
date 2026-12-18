@@ -505,13 +505,60 @@ describe("LibraryView", () => {
     expect(flashlightClass?.textContent).not.toMatch(/Historical Highlight|Top Highlight/);
     expect(screen.queryByText(/clip-worthy/i)).toBeNull();
     expect(screen.queryByText(/Existing recommendation policy/i)).toBeNull();
-    const classification = screen.getByLabelText("Classification") as HTMLSelectElement;
-    expect([...classification.options].map((option) => option.text)).toEqual([
-      "All classifications",
-      "Top Highlight",
-      "Potential Highlight",
-      "Needs Review",
-      "Rejected",
-    ]);
+  });
+
+  it("shows preparing clip thumbs and creator titles instead of black encounter cards", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "original:1",
+          kind: "original",
+          title: "longform-30min.mp4",
+          sourcePath: "/tmp/longform.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: 1920,
+          height: 1080,
+          durationMs: 1_800_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          thumbnailPath: "/tmp/recording-thumb.png",
+        },
+        {
+          id: "encounter:clip-164",
+          kind: "encounter",
+          title: "Encounter at 164.0s",
+          sourcePath: "/tmp/longform.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: null,
+          height: null,
+          durationMs: 10_000,
+          sizeBytes: 50_000_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          thumbnailPath: "/tmp/recording-thumb.png",
+          encounter: {
+            id: "clip-164",
+            startSec: 164,
+            endSec: 174,
+            outcome: "recommended",
+            reason: "A significant visual change is eligible without speech.",
+          },
+        },
+      ],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByText("Clip at 2:44")).toBeTruthy();
+    expect(screen.queryByText("Encounter at 164.0s")).toBeNull();
+    expect(screen.getByTestId("library-thumb-encounter:clip-164").textContent).toMatch(
+      /Preparing preview/i,
+    );
   });
 });

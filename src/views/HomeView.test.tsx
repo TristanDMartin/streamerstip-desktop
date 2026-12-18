@@ -177,6 +177,123 @@ describe("HomeView", () => {
     );
   });
 
+  it("matches Highlights counts and keeps recent clips out of empty placeholders", async () => {
+    vi.mocked(listLibrary).mockResolvedValueOnce({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:a",
+          kind: "encounter",
+          title: "Encounter at 164.0s",
+          sourcePath: "/tmp/longform.mp4",
+          projectId: "p1",
+          mediaId: "media_1",
+          width: null,
+          height: null,
+          durationMs: 8000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "a",
+            startSec: 164,
+            endSec: 174,
+            outcome: "recommended",
+            reason: "A significant visual change is eligible without speech.",
+          },
+        },
+      ],
+    });
+    render(
+      <HomeView
+        projects={[
+          {
+            projectId: "p1",
+            name: "longform-30min",
+            updatedAt: "2026-12-18T00:00:00.000Z",
+            mediaCount: 1,
+            error: null,
+          },
+        ]}
+        jobs={[]}
+        project={{
+          schemaVersion: 1,
+          projectId: "p1",
+          name: "longform-30min",
+          ownerId: "owner",
+          createdAt: "2026-12-18T00:00:00.000Z",
+          updatedAt: "2026-12-18T00:00:00.000Z",
+          media: [],
+          sequences: [],
+          transcript: { mediaId: "media_1", segments: [] },
+          moments: [
+            {
+              momentId: "enc_a",
+              mediaId: "media_1",
+              startMs: 164000,
+              endMs: 174000,
+              usableMs: 10000,
+              category: "Recommended",
+              quote: "A significant visual change is eligible without speech.",
+              explanation: "A significant visual change is eligible without speech.",
+              previewPath: null,
+              scores: {
+                hookStrength: 0.8,
+                emotion: 0.7,
+                clarity: 0.8,
+                payoff: 0.8,
+                pacing: 0.5,
+                standaloneContext: 0.7,
+              },
+            },
+            {
+              momentId: "enc_b",
+              mediaId: "media_1",
+              startMs: 200000,
+              endMs: 210000,
+              usableMs: 10000,
+              category: "Needs Review",
+              quote: "Maybe later",
+              explanation: "Maybe later",
+              previewPath: null,
+              scores: {
+                hookStrength: 0.5,
+                emotion: 0.5,
+                clarity: 0.5,
+                payoff: 0.5,
+                pacing: 0.5,
+                standaloneContext: 0.5,
+              },
+            },
+          ],
+          jobs: [],
+          actions: [],
+          exports: [],
+          brandProfile: {},
+          tippyContext: { privacyMode: "local_first", versions: [] },
+        }}
+        onOpen={vi.fn()}
+        onOpenProjects={vi.fn()}
+        onOpenHighlights={vi.fn()}
+        onNewProject={vi.fn()}
+        onImportVideo={vi.fn()}
+        onViewProgress={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId("home-recommended-count")).toHaveProperty(
+      "textContent",
+      "1",
+    );
+    expect(screen.getByTestId("home-review-count").textContent).toBe("1");
+    expect(screen.getByText("Clip at 2:44")).toBeTruthy();
+    expect(screen.queryByText("Encounter at 164.0s")).toBeNull();
+    expect(screen.getByTestId("home-clip-thumb-enc_a").textContent).toMatch(
+      /Preparing preview/i,
+    );
+  });
+
   it("shows a home error when the library cannot load", async () => {
     vi.mocked(listLibrary).mockRejectedValueOnce(new Error("Library unavailable"));
     render(

@@ -28,6 +28,7 @@ import {
   touchPreviewWindowCache,
   type PreviewWindowCache,
 } from "./previewWindowCache";
+import { creatorClipTitle } from "./highlightClassification";
 import { videoPlaybackSrc } from "./mediaPlaybackUrl";
 import { applySafeStudioLayout } from "./studioLayout";
 import { reliableWebcamCrop, validStoredCrop } from "./webcamGeometry";
@@ -484,7 +485,11 @@ export function galleryCardsFromProject(
     return {
       momentId: moment.momentId,
       mediaId: moment.mediaId,
-      title: moment.quote.trim() || moment.explanation.trim() || "Highlight",
+      title: creatorClipTitle({
+        quote: moment.quote,
+        explanation: moment.explanation,
+        startMs: edit.startMs,
+      }),
       startMs: edit.startMs,
       endMs: edit.endMs,
       durationMs: Math.max(0, edit.endMs - edit.startMs),

@@ -91,6 +91,7 @@ export function GalleryStillCapture({
       ref={videoRef}
       className="gallery-still-capture"
       data-gallery-capture="true"
+      crossOrigin="anonymous"
       muted
       playsInline
       preload="auto"

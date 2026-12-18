@@ -21,7 +21,6 @@ import { registeredGenerateOutputPath } from "../lib/generateOutputFolder";
 import {
   GALLERY_THUMBNAIL_PREP_LABEL,
   galleryCardAspectRatio,
-  gallerySeekMs,
   galleryThumbnailCacheKey,
   readCachedGalleryStill,
   resolveGalleryThumbnail,
@@ -262,16 +261,24 @@ export function ResultsGalleryView({
     });
     return !stills[key] && !readCachedGalleryStill(key);
   }) ?? null;
+  const captureCached = captureCard
+    ? lookupGalleryPreviewCache(cacheRef.current, captureCard.startMs)
+    : null;
   const capturePlayback =
-    media && captureCard && !playback?.needsPreviewWindow
+    media && captureCard
       ? resolveGalleryPlayback({
           media,
           startMs: captureCard.startMs,
           endMs: captureCard.endMs,
           previewOrigin,
           dataDir,
+          cachedPreviewPath: captureCached,
         })
       : null;
+  const captureSeekSec = capturePlayback
+    ? capturePlayback.range.startSec +
+      (capturePlayback.range.endSec - capturePlayback.range.startSec) * 0.35
+    : 0;
 
   const rememberStill = useCallback(
     (key: string, dataUrl: string) => {
@@ -289,6 +296,29 @@ export function ResultsGalleryView({
       setNote(err instanceof Error ? err.message : String(err));
     });
   }, [activeCard, media, onRequestPreviewWindow, playback?.needsPreviewWindow]);
+
+  useEffect(() => {
+    if (
+      !captureCard ||
+      !media ||
+      !onRequestPreviewWindow ||
+      !capturePlayback?.needsPreviewWindow
+    ) {
+      return;
+    }
+    void onRequestPreviewWindow(
+      media.mediaId,
+      captureCard.startMs,
+      true,
+    ).catch(() => {
+      // Capture stays in Preparing preview when a window cannot be admitted.
+    });
+  }, [
+    captureCard,
+    capturePlayback?.needsPreviewWindow,
+    media,
+    onRequestPreviewWindow,
+  ]);
 
   useEffect(() => {
     if (!media?.previewPath || media.previewWindowStartMs == null) {
@@ -811,7 +841,12 @@ export function ResultsGalleryView({
         </button>
       </div>
       {exportConfirmIds ? (
-        <div className="panel results-gallery-export-confirm" data-testid="gallery-export-confirm">
+        <div
+          className="panel results-gallery-export-confirm"
+          data-testid="gallery-export-confirm"
+          role="dialog"
+          aria-modal="true"
+        >
           <strong>Export {exportConfirmIds.length} clip{exportConfirmIds.length === 1 ? "" : "s"}?</strong>
           <p>Finished clips are saved to the Media Library. Original recordings stay intact.</p>
           <div className="results-gallery-actions">
@@ -835,10 +870,12 @@ export function ResultsGalleryView({
           {note}
         </p>
       ) : null}
-      {capturePlayback?.src && captureCard ? (
+      {capturePlayback?.src &&
+      captureCard &&
+      !capturePlayback.needsPreviewWindow ? (
         <GalleryStillCapture
           src={capturePlayback.src}
-          seekSec={gallerySeekMs(captureCard.startMs, captureCard.endMs) / 1000}
+          seekSec={captureSeekSec}
           layout={galleryAssemblyLayout(captureCard.edit, media, aspect)}
           aspect={aspect}
           onReady={(dataUrl) => {

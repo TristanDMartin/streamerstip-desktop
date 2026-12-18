@@ -64,6 +64,9 @@ fn handle_client(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
+    if method == "OPTIONS" {
+        return write_cors_preflight(&mut stream);
+    }
     if method != "GET" && method != "HEAD" {
         return write_status(&mut stream, 405, "Method Not Allowed");
     }
@@ -100,8 +103,9 @@ fn handle_client(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
         "OK"
     };
     let mut head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {}\r\nContent-Length: {count}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n",
-        content_type(&path)
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {}\r\nContent-Length: {count}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n{}",
+        content_type(&path),
+        cors_headers()
     );
     if status == 206 {
         head.push_str(&format!("Content-Range: bytes {start}-{end}/{len}\r\n"));
@@ -126,11 +130,25 @@ fn handle_client(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn cors_headers() -> &'static str {
+    "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type\r\nAccess-Control-Expose-Headers: Accept-Ranges, Content-Length, Content-Range, Content-Type\r\n"
+}
+
+fn write_cors_preflight(stream: &mut TcpStream) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n{}\r\n",
+        cors_headers()
+    );
+    stream.write_all(head.as_bytes())?;
+    Ok(())
+}
+
 fn write_status(stream: &mut TcpStream, status: u16, reason: &str) -> std::io::Result<()> {
     let body = reason.as_bytes();
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
+        body.len(),
+        cors_headers()
     );
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
@@ -312,6 +330,7 @@ mod tests {
             &text[..text.len().min(120)]
         );
         assert!(text.contains("Content-Range: bytes 0-3/"));
+        assert!(text.contains("Access-Control-Allow-Origin: *"));
         assert!(text.ends_with("0123"));
         let outside =
             std::env::temp_dir().join(format!("tippy-loopback-out-{}.mp4", std::process::id()));

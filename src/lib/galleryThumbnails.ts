@@ -71,20 +71,41 @@ export function writeCachedGalleryStill(
   }
 }
 
+export function normalizeStillPath(path: string | null | undefined): string {
+  return (path ?? "").trim().replace(/\\/g, "/").toLowerCase();
+}
+
+export function isSharedRecordingStill(
+  path: string | null | undefined,
+  mediaThumbnailPath: string | null | undefined,
+): boolean {
+  const still = normalizeStillPath(path);
+  const shared = normalizeStillPath(mediaThumbnailPath);
+  return Boolean(still) && Boolean(shared) && still === shared;
+}
+
+export function uniqueClipStillPath(
+  path: string | null | undefined,
+  mediaThumbnailPath: string | null | undefined,
+): string | null {
+  if (!isStillImagePath(path) || isSharedRecordingStill(path, mediaThumbnailPath)) {
+    return null;
+  }
+  return path?.trim() || null;
+}
+
 export function resolveGalleryThumbnail(
   source: GalleryThumbnailSource,
 ): { state: GalleryThumbnailState; path: string | null } {
   if (isStillImagePath(source.cachedStill)) {
     return { state: "ready", path: source.cachedStill };
   }
-  if (isStillImagePath(source.momentPreviewPath)) {
-    return { state: "ready", path: source.momentPreviewPath };
-  }
-  if (isStillImagePath(source.mediaThumbnailPath)) {
-    return { state: "ready", path: source.mediaThumbnailPath };
-  }
-  if (source.momentPreviewPath || source.mediaThumbnailPath) {
-    return { state: "preparing", path: null };
+  const uniqueMoment = uniqueClipStillPath(
+    source.momentPreviewPath,
+    source.mediaThumbnailPath,
+  );
+  if (uniqueMoment) {
+    return { state: "ready", path: uniqueMoment };
   }
   return { state: "preparing", path: null };
 }

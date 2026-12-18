@@ -1,23 +1,50 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
+import { ClipStillThumb } from "../components/ClipStillThumb";
 import { TippyMascot } from "../components/TippyMascot";
 import { IconSparkles, IconUpload } from "../components/Icons";
 import { listLibrary } from "../api";
 import {
+  creatorClipTitle,
   creatorProjectName,
   homeHighlightCounts,
+  homeHighlightCountsFromProject,
   projectThumbnailPath,
   recentHomeClips,
   visibleCreatorProjects,
 } from "../lib/creatorProjects";
 import { formatWhen } from "../lib/format";
+import { galleryThumbnailCacheKey } from "../lib/galleryThumbnails";
 import { isJobActive, summarizeProjectJobs } from "../lib/processingStages";
-import type { JobListItem, LibraryItem, ProjectCard } from "../types";
+import {
+  defaultGalleryComposition,
+  galleryAssemblyLayout,
+  galleryCardsFromProject,
+  readGalleryState,
+  resolveGalleryPlayback,
+} from "../lib/resultsGallery";
+import type {
+  AssemblyLayout,
+  JobListItem,
+  LibraryItem,
+  MediaAsset,
+  Project,
+  ProjectCard,
+} from "../types";
+import type { GalleryCard } from "../lib/resultsGallery";
 
 interface HomeViewProps {
   projects: ProjectCard[];
   jobs: JobListItem[];
+  project?: Project | null;
+  previewOrigin?: string;
+  dataDir?: string;
+  onRequestPreviewWindow?: (
+    mediaId: string,
+    startMs?: number,
+    prefetch?: boolean,
+  ) => Promise<void>;
   onOpen: (projectId: string) => void;
   onOpenProjects: () => void;
   onOpenHighlights: () => void;
@@ -29,6 +56,10 @@ interface HomeViewProps {
 export function HomeView({
   projects,
   jobs,
+  project = null,
+  previewOrigin = "",
+  dataDir = "",
+  onRequestPreviewWindow,
   onOpen,
   onOpenProjects,
   onOpenHighlights,
@@ -48,8 +79,26 @@ export function HomeView({
         .slice(0, 6),
     [creatorProjects],
   );
-  const counts = useMemo(() => homeHighlightCounts(libraryItems), [libraryItems]);
+  const galleryCards = useMemo(
+    () =>
+      project && project.moments.length > 0
+        ? galleryCardsFromProject(project, readGalleryState(project.projectId))
+        : [],
+    [project],
+  );
+  const counts = useMemo(
+    () =>
+      project && project.moments.length > 0
+        ? homeHighlightCountsFromProject(project)
+        : homeHighlightCounts(libraryItems),
+    [libraryItems, project],
+  );
+  const recentGalleryClips = useMemo(
+    () => galleryCards.filter((card) => card.queue === "recommended").slice(0, 6),
+    [galleryCards],
+  );
   const recentClips = useMemo(() => recentHomeClips(libraryItems), [libraryItems]);
+  const media = project?.media[0] ?? null;
 
   useEffect(() => {
     let active = true;
@@ -184,35 +233,190 @@ export function HomeView({
         )}
       </section>
 
-      {recentClips.length > 0 ? (
-        <section className="panel home-section home-section-compact" data-testid="home-recent-clips">
-          <div className="home-section-head">
-            <h2>Recent clips</h2>
-            <button type="button" className="text-button" onClick={onOpenHighlights}>
-              Highlights
-            </button>
-          </div>
-          <ul className="home-project-grid">
-            {recentClips.map((clip) => (
-              <li key={clip.id}>
-                <button
-                  type="button"
-                  className="home-project-tile"
-                  onClick={onOpenHighlights}
-                >
-                  <span className="home-project-thumb" aria-hidden="true">
-                    {clip.thumbnailPath ? (
-                      <img src={convertFileSrc(clip.thumbnailPath)} alt="" />
-                    ) : null}
-                  </span>
-                  <strong>{clip.title}</strong>
-                  <span>Recommended</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {recentGalleryClips.length > 0 || recentClips.length > 0 ? (
+        <HomeRecentClips
+          galleryCards={recentGalleryClips}
+          libraryClips={recentClips}
+          libraryItems={libraryItems}
+          project={project}
+          media={media}
+          previewOrigin={previewOrigin}
+          dataDir={dataDir}
+          onRequestPreviewWindow={onRequestPreviewWindow}
+          onOpenHighlights={onOpenHighlights}
+        />
       ) : null}
+    </section>
+  );
+}
+
+function HomeRecentClips({
+  galleryCards,
+  libraryClips,
+  libraryItems,
+  project,
+  media,
+  previewOrigin,
+  dataDir,
+  onRequestPreviewWindow,
+  onOpenHighlights,
+}: {
+  galleryCards: GalleryCard[];
+  libraryClips: LibraryItem[];
+  libraryItems: LibraryItem[];
+  project: Project | null;
+  media: MediaAsset | null;
+  previewOrigin: string;
+  dataDir: string;
+  onRequestPreviewWindow?: (
+    mediaId: string,
+    startMs?: number,
+    prefetch?: boolean,
+  ) => Promise<void>;
+  onOpenHighlights: () => void;
+}) {
+  const [capturedIds, setCapturedIds] = useState<string[]>([]);
+  const captureCard =
+    galleryCards.find((card) => !capturedIds.includes(card.momentId)) ?? null;
+  const playback =
+    media && captureCard
+      ? resolveGalleryPlayback({
+          media,
+          startMs: captureCard.startMs,
+          endMs: captureCard.endMs,
+          previewOrigin,
+          dataDir,
+        })
+      : null;
+
+  useEffect(() => {
+    if (
+      !captureCard ||
+      !media ||
+      !onRequestPreviewWindow ||
+      !playback?.needsPreviewWindow
+    ) {
+      return;
+    }
+    void onRequestPreviewWindow(media.mediaId, captureCard.startMs, true);
+  }, [
+    captureCard,
+    media,
+    onRequestPreviewWindow,
+    playback?.needsPreviewWindow,
+  ]);
+
+  const sharedStill =
+    media?.thumbnailPath ??
+    libraryItems.find((item) => item.kind === "original")?.thumbnailPath ??
+    null;
+
+  return (
+    <section className="panel home-section home-section-compact" data-testid="home-recent-clips">
+      <div className="home-section-head">
+        <h2>Recent clips</h2>
+        <button type="button" className="text-button" onClick={onOpenHighlights}>
+          Highlights
+        </button>
+      </div>
+      <ul className="home-project-grid">
+        {galleryCards.length > 0
+          ? galleryCards.map((card) => {
+              const layout = galleryAssemblyLayout(card.edit, media, "vertical");
+              const cardPlayback =
+                media
+                  ? resolveGalleryPlayback({
+                      media,
+                      startMs: card.startMs,
+                      endMs: card.endMs,
+                      previewOrigin,
+                      dataDir,
+                    })
+                  : null;
+              return (
+                <li key={card.momentId}>
+                  <button
+                    type="button"
+                    className="home-project-tile"
+                    onClick={onOpenHighlights}
+                  >
+                    <span className="home-project-thumb home-clip-thumb" aria-hidden="true">
+                      <ClipStillThumb
+                        stillPath={card.thumbnailPath}
+                        sharedStillPath={sharedStill}
+                        captureSrc={
+                          cardPlayback && !cardPlayback.needsPreviewWindow
+                            ? cardPlayback.src
+                            : ""
+                        }
+                        seekSec={
+                          cardPlayback
+                            ? cardPlayback.range.startSec +
+                              (cardPlayback.range.endSec -
+                                cardPlayback.range.startSec) *
+                                0.35
+                            : 0
+                        }
+                        layout={layout}
+                        cacheKey={galleryThumbnailCacheKey({
+                          projectId: project?.projectId ?? "home",
+                          momentId: card.momentId,
+                          aspect: "vertical",
+                          startMs: card.startMs,
+                          endMs: card.endMs,
+                          layout: layout.layout,
+                        })}
+                        capture={captureCard?.momentId === card.momentId}
+                        onReady={() =>
+                          setCapturedIds((current) =>
+                            current.includes(card.momentId)
+                              ? current
+                              : [...current, card.momentId],
+                          )
+                        }
+                        testId={`home-clip-thumb-${card.momentId}`}
+                      />
+                    </span>
+                    <strong>{card.title}</strong>
+                    <span>Recommended</span>
+                  </button>
+                </li>
+              );
+            })
+          : libraryClips.map((clip, index) => {
+              const startMs = Math.round((clip.encounter?.startSec ?? 0) * 1000);
+              const layout: AssemblyLayout = defaultGalleryComposition(null);
+              return (
+                <li key={clip.id}>
+                  <button
+                    type="button"
+                    className="home-project-tile"
+                    onClick={onOpenHighlights}
+                  >
+                    <span className="home-project-thumb home-clip-thumb" aria-hidden="true">
+                      <ClipStillThumb
+                        stillPath={clip.thumbnailPath ?? null}
+                        sharedStillPath={sharedStill}
+                        layout={layout}
+                        cacheKey={`home-library:${clip.id}`}
+                        capture={index === 0}
+                        testId={`home-clip-thumb-${clip.id}`}
+                      />
+                    </span>
+                    <strong>
+                      {creatorClipTitle({
+                        title: clip.title,
+                        description: clip.encounter?.description,
+                        explanation: clip.encounter?.reason,
+                        startMs,
+                      })}
+                    </strong>
+                    <span>Recommended</span>
+                  </button>
+                </li>
+              );
+            })}
+      </ul>
     </section>
   );
 }
