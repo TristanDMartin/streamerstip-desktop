@@ -446,6 +446,7 @@ impl LibraryStore {
                     && same_path(&item.source_path, source)
                     && item.encounter.as_ref().is_some_and(|existing| {
                         overlapping_same_event(existing, &row)
+                            || crate::highlight_identity::same_highlight_event(existing, &row)
                     })
             }) {
                 let existing_outcome = self.catalog.items[index]

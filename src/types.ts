@@ -95,6 +95,11 @@ export interface MomentScores {
   standaloneContext: number;
 }
 
+export interface MomentIdentityEvidence {
+  frameHashes?: string[] | null;
+  audioSignature?: string | null;
+}
+
 export interface Moment {
   momentId: string;
   mediaId: string;
@@ -106,6 +111,8 @@ export interface Moment {
   explanation: string;
   previewPath: string | null;
   scores: MomentScores;
+  /** Optional stored hashes/signatures. Never required to open a saved analysis. */
+  identityEvidence?: MomentIdentityEvidence | null;
 }
 
 export interface SequenceClip {

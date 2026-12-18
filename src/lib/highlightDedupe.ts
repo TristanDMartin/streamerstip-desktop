@@ -1,4 +1,10 @@
 import type { LibraryItem } from "../types";
+import {
+  candidateFromLibraryItem,
+  remapDuplicateLibraryExports,
+  representativeScore,
+  sameLibraryHighlight,
+} from "./highlightIdentity";
 
 function overlap(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
   return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart));
@@ -71,10 +77,27 @@ function sameMoment(left: LibraryItem, right: LibraryItem): boolean {
 }
 
 function rank(item: LibraryItem): number {
-  const encounter = item.encounter;
-  if (!encounter) return 0;
-  const outcome = encounter.outcome === "recommended" ? 3 : encounter.outcome === "needs-review" ? 2 : 1;
-  return outcome * 10 + (encounter.confidence ?? 0);
+  const candidate = candidateFromLibraryItem(item);
+  return candidate ? representativeScore(candidate) : 0;
+}
+
+function sameCanonicalMoment(left: LibraryItem, right: LibraryItem): boolean {
+  if (sameMoment(left, right)) {
+    return true;
+  }
+  if (left.sourcePath.replace(/\\/g, "/").toLowerCase() !== right.sourcePath.replace(/\\/g, "/").toLowerCase()) {
+    return false;
+  }
+  const a = left.encounter;
+  const b = right.encounter;
+  if (!a || !b) {
+    return false;
+  }
+  const shared = overlap(a.startSec, a.endSec, b.startSec, b.endSec);
+  if (shared > 0) {
+    return false;
+  }
+  return sameLibraryHighlight(left, right);
 }
 
 /** One canonical highlight card per unique moment for Approvals / AI Highlights lists. */
@@ -83,7 +106,7 @@ export function uniqueHighlightItems(items: LibraryItem[]): LibraryItem[] {
   const ordered = [...encounters].sort((left, right) => rank(right) - rank(left));
   const kept: LibraryItem[] = [];
   for (const item of ordered) {
-    if (kept.some((existing) => sameMoment(existing, item))) continue;
+    if (kept.some((existing) => sameCanonicalMoment(existing, item))) continue;
     kept.push(item);
   }
   return kept.sort((left, right) =>
@@ -106,7 +129,7 @@ export function reportDuplicateHighlightOrigins(items: LibraryItem[]): Duplicate
   const seen = new Set<string>();
   for (const item of encounters) {
     if (seen.has(item.id)) continue;
-    const group = encounters.filter((other) => other.id === item.id || sameMoment(item, other));
+    const group = encounters.filter((other) => other.id === item.id || sameCanonicalMoment(item, other));
     if (group.length < 2) continue;
     group.forEach((entry) => seen.add(entry.id));
     const canonical = [...group].sort((left, right) => rank(right) - rank(left))[0];
@@ -116,7 +139,7 @@ export function reportDuplicateHighlightOrigins(items: LibraryItem[]): Duplicate
       sourcePath: canonical.sourcePath,
       startSec: canonical.encounter!.startSec,
       endSec: canonical.encounter!.endSec,
-      note: "Overlapping same-event detections ingested before universal dedupe. Safe consolidation can hide duplicates; files are not auto-deleted.",
+      note: "Same-event detections, including repeated footage at distant timestamps, can hide duplicates; files are not auto-deleted.",
     });
   }
   return reports;
@@ -159,20 +182,27 @@ export function uniqueLibraryMediaItems(items: LibraryItem[]): LibraryItem[] {
   const pool = focused.length ? focused.concat(active.filter((item) => !item.encounter)) : active;
   const canonical = uniqueHighlightItems(pool);
   const canonicalKeys = new Set(canonical.map((item) => encounterKey(item.id)));
-  const duplicateKeys = new Set(
-    reportDuplicateHighlightOrigins(active).flatMap((row) => row.duplicateIds.map(encounterKey)),
-  );
-  for (const item of active) {
-    if (item.encounter && isWholeSourceReview(item, sourceSpanSec) && focused.length) {
-      duplicateKeys.add(encounterKey(item.id));
+  const reports = reportDuplicateHighlightOrigins(active);
+  const duplicateToCanonical = new Map<string, string>();
+  for (const row of reports) {
+    for (const duplicateId of row.duplicateIds) {
+      duplicateToCanonical.set(encounterKey(duplicateId), encounterKey(row.canonicalId));
     }
   }
-  const media = pool.filter((item) => {
+  for (const item of active) {
+    if (item.encounter && isWholeSourceReview(item, sourceSpanSec) && focused.length) {
+      const owner = canonical.find((entry) => sameCanonicalMoment(entry, item) || entry.id === item.id);
+      if (owner) {
+        duplicateToCanonical.set(encounterKey(item.id), encounterKey(owner.id));
+      }
+    }
+  }
+  const remapped = remapDuplicateLibraryExports(pool, canonicalKeys, duplicateToCanonical);
+  const media = remapped.filter((item) => {
     if (item.encounter) return false;
     if (item.kind !== "export") return true;
     const parent = encounterKey(item.encounterId);
     if (!parent) return true;
-    if (duplicateKeys.has(parent)) return false;
     return canonicalKeys.has(parent);
   });
   return [...canonical, ...media];

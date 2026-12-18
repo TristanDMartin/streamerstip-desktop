@@ -332,6 +332,7 @@ pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_tra
 /// Editorial version bounds (social preferred) become the moment window when present.
 pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec<Moment> {
     let mut moments = Vec::new();
+    let mut mapped_rows = Vec::new();
     for row in rows {
         if !matches!(row.outcome.as_str(), "recommended" | "needs-review") {
             continue;
@@ -387,8 +388,24 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
                 standalone_context: confidence,
             },
         });
+        mapped_rows.push(row.clone());
     }
+    consolidate_mapped_moments(moments, &mapped_rows)
+}
+
+fn consolidate_mapped_moments(
+    moments: Vec<Moment>,
+    rows: &[ScannerEncounter],
+) -> Vec<Moment> {
+    let kept = crate::highlight_identity::consolidate_encounters(rows);
+    let kept_ids: std::collections::HashSet<String> = kept
+        .iter()
+        .map(|row| format!("enc_{}", row.id))
+        .collect();
     moments
+        .into_iter()
+        .filter(|moment| kept_ids.contains(&moment.moment_id))
+        .collect()
 }
 
 fn menu_or_loading_should_stay_library_only(row: &ScannerEncounter) -> bool {
@@ -788,6 +805,25 @@ mod tests {
         assert_eq!(moments[0].start_ms, 6_500);
         assert_eq!(moments[0].end_ms, 16_500);
         assert_eq!(moments[0].usable_ms, 10_000);
+    }
+
+    #[test]
+    fn distant_identical_footage_maps_to_one_moment() {
+        let mut first = encounter("repeat-a", "recommended", 164.0, 174.0, None);
+        first.title = Some("Door opens".into());
+        first.description = Some("Door opens".into());
+        first.evidence_timeline = vec![
+            crate::scanner_library::EvidencePoint { at_sec: 164.0, kind: "frame".into(), text: "f1".into() },
+            crate::scanner_library::EvidencePoint { at_sec: 165.0, kind: "frame".into(), text: "f2".into() },
+        ];
+        let mut second = encounter("repeat-b", "recommended", 1390.0, 1400.0, None);
+        second.title = Some("Door opens".into());
+        second.description = Some("Door opens".into());
+        second.confidence = Some(0.95);
+        second.evidence_timeline = first.evidence_timeline.clone();
+        let moments = moments_from_encounters("media_1", &[first, second]);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].moment_id, "enc_repeat-b");
     }
 
     #[test]

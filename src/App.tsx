@@ -1127,6 +1127,7 @@ export function App() {
           {route.name === "library" ? (
             <LibraryView
               projectId={project?.projectId ?? null}
+              project={project}
               projectMedia={project?.media ?? []}
               previewOrigin={meta?.previewOrigin ?? ""}
               dataDir={meta?.dataDir ?? ""}

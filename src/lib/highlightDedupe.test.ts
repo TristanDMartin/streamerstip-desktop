@@ -150,6 +150,7 @@ describe("highlightDedupe", () => {
     expect(view.some((item) => item.id === "encounter:whole")).toBe(false);
     expect(view.filter((item) => item.encounter)).toHaveLength(1);
     expect(view.some((item) => item.id === "export:h")).toBe(true);
-    expect(view.some((item) => item.id === "export:dup")).toBe(false);
+    expect(view.some((item) => item.id === "export:dup")).toBe(true);
+    expect(view.find((item) => item.id === "export:dup")?.encounterId).toBe("wide");
   });
 });

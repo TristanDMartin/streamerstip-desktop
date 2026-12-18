@@ -1,0 +1,669 @@
+import type {
+  LibraryItem,
+  Moment,
+  MomentScores,
+  Project,
+  TranscriptSegment,
+} from "../types";
+import { isCreatorClipTitle } from "./highlightClassification";
+
+export const NEAR_WINDOW_MS = 350;
+export const CROSS_WINDOW_GAP_MS = 1200;
+export const DURATION_SIMILARITY = 0.82;
+export const TRANSCRIPT_SIMILARITY = 0.72;
+export const FRAME_SEQUENCE_SIMILARITY = 0.9;
+export const TITLE_SIMILARITY = 0.34;
+
+export type DuplicateReason =
+  | "exact"
+  | "overlapping-window"
+  | "cross-window"
+  | "perceptual-similarity"
+  | "ordered-frame-sequence"
+  | "audio-transcript"
+  | "repeated-footage"
+  | "duplicate-registration";
+
+export interface HighlightIdentityEvidence {
+  frameHashes?: string[] | null;
+  audioSignature?: string | null;
+}
+
+export interface HighlightIdentityCandidate {
+  id: string;
+  mediaId: string;
+  sourcePath?: string | null;
+  startMs: number;
+  endMs: number;
+  title?: string | null;
+  quote?: string | null;
+  explanation?: string | null;
+  description?: string | null;
+  transcript?: string | null;
+  audioSignature?: string | null;
+  frameHashes?: string[] | null;
+  uniquePreviewPath?: string | null;
+  evidenceSequence?: string[] | null;
+  outcome?: string | null;
+  confidence?: number | null;
+  scores?: MomentScores | null;
+  hasDecision?: boolean;
+  hasEdit?: boolean;
+}
+
+export interface HighlightIdentityGroup {
+  identityId: string;
+  representative: HighlightIdentityCandidate;
+  memberIds: string[];
+  reasons: DuplicateReason[];
+}
+
+export interface DuplicateMatch {
+  duplicate: boolean;
+  reason: DuplicateReason | null;
+}
+
+function overlapMs(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
+  return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart));
+}
+
+function durationMs(candidate: HighlightIdentityCandidate): number {
+  return Math.max(0, candidate.endMs - candidate.startMs);
+}
+
+function normalizeSource(path: string | null | undefined): string {
+  return (path ?? "").replace(/\\/g, "/").toLowerCase();
+}
+
+function normalizeText(value: string | null | undefined): string {
+  return (value ?? "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokens(value: string): string[] {
+  return normalizeText(value)
+    .split(" ")
+    .filter((token) => token.length > 2);
+}
+
+function jaccard(left: string, right: string): number {
+  const a = new Set(tokens(left));
+  const b = new Set(tokens(right));
+  if (!a.size || !b.size) {
+    return 0;
+  }
+  let shared = 0;
+  for (const token of a) {
+    if (b.has(token)) {
+      shared += 1;
+    }
+  }
+  return shared / (a.size + b.size - shared);
+}
+
+function isGenericIdentityText(value: string | null | undefined): boolean {
+  const text = value?.trim() ?? "";
+  if (!text) {
+    return true;
+  }
+  return !isCreatorClipTitle(text);
+}
+
+function creatorText(candidate: HighlightIdentityCandidate): string {
+  const parts = [
+    candidate.quote,
+    candidate.title,
+    candidate.description,
+    candidate.explanation,
+  ];
+  for (const part of parts) {
+    if (part && isCreatorClipTitle(part)) {
+      return part.trim();
+    }
+  }
+  return "";
+}
+
+function similarDuration(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  const a = durationMs(left);
+  const b = durationMs(right);
+  const longer = Math.max(a, b);
+  if (longer <= 0) {
+    return false;
+  }
+  return Math.min(a, b) / longer >= DURATION_SIMILARITY;
+}
+
+function sameMedia(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  if (left.mediaId && right.mediaId && left.mediaId === right.mediaId) {
+    return true;
+  }
+  const leftSource = normalizeSource(left.sourcePath);
+  const rightSource = normalizeSource(right.sourcePath);
+  return Boolean(leftSource) && leftSource === rightSource;
+}
+
+function nearIdenticalWindow(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  return (
+    Math.abs(left.startMs - right.startMs) <= NEAR_WINDOW_MS &&
+    Math.abs(left.endMs - right.endMs) <= NEAR_WINDOW_MS
+  );
+}
+
+function temporalOverlap(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): number {
+  return overlapMs(left.startMs, left.endMs, right.startMs, right.endMs);
+}
+
+function gapMs(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): number {
+  if (left.endMs <= right.startMs) {
+    return right.startMs - left.endMs;
+  }
+  if (right.endMs <= left.startMs) {
+    return left.startMs - right.endMs;
+  }
+  return 0;
+}
+
+function hammingRatio(left: string, right: string): number {
+  if (!left || !right) {
+    return 0;
+  }
+  if (left === right) {
+    return 1;
+  }
+  const hex = /^[0-9a-f]+$/i;
+  if (hex.test(left) && hex.test(right) && left.length === right.length) {
+    let bits = 0;
+    let diff = 0;
+    for (let i = 0; i < left.length; i += 1) {
+      const xor = Number.parseInt(left[i]!, 16) ^ Number.parseInt(right[i]!, 16);
+      bits += 4;
+      diff += xor.toString(2).replace(/0/g, "").length;
+    }
+    return bits ? 1 - diff / bits : 0;
+  }
+  return left === right ? 1 : 0;
+}
+
+export function orderedSequenceSimilarity(
+  left: string[] | null | undefined,
+  right: string[] | null | undefined,
+): number {
+  if (!left?.length || !right?.length) {
+    return 0;
+  }
+  const length = Math.max(left.length, right.length);
+  let score = 0;
+  for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+    score += hammingRatio(left[i]!, right[i]!);
+  }
+  return score / length;
+}
+
+function visualConflict(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  const frameScore = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
+  if (left.frameHashes?.length && right.frameHashes?.length) {
+    return frameScore < 0.55;
+  }
+  const evidenceScore = orderedSequenceSimilarity(left.evidenceSequence, right.evidenceSequence);
+  if (left.evidenceSequence?.length && right.evidenceSequence?.length) {
+    return evidenceScore < 0.55;
+  }
+  return false;
+}
+
+function transcriptText(candidate: HighlightIdentityCandidate): string {
+  return (candidate.transcript ?? "").trim();
+}
+
+function bothSilent(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  return !transcriptText(left) && !transcriptText(right);
+}
+
+function transcriptSimilarity(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): number {
+  const a = transcriptText(left);
+  const b = transcriptText(right);
+  if (!a || !b) {
+    return 0;
+  }
+  if (normalizeText(a) === normalizeText(b)) {
+    return 1;
+  }
+  return jaccard(a, b);
+}
+
+function titleSimilarity(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): number {
+  const a = creatorText(left);
+  const b = creatorText(right);
+  if (!a || !b) {
+    return 0;
+  }
+  if (normalizeText(a) === normalizeText(b)) {
+    return 1;
+  }
+  return jaccard(a, b);
+}
+
+function distinctCreatorEvents(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  const leftTitle = creatorText(left);
+  const rightTitle = creatorText(right);
+  if (!leftTitle || !rightTitle) {
+    return false;
+  }
+  if (titleSimilarity(left, right) >= TITLE_SIMILARITY) {
+    return false;
+  }
+  const frames = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
+  const evidence = orderedSequenceSimilarity(left.evidenceSequence, right.evidenceSequence);
+  if (frames >= FRAME_SEQUENCE_SIMILARITY || evidence >= FRAME_SEQUENCE_SIMILARITY) {
+    return false;
+  }
+  return true;
+}
+
+function normalizeStillPath(path: string | null | undefined): string {
+  return (path ?? "").trim().replace(/\\/g, "/").toLowerCase();
+}
+
+function uniquePreviewMatch(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  const a = normalizeStillPath(left.uniquePreviewPath);
+  const b = normalizeStillPath(right.uniquePreviewPath);
+  return Boolean(a) && a === b;
+}
+
+function isSharedRecordingStill(
+  path: string | null | undefined,
+  mediaThumbnailPath: string | null | undefined,
+): boolean {
+  const still = normalizeStillPath(path);
+  const shared = normalizeStillPath(mediaThumbnailPath);
+  return Boolean(still) && Boolean(shared) && still === shared;
+}
+
+function audioMatch(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): boolean {
+  const a = (left.audioSignature ?? "").trim();
+  const b = (right.audioSignature ?? "").trim();
+  return Boolean(a) && a === b;
+}
+
+function contentEvidence(left: HighlightIdentityCandidate, right: HighlightIdentityCandidate): DuplicateReason | null {
+  if (visualConflict(left, right)) {
+    return null;
+  }
+  const frames = orderedSequenceSimilarity(left.frameHashes, right.frameHashes);
+  if (frames >= FRAME_SEQUENCE_SIMILARITY) {
+    return "ordered-frame-sequence";
+  }
+  const evidence = orderedSequenceSimilarity(left.evidenceSequence, right.evidenceSequence);
+  if (evidence >= FRAME_SEQUENCE_SIMILARITY) {
+    return "ordered-frame-sequence";
+  }
+  const speech = transcriptSimilarity(left, right);
+  const audio = audioMatch(left, right);
+  if (speech >= TRANSCRIPT_SIMILARITY && (audio || uniquePreviewMatch(left, right) || frames >= 0.75)) {
+    return "audio-transcript";
+  }
+  if (audio && similarDuration(left, right) && (speech >= 0.5 || bothSilent(left, right))) {
+    return "audio-transcript";
+  }
+  if (
+    uniquePreviewMatch(left, right) &&
+    similarDuration(left, right) &&
+    (speech >= TRANSCRIPT_SIMILARITY || (bothSilent(left, right) && frames >= 0.75))
+  ) {
+    return "perceptual-similarity";
+  }
+  return null;
+}
+
+function overlappingContent(
+  left: HighlightIdentityCandidate,
+  right: HighlightIdentityCandidate,
+  contained: boolean,
+): boolean {
+  if (nearIdenticalWindow(left, right)) {
+    return !distinctCreatorEvents(left, right);
+  }
+  if (contentEvidence(left, right) != null && !distinctCreatorEvents(left, right)) {
+    return true;
+  }
+  if (!contained) {
+    return false;
+  }
+  if (titleSimilarity(left, right) >= TITLE_SIMILARITY) {
+    return true;
+  }
+  return isGenericIdentityText(creatorText(left)) || isGenericIdentityText(creatorText(right));
+}
+
+export function matchHighlightIdentity(
+  left: HighlightIdentityCandidate,
+  right: HighlightIdentityCandidate,
+): DuplicateMatch {
+  if (left.id && left.id === right.id) {
+    return { duplicate: true, reason: "exact" };
+  }
+  if (!sameMedia(left, right)) {
+    return { duplicate: false, reason: null };
+  }
+  if (
+    left.startMs === right.startMs &&
+    left.endMs === right.endMs &&
+    contentEvidence(left, right) != null
+  ) {
+    return { duplicate: true, reason: "exact" };
+  }
+  const shared = temporalOverlap(left, right);
+  if (nearIdenticalWindow(left, right) && overlappingContent(left, right, true)) {
+    return { duplicate: true, reason: "overlapping-window" };
+  }
+  if (shared > 0) {
+    const smaller = Math.min(durationMs(left), durationMs(right));
+    const contained = smaller > 0 && shared / smaller >= 0.85;
+    const union = durationMs(left) + durationMs(right) - shared;
+    const iou = union > 0 ? shared / union : 0;
+    if ((contained || iou >= 0.72) && overlappingContent(left, right, contained)) {
+      return { duplicate: true, reason: "overlapping-window" };
+    }
+    return { duplicate: false, reason: null };
+  }
+  const gap = gapMs(left, right);
+  if (gap > 0 && gap <= CROSS_WINDOW_GAP_MS && similarDuration(left, right)) {
+    const evidence = contentEvidence(left, right);
+    if (evidence && !distinctCreatorEvents(left, right)) {
+      return { duplicate: true, reason: "cross-window" };
+    }
+  }
+  if (gap > CROSS_WINDOW_GAP_MS && similarDuration(left, right)) {
+    const evidence = contentEvidence(left, right);
+    if (evidence === "ordered-frame-sequence") {
+      return { duplicate: true, reason: "repeated-footage" };
+    }
+    if (evidence) {
+      return { duplicate: true, reason: evidence };
+    }
+  }
+  return { duplicate: false, reason: null };
+}
+
+export function representativeScore(candidate: HighlightIdentityCandidate): number {
+  const scores = candidate.scores;
+  const hook = scores?.hookStrength ?? candidate.confidence ?? 0.5;
+  const payoff = scores?.payoff ?? candidate.confidence ?? 0.5;
+  const reaction = scores?.emotion ?? candidate.confidence ?? 0.4;
+  const pacing = scores?.pacing ?? 0.5;
+  const clarity = scores?.clarity ?? candidate.confidence ?? 0.5;
+  const context = scores?.standaloneContext ?? candidate.confidence ?? 0.5;
+  const confidence = candidate.confidence ?? 0.5;
+  const outcome =
+    candidate.outcome === "recommended" || candidate.outcome === "Recommended"
+      ? 0.8
+      : candidate.outcome === "needs-review" || candidate.outcome === "Needs Review"
+        ? 0.3
+        : 0;
+  const decision = candidate.hasDecision ? 4 : 0;
+  const edit = candidate.hasEdit ? 3 : 0;
+  return (
+    hook * 2.2 +
+    payoff * 2 +
+    reaction * 1.6 +
+    pacing * 1.1 +
+    clarity +
+    context +
+    confidence * 1.4 +
+    outcome +
+    decision +
+    edit
+  );
+}
+
+export function selectStrongestRepresentative(
+  group: HighlightIdentityCandidate[],
+): HighlightIdentityCandidate {
+  return [...group].sort((left, right) => {
+    const score = representativeScore(right) - representativeScore(left);
+    if (Math.abs(score) > 1e-9) {
+      return score;
+    }
+    return left.id.localeCompare(right.id);
+  })[0]!;
+}
+
+export function consolidateHighlightCandidates(
+  candidates: HighlightIdentityCandidate[],
+): HighlightIdentityGroup[] {
+  const remaining = [...candidates];
+  const groups: HighlightIdentityGroup[] = [];
+  while (remaining.length) {
+    const seed = remaining.shift()!;
+    const members = [seed];
+    const reasons: DuplicateReason[] = [];
+    for (let i = remaining.length - 1; i >= 0; i -= 1) {
+      const other = remaining[i]!;
+      const match = members
+        .map((member) => matchHighlightIdentity(member, other))
+        .find((row) => row.duplicate);
+      if (!match?.duplicate || !match.reason) {
+        continue;
+      }
+      members.push(other);
+      reasons.push(match.reason);
+      remaining.splice(i, 1);
+    }
+    const representative = selectStrongestRepresentative(members);
+    groups.push({
+      identityId: representative.id,
+      representative,
+      memberIds: members.map((member) => member.id),
+      reasons,
+    });
+  }
+  return groups.sort(
+    (left, right) => left.representative.startMs - right.representative.startMs,
+  );
+}
+
+export function transcriptForWindow(
+  segments: TranscriptSegment[],
+  startMs: number,
+  endMs: number,
+): string {
+  return segments
+    .filter((segment) => segment.endMs > startMs && segment.startMs < endMs)
+    .map((segment) => segment.text.trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+function uniquePreview(
+  path: string | null | undefined,
+  sharedStill: string | null | undefined,
+): string | null {
+  if (!path?.trim() || isSharedRecordingStill(path, sharedStill)) {
+    return null;
+  }
+  return path.trim();
+}
+
+export function candidateFromMoment(
+  moment: Moment,
+  project: Project,
+): HighlightIdentityCandidate {
+  const media = project.media.find((item) => item.mediaId === moment.mediaId) ?? project.media[0] ?? null;
+  const evidence = moment.identityEvidence ?? undefined;
+  return {
+    id: moment.momentId,
+    mediaId: moment.mediaId,
+    sourcePath: media?.originalPath ?? null,
+    startMs: moment.startMs,
+    endMs: moment.endMs,
+    title: moment.quote,
+    quote: moment.quote,
+    explanation: moment.explanation,
+    transcript: transcriptForWindow(project.transcript?.segments ?? [], moment.startMs, moment.endMs),
+    audioSignature: evidence?.audioSignature ?? null,
+    frameHashes: evidence?.frameHashes ?? null,
+    uniquePreviewPath: uniquePreview(moment.previewPath, media?.thumbnailPath),
+    outcome: moment.category,
+    confidence: moment.scores?.payoff ?? null,
+    scores: moment.scores,
+  };
+}
+
+export function candidateFromLibraryItem(item: LibraryItem): HighlightIdentityCandidate | null {
+  const encounter = item.encounter;
+  if (!encounter) {
+    return null;
+  }
+  const evidenceSequence = (encounter.evidenceTimeline ?? [])
+    .map((point) => `${point.kind}:${point.text}`.trim())
+    .filter((value) => value.length > 1);
+  return {
+    id: item.id,
+    mediaId: item.mediaId ?? item.sourcePath,
+    sourcePath: item.sourcePath,
+    startMs: Math.round(encounter.startSec * 1000),
+    endMs: Math.round(encounter.endSec * 1000),
+    title: item.title || encounter.title,
+    quote: encounter.title,
+    explanation: encounter.reason,
+    description: encounter.description,
+    transcript: encounter.description ?? null,
+    evidenceSequence: evidenceSequence.length ? evidenceSequence : null,
+    uniquePreviewPath: null,
+    outcome: encounter.outcome,
+    confidence: encounter.confidence ?? null,
+    hasDecision: Boolean(item.encounterDecision),
+  };
+}
+
+export function sameLibraryHighlight(left: LibraryItem, right: LibraryItem): boolean {
+  const a = candidateFromLibraryItem(left);
+  const b = candidateFromLibraryItem(right);
+  if (!a || !b) {
+    return false;
+  }
+  return matchHighlightIdentity(a, b).duplicate;
+}
+
+export function consolidateProjectMoments(
+  project: Project,
+  flags: {
+    decisions?: Record<string, string | null | undefined>;
+    edits?: Record<string, unknown>;
+  } = {},
+): HighlightIdentityGroup[] {
+  const candidates = project.moments.map((moment) => {
+    const candidate = candidateFromMoment(moment, project);
+    return {
+      ...candidate,
+      hasDecision: Boolean(flags.decisions?.[moment.momentId]),
+      hasEdit: Boolean(flags.edits?.[moment.momentId]),
+    };
+  });
+  return consolidateHighlightCandidates(candidates);
+}
+
+export function canonicalLibraryIdsFromProject(project: Project): Set<string> {
+  const ids = new Set<string>();
+  for (const group of consolidateProjectMoments(project)) {
+    const momentId = group.representative.id;
+    if (!momentId.startsWith("enc_")) {
+      continue;
+    }
+    const encounterId = momentId.slice(4).trim();
+    if (encounterId) {
+      ids.add(`encounter:${encounterId}`);
+    }
+  }
+  return ids;
+}
+
+export function alignLibraryItemsToProjectHighlights(
+  items: LibraryItem[],
+  project: Project,
+): LibraryItem[] {
+  const canonicalIds = canonicalLibraryIdsFromProject(project);
+  if (!canonicalIds.size) {
+    return items;
+  }
+  const sources = new Set(
+    project.media.map((media) => normalizeSource(media.originalPath)).filter(Boolean),
+  );
+  const memberToCanonical = new Map<string, string>();
+  for (const group of consolidateProjectMoments(project)) {
+    const representative = group.representative.id.startsWith("enc_")
+      ? `encounter:${group.representative.id.slice(4)}`
+      : "";
+    if (!representative) {
+      continue;
+    }
+    for (const memberId of group.memberIds) {
+      if (!memberId.startsWith("enc_")) {
+        continue;
+      }
+      memberToCanonical.set(`encounter:${memberId.slice(4)}`, representative);
+    }
+  }
+  const remapped = remapDuplicateLibraryExports(items, canonicalIds, memberToCanonical);
+  const presentCanonical = new Set(
+    remapped.filter((item) => item.encounter && canonicalIds.has(item.id)).map((item) => item.id),
+  );
+  const keptMembers = new Set<string>();
+  return remapped.filter((item) => {
+    if (!item.encounter) {
+      if (item.kind !== "export" || !item.encounterId) {
+        return true;
+      }
+      const parent = item.encounterId.startsWith("encounter:")
+        ? item.encounterId
+        : `encounter:${item.encounterId}`;
+      const source = normalizeSource(item.sourcePath);
+      if (sources.size && source && !sources.has(source) && item.projectId !== project.projectId) {
+        return true;
+      }
+      return canonicalIds.has(parent) || memberToCanonical.has(parent);
+    }
+    const source = normalizeSource(item.sourcePath);
+    const belongs =
+      item.projectId === project.projectId || Boolean(source && sources.has(source));
+    if (!belongs) {
+      return true;
+    }
+    if (canonicalIds.has(item.id)) {
+      return true;
+    }
+    const canonical = memberToCanonical.get(item.id);
+    if (!canonical || presentCanonical.has(canonical) || keptMembers.has(canonical)) {
+      return false;
+    }
+    keptMembers.add(canonical);
+    return true;
+  });
+}
+
+export function remapDuplicateLibraryExports(
+  items: LibraryItem[],
+  canonicalIds: Set<string>,
+  duplicateToCanonical: Map<string, string>,
+): LibraryItem[] {
+  return items.map((item) => {
+    if (item.kind !== "export" || !item.encounterId) {
+      return item;
+    }
+    const parent = item.encounterId.startsWith("encounter:")
+      ? item.encounterId
+      : `encounter:${item.encounterId}`;
+    const canonical = duplicateToCanonical.get(parent);
+    if (!canonical || !canonicalIds.has(canonical)) {
+      return item;
+    }
+    return {
+      ...item,
+      encounterId: canonical.replace(/^encounter:/, ""),
+    };
+  });
+}

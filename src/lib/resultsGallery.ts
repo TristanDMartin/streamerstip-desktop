@@ -29,6 +29,7 @@ import {
   type PreviewWindowCache,
 } from "./previewWindowCache";
 import { creatorClipTitle } from "./highlightClassification";
+import { consolidateProjectMoments } from "./highlightIdentity";
 import { videoPlaybackSrc } from "./mediaPlaybackUrl";
 import { applySafeStudioLayout } from "./studioLayout";
 import { reliableWebcamCrop, validStoredCrop } from "./webcamGeometry";
@@ -471,15 +472,54 @@ export function persistGalleryEdit(
   };
 }
 
+function identityDecision(
+  memberIds: string[],
+  state: GalleryPersistedState,
+): GalleryDecision | null {
+  const decisions = memberIds
+    .map((id) => state.decisions[id] ?? null)
+    .filter((value): value is GalleryDecision => Boolean(value));
+  if (decisions.includes("approved")) {
+    return "approved";
+  }
+  if (decisions.includes("passed")) {
+    return "passed";
+  }
+  return null;
+}
+
+function identityEditMomentId(
+  memberIds: string[],
+  representativeId: string,
+  state: GalleryPersistedState,
+): string {
+  if (state.edits[representativeId]) {
+    return representativeId;
+  }
+  return memberIds.find((id) => state.edits[id]) ?? representativeId;
+}
+
 export function galleryCardsFromProject(
   project: Project,
   state: GalleryPersistedState,
 ): GalleryCard[] {
   const mediaById = new Map(project.media.map((item) => [item.mediaId, item]));
-  const cards = project.moments.map((moment) => {
+  const momentsById = new Map(project.moments.map((moment) => [moment.momentId, moment]));
+  const groups = consolidateProjectMoments(project, {
+    decisions: state.decisions,
+    edits: state.edits,
+  });
+  return groups.map((group) => {
+    const moment = momentsById.get(group.representative.id) ?? project.moments[0]!;
     const media = mediaById.get(moment.mediaId) ?? project.media[0] ?? null;
+    const editMomentId = identityEditMomentId(
+      group.memberIds,
+      moment.momentId,
+      state,
+    );
+    const editSource = momentsById.get(editMomentId) ?? moment;
     const edit = sanitizeGalleryCardEdit(
-      state.edits[moment.momentId] ?? defaultCardEdit(moment, media),
+      state.edits[editMomentId] ?? defaultCardEdit(editSource, media),
       media,
     );
     return {
@@ -496,46 +536,18 @@ export function galleryCardsFromProject(
       queue: momentGalleryQueue(moment),
       thumbnailPath: moment.previewPath,
       libraryItemId: libraryItemIdForMoment(moment.momentId),
-      decision: state.decisions[moment.momentId] ?? null,
+      decision: identityDecision(group.memberIds, state),
       edit,
     };
   });
-  return consolidateGalleryCards(cards, state);
-}
-
-function sameGalleryWindow(left: GalleryCard, right: GalleryCard): boolean {
-  return (
-    left.mediaId === right.mediaId &&
-    left.title.trim().toLowerCase() === right.title.trim().toLowerCase() &&
-    Math.abs(left.startMs - right.startMs) <= 350 &&
-    Math.abs(left.endMs - right.endMs) <= 350
-  );
-}
-
-function galleryCardRank(card: GalleryCard, state: GalleryPersistedState): number {
-  const recommended = card.queue === "recommended" ? 4 : 0;
-  const edited = state.edits[card.momentId] ? 2 : 0;
-  const decided = card.decision ? 1 : 0;
-  return recommended + edited + decided;
 }
 
 export function consolidateGalleryCards(
   cards: GalleryCard[],
   state: GalleryPersistedState,
 ): GalleryCard[] {
-  const kept: GalleryCard[] = [];
-  for (const card of cards) {
-    const index = kept.findIndex((existing) => sameGalleryWindow(existing, card));
-    if (index < 0) {
-      kept.push(card);
-      continue;
-    }
-    const existing = kept[index]!;
-    if (galleryCardRank(card, state) > galleryCardRank(existing, state)) {
-      kept[index] = card;
-    }
-  }
-  return kept;
+  void state;
+  return cards;
 }
 
 export function visibleGalleryCards(

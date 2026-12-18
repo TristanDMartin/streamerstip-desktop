@@ -11,6 +11,7 @@ mod error;
 mod flags;
 mod guard;
 mod guard_auto_admit;
+mod highlight_identity;
 mod http_framing;
 mod job_containment;
 mod jobs;

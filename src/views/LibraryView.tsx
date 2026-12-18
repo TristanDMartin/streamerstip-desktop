@@ -69,12 +69,14 @@ import {
   type LibraryFilter,
   type LibrarySort,
 } from "../lib/library";
-import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset } from "../types";
+import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset, Project } from "../types";
+import { alignLibraryItemsToProjectHighlights } from "../lib/highlightIdentity";
 
 const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
 
 interface LibraryViewProps {
   projectId?: string | null;
+  project?: Project | null;
   projectMedia?: MediaAsset[];
   previewOrigin?: string;
   dataDir?: string;
@@ -100,7 +102,7 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [], previewOrigin = "", dataDir = "", initialFilter = "all", highlights = false, onRequestPreviewWindow, onOpenHighlight, onOpenProject }: LibraryViewProps) {
+export function LibraryView({ projectId, project = null, projectMedia = [], previewOrigin = "", dataDir = "", initialFilter = "all", highlights = false, onRequestPreviewWindow, onOpenHighlight, onOpenProject }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -174,8 +176,12 @@ export function LibraryView({ projectId, projectMedia = [], previewOrigin = "", 
     // Trash keeps every record so creators can restore consolidated duplicates.
     if (filter === "trash") return sorted;
     // One shared media contract for AI Highlights, All Videos, folders, and filters.
-    return applyCanonicalMediaContract(sorted);
-  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
+    const contracted = applyCanonicalMediaContract(sorted);
+    if (!highlights || !project?.moments.length) {
+      return contracted;
+    }
+    return alignLibraryItemsToProjectHighlights(contracted, project);
+  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter, project]);
   const clipGroups = useMemo(
     () => (highlights ? items.map((item) => ({
       key: item.id,
