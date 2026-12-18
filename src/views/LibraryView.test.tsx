@@ -193,7 +193,7 @@ describe("LibraryView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Quick Cut" }));
     fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
-      itemId: "encounter:fixture", orientation: "vertical", layout: "full", region: "", captions: true, version: "quick",
+      itemId: "encounter:fixture", orientation: "vertical", layout: "gameplay", region: "", captions: true, version: "quick",
     }));
     const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
     expect([...layout.options].map((option) => option.text)).toEqual([
@@ -202,6 +202,70 @@ describe("LibraryView", () => {
       "Gameplay Only",
       "Horizontal Full",
     ]);
+    expect(layout.value).toBe("gameplay");
+  });
+
+  it("does not letterbox Export vertical when Horizontal Full is selected", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [], memberships: [],
+      items: [{
+        id: "encounter:fixture", kind: "encounter", title: "Source encounter",
+        sourcePath: "/tmp/source.mp4", projectId: null, mediaId: null, width: null,
+        height: null, durationMs: 4000, sizeBytes: 50_000_000, favorite: false, trashedAt: null,
+        createdAt: "2026-11-30T00:00:00.000Z", missing: false,
+        thumbnailPath: "/tmp/frame.jpg",
+        encounter: {
+          id: "fixture", startSec: 10, endSec: 14, outcome: "needs-review", reason: "Unconfirmed",
+        },
+      }],
+    });
+    render(<LibraryView highlights />);
+    expect(await screen.findByText(/Unconfirmed/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Play"));
+    const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
+    fireEvent.change(layout, { target: { value: "full" } });
+    expect(screen.getByText(/not a finished vertical clip/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
+      itemId: "encounter:fixture", orientation: "vertical", layout: "gameplay", region: "", captions: true, version: null,
+    }));
+  });
+
+  it("uses Floating Webcam for Export vertical when stored geometry is reliable", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [], memberships: [],
+      items: [{
+        id: "encounter:fixture", kind: "encounter", title: "Source encounter",
+        sourcePath: "/tmp/source.mp4", projectId: null, mediaId: null, width: null,
+        height: null, durationMs: 4000, sizeBytes: 50_000_000, favorite: false, trashedAt: null,
+        createdAt: "2026-11-30T00:00:00.000Z", missing: false,
+        thumbnailPath: "/tmp/frame.jpg",
+        webcamGeometry: {
+          crop: "82.5,3.3333,15,20",
+          shape: "circular",
+          corner: "top-right",
+          confidence: "medium",
+          source: "detected",
+        },
+        encounter: {
+          id: "fixture", startSec: 10, endSec: 14, outcome: "needs-review", reason: "Unconfirmed",
+        },
+      }],
+    });
+    render(<LibraryView highlights />);
+    expect(await screen.findByText(/Unconfirmed/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Play"));
+    const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
+    expect(layout.value).toBe("floating");
+    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
+    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
+      itemId: "encounter:fixture",
+      orientation: "vertical",
+      layout: "floating",
+      region: "82.5,3.3333,15,20",
+      captions: true,
+      version: null,
+    }));
   });
 
   it("DF-86c: needs-review with stale top-highlight tier shows Needs Review and collapses overlaps", async () => {

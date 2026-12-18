@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { defaultAssemblyLayout } from "./exportCompositionSpec";
+import {
+  buildExportCompositionSpec,
+  defaultAssemblyLayout,
+} from "./exportCompositionSpec";
 import { compositionPreviewGeometry } from "./compositionPreview";
 import {
   isAuthoritativeWebcamPreview,
@@ -14,10 +17,12 @@ import {
   assemblyJsonHasCircularMask,
   buildAssemblyRequestEnvelope,
   canonicalScannerLayout,
+  isFinishedPortraitClip,
   prepareGenerate,
   previewAndRenderSpec,
   recommendedGenerateLayout,
   recommendedGenerateLayoutForDetection,
+  resolveScannerExportLayout,
   scannerExportWorker,
 } from "./generateComposition";
 import { DIRECTOR_PRESETS } from "./studioLayout";
@@ -239,6 +244,75 @@ describe("generateComposition", () => {
       return;
     }
     expect(generated.spec.layout).toBe("gameplay");
+  });
+
+  it("fails if vertical export letterboxes a 16:9 frame and calls it a portrait clip", () => {
+    const letterbox = buildExportCompositionSpec(
+      defaultAssemblyLayout({ layout: "full" }),
+    );
+    expect(letterbox.layout).toBe("full");
+    expect(letterbox.vertical.layout).toBe("full");
+    expect(letterbox.safeFallback).toBe(true);
+    expect(isFinishedPortraitClip({
+      width: 1080,
+      height: 1920,
+      orientation: "vertical",
+      layout: letterbox.layout,
+      letterboxed: true,
+    })).toBe(false);
+    expect(resolveScannerExportLayout({
+      orientation: "vertical",
+      layout: "full",
+    })).toBe("gameplay");
+    expect(resolveScannerExportLayout({
+      orientation: "vertical",
+      layout: "full",
+      webcamGeometry: {
+        crop: "82.5,3.3333,15,20",
+        shape: "circular",
+        corner: "top-right",
+        confidence: "medium",
+        source: "detected",
+      },
+    })).toBe("floating");
+    expect(resolveScannerExportLayout({
+      orientation: "vertical",
+      layout: "balanced",
+    })).toBe("balanced");
+    const generated = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({ layout: "full" }),
+    });
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) {
+      return;
+    }
+    expect(generated.spec.layout).not.toBe("full");
+    expect(generated.spec.vertical.layout).not.toBe("full");
+    expect(generated.spec.layout).toBe("gameplay");
+    expect(isFinishedPortraitClip({
+      width: 1080,
+      height: 1920,
+      orientation: "vertical",
+      layout: generated.spec.layout,
+    })).toBe(true);
+    const floating = prepareGenerate({
+      orientation: "vertical",
+      settings: defaultAssemblyLayout({ layout: "full" }),
+      storedGeometry: {
+        crop: "82.5,3.3333,15,20",
+        shape: "circular",
+        corner: "top-right",
+        confidence: "medium",
+        source: "detected",
+      },
+    });
+    expect(floating.ok).toBe(true);
+    if (!floating.ok) {
+      return;
+    }
+    expect(floating.spec.layout).toBe("floating");
+    expect(floating.spec.maskShape).toBe("circular");
   });
 
   it("uses Gameplay Only on positive no-webcam and documents unavailable fallback", () => {
