@@ -3,20 +3,25 @@ mod actions;
 mod ai;
 mod atomic;
 mod canonical;
+mod director_output;
 pub mod packaged_runtime;
 mod editor;
+mod engine_pin;
 mod error;
 mod flags;
 mod guard;
+mod guard_auto_admit;
 mod http_framing;
 mod job_containment;
 mod jobs;
 mod keychain;
 mod library;
 mod log;
+mod longform_progress;
 mod media;
 mod obs_local;
 mod preview;
+mod preview_window_cache;
 mod project;
 mod runtime;
 mod resources;
@@ -28,6 +33,7 @@ mod sidecar;
 mod shorts;
 mod speech;
 mod team;
+mod worker_memory;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Url, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::account::LocalAccount;
@@ -57,11 +63,13 @@ struct AppMeta {
     preview_origin: String,
     streamerstip_react_root: Option<String>,
     vod_scanner_cli: Option<String>,
+    engine_identity: crate::engine_pin::EngineIdentity,
     canonical_intelligence: crate::canonical::CanonicalReadiness,
     /// True when TIPPY_GUARD_SIMULATE enables test-only emergency injection.
     guard_simulate_enabled: bool,
     /// True when TIPPY_T1_AUTOMATION enables idle Preview automation helpers.
     t1_automation: bool,
+    host_platform: String,
 }
 
 #[tauri::command]
@@ -73,7 +81,8 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         .root()
         .display()
         .to_string();
-    let react_root = flags::resolved_streamerstip_react_root(&state.flags);
+    let identity = engine_pin::resolve_from_flags(&state.flags);
+    let react_root = identity.loaded_root.clone();
     let vod_scanner_cli = react_root.as_ref().map(|root| {
         let normalized = root.trim_end_matches(['/', '\\']);
         let sep = if root.contains('\\') { '\\' } else { '/' };
@@ -90,12 +99,14 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         preview_origin: state.preview_origin.clone(),
         streamerstip_react_root: react_root,
         vod_scanner_cli,
+        engine_identity: identity,
         canonical_intelligence: canonical::readiness(&state.flags),
         guard_simulate_enabled: guard_simulate_allowed(),
         t1_automation: matches!(
             std::env::var("TIPPY_T1_AUTOMATION").as_deref(),
             Ok("1") | Ok("true") | Ok("TRUE")
         ),
+        host_platform: std::env::consts::OS.to_string(),
     }
 }
 
@@ -181,6 +192,13 @@ fn guard_resume_safe_mode(
         "info",
         "Tippy Guard: Resume in Safe Mode cleared crash recovery after admission checks",
     );
+    if guard::is_canonical_session_authorized() {
+        log::log_line(
+            &state.log_path,
+            "info",
+            "Tippy Guard re-authorized canonical session after Resume in Safe Mode",
+        );
+    }
     let snap = guard::snapshot_dto(&persisted);
     let _ = app.emit("tippy://guard/snapshot", &snap);
     Ok(snap)
@@ -217,6 +235,22 @@ fn guard_simulate_allowed() -> bool {
         std::env::var("TIPPY_GUARD_SIMULATE").as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE")
     )
+}
+
+/// `TIPPY_T1_AUTOMATION` only: validate `t1-open-project.txt` payload.
+fn t1_open_project_id_valid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 || !trimmed.starts_with("proj_") {
+        return None;
+    }
+    if trimmed[5..]
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
 }
 
 /// Test-only: spawn a harmless dummy worker, then run real emergency_stop.
@@ -313,6 +347,7 @@ fn create_project(state: State<'_, AppState>, name: String) -> Result<Project, S
 fn open_project(app: AppHandle, state: State<'_, AppState>, project_id: String) -> Result<Project, String> {
     let project = service::open_project(state.inner(), &project_id).map_err(|err| err.to_string())?;
     allow_project_source(&app, &project)?;
+    kick(&app, &project_id);
     Ok(project)
 }
 
@@ -386,6 +421,7 @@ async fn import_video(
     })
     .await
     .map_err(|err| err.to_string())??;
+    allow_project_source(&app, &project)?;
     kick(&app, &project_id);
     Ok(project)
 }
@@ -404,15 +440,41 @@ fn start_media_analysis(
 }
 
 #[tauri::command]
+fn recover_analysis_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    job_id: String,
+) -> Result<Project, String> {
+    let project = service::recover_analysis_job(state.inner(), &project_id, &job_id)?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
+fn recover_canonical_moments(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Project, String> {
+    let project = service::recover_canonical_moments(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())?;
+    kick(&app, &project_id);
+    Ok(project)
+}
+
+#[tauri::command]
 fn request_preview_window(
     app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     media_id: String,
     start_ms: Option<u64>,
+    prefetch: Option<bool>,
 ) -> Result<Project, String> {
     let project =
-        service::request_preview_window(state.inner(), &project_id, &media_id, start_ms)
+        service::request_preview_window(state.inner(), &project_id, &media_id, start_ms, prefetch.unwrap_or(false))
             .map_err(|err| err.to_string())?;
     kick(&app, &project_id);
     Ok(project)
@@ -488,6 +550,16 @@ fn resume_job(
     let _ = guard::acknowledge_emergency(&data_dir);
     kick(&app, &project_id);
     Ok(project)
+}
+
+#[tauri::command]
+fn longform_checkpoint_progress(
+    state: State<'_, AppState>,
+    project_id: String,
+    media_id: String,
+) -> Result<Option<service::LongformCheckpointProgressDto>, String> {
+    service::longform_checkpoint_progress(state.inner(), &project_id, &media_id)
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -795,6 +867,11 @@ fn list_library(app: AppHandle, state: State<'_, AppState>) -> Result<LibrarySna
 }
 
 #[tauri::command]
+fn reveal_library_asset(state: State<'_, AppState>, source_path: String) -> Result<(), String> {
+    service::reveal_library_asset(state.inner(), &source_path).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn create_folder(
     state: State<'_, AppState>,
     name: String,
@@ -957,6 +1034,9 @@ fn write_canonical_preflight(dir: &Path, state: &AppState) {
             "emergencyActive": snap.emergency_active,
             "restartLoopBlocked": snap.restart_loop_blocked,
             "pressureLevel": snap.pressure_level,
+            "telemetryHealth": snap.telemetry_health,
+            "containmentStatus": snap.containment_status,
+            "containmentVerified": snap.containment_verified,
             "sessionAuthorized": guard::is_canonical_session_authorized(),
             "admitKind": guard::CANONICAL_SESSION_ADMIT_KIND
         },
@@ -978,6 +1058,213 @@ fn write_canonical_preflight(dir: &Path, state: &AppState) {
             &state.log_path,
             "warn",
             &format!("failed to write {}: {err}", path.display()),
+        );
+    }
+}
+
+fn bundled_index_navigate_url(app: &AppHandle) -> Result<tauri::Url, String> {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Ok(current) = window.url() {
+            if current.scheme() == "tauri" {
+                return tauri::Url::parse("tauri://localhost/index.html").map_err(|err| err.to_string());
+            }
+            if current.host_str() == Some("tauri.localhost") {
+                let mut index = current;
+                index.set_path("/index.html");
+                index.set_query(None);
+                index.set_fragment(None);
+                return Ok(index);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return tauri::Url::parse("tauri://localhost/index.html").map_err(|err| err.to_string());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::Url::parse("http://tauri.localhost/index.html").map_err(|err| err.to_string())
+    }
+}
+
+fn log_main_webview_document_url(app: &AppHandle, log_path: &Path) {
+    let Some(window) = app.get_webview_window("main") else {
+        log::log_line(log_path, "warn", "main webview missing at startup");
+        return;
+    };
+    let Ok(url) = window.url() else {
+        log::log_line(log_path, "warn", "main webview document URL unavailable at startup");
+        return;
+    };
+    let url_text = url.to_string();
+    log::log_line(
+        log_path,
+        "info",
+        &format!("main webview document URL: {url_text}"),
+    );
+    let dev_server = url_text.contains("localhost:1420") || url_text.contains("127.0.0.1:1420");
+    if dev_server {
+        log::log_line(
+            log_path,
+            "error",
+            "main webview is on Vite devUrl but no dev server was detected at startup. \
+             Rebuild with embedded frontend: npm run build && cargo build --features custom-protocol \
+             (custom-protocol is default). A blank white window means the JS bundle never loaded.",
+        );
+        #[cfg(feature = "custom-protocol")]
+        {
+            match bundled_index_navigate_url(app) {
+                Ok(index_url) => {
+                    log::log_line(
+                        log_path,
+                        "info",
+                        &format!("navigating main webview to bundled index ({index_url})"),
+                    );
+                    if let Err(err) = window.navigate(index_url) {
+                        log::log_line(
+                            log_path,
+                            "error",
+                            &format!("failed to navigate main webview to bundled index.html: {err}"),
+                        );
+                    } else {
+                        log::log_line(log_path, "info", "main webview navigated to bundled index.html");
+                    }
+                }
+                Err(err) => log::log_line(
+                    log_path,
+                    "error",
+                    &format!("could not resolve bundled index URL for navigate: {err}"),
+                ),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod launch_regression {
+    #[test]
+    fn default_features_enable_custom_protocol_embed() {
+        assert!(
+            cfg!(feature = "custom-protocol"),
+            "debug/packaged launches must embed dist (no Vite on :1420)"
+        );
+    }
+}
+
+// Canonical startup runs before the periodic watchdog. Only the receiving
+// thread publishes a sample so a late probe cannot change a denied session.
+fn startup_sample(
+    probe: impl FnOnce() -> resources::HostResources + Send + 'static,
+    timeout: std::time::Duration,
+) -> Result<resources::HostResources, resources::TelemetryHealth> {
+    use resources::TelemetryHealth;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let start = std::time::Instant::now();
+    std::thread::Builder::new()
+        .name("guard-startup".into())
+        .spawn(move || {
+            let _ = tx.send(probe());
+        })
+        .map_err(|_| TelemetryHealth::Unavailable)?;
+    let host = rx.recv_timeout(timeout).map_err(|err| match err {
+        std::sync::mpsc::RecvTimeoutError::Timeout => TelemetryHealth::Stale,
+        _ => TelemetryHealth::Unavailable,
+    })?;
+    if start.elapsed() >= timeout {
+        return Err(TelemetryHealth::Stale);
+    }
+    resources::assess_host_pressure(&host)?;
+    Ok(host)
+}
+
+fn authorize_at_startup() -> Result<(), String> {
+    match startup_sample(
+        resources::read_host_metrics,
+        std::time::Duration::from_secs(5),
+    ) {
+        Ok(host) => {
+            // Healthy telemetry can still indicate high or critical pressure.
+            // Keep the live pressure check and every persisted lock in Guard.
+            resources::publish_host_metrics_cache(host);
+            guard::record_telemetry_ok();
+            guard::authorize_canonical_session()
+        }
+        Err(fault) => {
+            guard::record_telemetry_fault(fault);
+            Err(format!(
+                "Guard startup telemetry {}. Session denied.",
+                fault.as_str()
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod startup_telemetry_tests {
+    use super::{resources::*, startup_sample};
+    use std::time::Duration;
+
+    fn sample() -> HostResources {
+        HostResources {
+            memory_measured: true,
+            memory_percent: Some(41.7),
+            commit_percent: Some(36.7),
+            avail_phys_mb: Some(19031.0),
+            cpu_percent: None,
+            gpu_util_percent: None,
+            vram_total_mb: None,
+            vram_used_mb: None,
+            encoder_util_percent: None,
+        }
+    }
+
+    #[test]
+    fn first_sample_preserves_live_pressure_even_without_gpu() {
+        for (pct, expected) in [(41.7, PressureBand::Normal), (99.9, PressureBand::Critical)] {
+            let host = startup_sample(
+                move || HostResources {
+                    memory_percent: Some(pct),
+                    ..sample()
+                },
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(assess_host_pressure(&host), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn both_startup_paths_prime_guard_before_authorization() {
+        // Test builds skip live admission. Check production wiring separately.
+        let source = include_str!("lib.rs");
+        let startup = source.rsplit_once("pub fn run()").unwrap().1
+            .split_once("write_canonical_preflight(&dir").unwrap().0;
+        assert_eq!(startup.matches("match authorize_at_startup()").count(), 1);
+        assert!(!startup.contains("guard::authorize_canonical_session()"));
+        let recover_at = startup.find("service::recover_all(&state)").unwrap();
+        let crash_at = startup.find("guard::on_crash_safe_startup").unwrap();
+        let auth_at = startup.find("match authorize_at_startup()").unwrap();
+        assert!(recover_at < crash_at && crash_at < auth_at);
+        let helper = source.split_once("fn authorize_at_startup()").unwrap().1
+            .split_once("#[cfg(test)]").unwrap().0;
+        let (_, after_publish) = helper.split_once("publish_host_metrics_cache(host)").unwrap();
+        let (_, after_health) = after_publish.split_once("record_telemetry_ok()").unwrap();
+        assert!(after_health.contains("guard::authorize_canonical_session()"));
+    }
+
+    #[test]
+    fn missing_and_late_startup_samples_fail_closed() {
+        let missing = startup_sample(
+            || HostResources {
+                memory_measured: false,
+                ..sample()
+            },
+            Duration::from_secs(2),
+        );
+        assert_eq!(missing.unwrap_err(), TelemetryHealth::Unavailable);
+        assert_eq!(
+            startup_sample(sample, Duration::ZERO).unwrap_err(),
+            TelemetryHealth::Stale
         );
     }
 }
@@ -1010,39 +1297,49 @@ pub fn run() {
                     "info",
                     "TIPPY_SAFE_STARTUP: intensive VOD intelligence disabled until manually enabled",
                 );
-                if session_authorize {
-                    match guard::authorize_canonical_session() {
-                        Ok(()) => {
-                            // Process-local only — does not rewrite flags.json / production defaults.
-                            state.flags.desktop_vod_intelligence = true;
-                            log::log_line(
-                                &state.log_path,
-                                "info",
-                                "Tippy Guard admitted canonical session authorization for this Preview process",
-                            );
-                        }
-                        Err(err) => {
-                            guard::mark_canonical_session_blocked(&err);
-                            log::log_line(
-                                &state.log_path,
-                                "warn",
-                                &format!(
-                                    "Canonical session authorization blocked (no Scout fallback while requested): {err}"
-                                ),
-                            );
-                        }
-                    }
-                }
             } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
                 state.flags.desktop_vod_intelligence = true;
-            } else if session_authorize {
-                match guard::authorize_canonical_session() {
+            }
+            let data_dir = {
+                let store = state.store.lock().expect("store");
+                store.root().to_path_buf()
+            };
+            guard::set_runtime_data_dir(data_dir.clone());
+            // Classify cancel / restart / crash before session authorization so
+            // crash-safe startup cannot wipe a session that Guard just admitted.
+            let ids = service::recover_all(&state);
+            let guard_state = guard::on_crash_safe_startup(&data_dir, ids.len());
+            if !ids.is_empty() || guard_state.crash_recovery {
+                log::log_line(
+                    &state.log_path,
+                    "info",
+                    &format!(
+                        "Tippy Guard recovery: {} project(s) settled; crash_recovery={} restart_loop_blocked={}",
+                        ids.len(),
+                        guard_state.crash_recovery,
+                        guard_state.restart_loop_blocked
+                    ),
+                );
+            }
+            let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
+            let guard_locked = guard_state.crash_recovery
+                || guard_state.emergency_active
+                || guard_state.restart_loop_blocked;
+            let want_session = session_authorize
+                || (!safe_startup && state.flags.desktop_vod_intelligence);
+            if want_session && !guard_locked {
+                match authorize_at_startup() {
                     Ok(()) => {
+                        // Process-local only — does not rewrite flags.json / production defaults.
                         state.flags.desktop_vod_intelligence = true;
                         log::log_line(
                             &state.log_path,
                             "info",
-                            "Tippy Guard admitted canonical session authorization for this process",
+                            if safe_startup {
+                                "Tippy Guard admitted canonical session authorization for this Preview process"
+                            } else {
+                                "Tippy Guard admitted canonical session authorization for this process"
+                            },
                         );
                     }
                     Err(err) => {
@@ -1050,10 +1347,18 @@ pub fn run() {
                         log::log_line(
                             &state.log_path,
                             "warn",
-                            &format!("Canonical session authorization blocked: {err}"),
+                            &format!(
+                                "Canonical session authorization blocked (no Scout fallback while requested): {err}"
+                            ),
                         );
                     }
                 }
+            } else if want_session && guard_locked {
+                log::log_line(
+                    &state.log_path,
+                    "warn",
+                    "Canonical session authorization deferred until Tippy Guard crash/emergency/restart-loop lock is cleared",
+                );
             }
             write_canonical_preflight(&dir, &state);
             if matches!(
@@ -1101,26 +1406,6 @@ pub fn run() {
                     "OBS chat channel is off until desktopChatReplay is true",
                 );
             }
-            let ids = service::recover_all(&state);
-            let data_dir = {
-                let store = state.store.lock().expect("store");
-                store.root().to_path_buf()
-            };
-            let guard_state = guard::on_crash_safe_startup(&data_dir, ids.len());
-            if !ids.is_empty() || guard_state.crash_recovery {
-                log::log_line(
-                    &state.log_path,
-                    "info",
-                    &format!(
-                        "Tippy Guard recovery: {} project(s) settled; crash_recovery={} restart_loop_blocked={}",
-                        ids.len(),
-                        guard_state.crash_recovery,
-                        guard_state.restart_loop_blocked
-                    ),
-                );
-            }
-            guard::set_runtime_data_dir(data_dir.clone());
-            let _ = app.emit("tippy://guard/snapshot", guard::snapshot_dto(&guard_state));
             // Backend watchdog — independent of React/WebView. Uses native memory counters.
             {
                 let handle = app.handle().clone();
@@ -1210,7 +1495,12 @@ pub fn run() {
                             std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         }
-                        if band == last_band && band != resources::PressureBand::Critical {
+                        let persisted_label = guard::load_state(&data_dir).pressure_level;
+                        if !resources::watchdog_should_persist_pressure(
+                            band,
+                            last_band,
+                            persisted_label.as_str(),
+                        ) {
                             std::thread::sleep(std::time::Duration::from_secs(2));
                             continue;
                         }
@@ -1359,6 +1649,29 @@ pub fn run() {
                             }
                             let _ = std::fs::remove_file(&nav);
                         }
+                        if t1_automation {
+                            let open_project = watch_dir.join("t1-open-project.txt");
+                            if open_project.is_file() {
+                                if let Ok(raw) = std::fs::read_to_string(&open_project) {
+                                    if let Some(project_id) = t1_open_project_id_valid(&raw) {
+                                        log::log_line(
+                                            &log_path,
+                                            "info",
+                                            &format!("T1 automation: open project {project_id}"),
+                                        );
+                                        let _ =
+                                            handle.emit("tippy://t1/open-project", project_id);
+                                    } else {
+                                        log::log_line(
+                                            &log_path,
+                                            "warn",
+                                            "T1 automation: ignored invalid t1-open-project.txt",
+                                        );
+                                    }
+                                }
+                                let _ = std::fs::remove_file(&open_project);
+                            }
+                        }
                         let theme = watch_dir.join("t1-theme.txt");
                         if theme.is_file() {
                             if let Ok(value) = std::fs::read_to_string(&theme) {
@@ -1393,6 +1706,7 @@ pub fn run() {
                     }
                 });
             }
+            log_main_webview_document_url(app.handle(), &state.log_path);
             app.manage(state);
             Ok(())
         })
@@ -1412,12 +1726,15 @@ pub fn run() {
             pick_video,
             import_video,
             start_media_analysis,
+            recover_analysis_job,
+            recover_canonical_moments,
             request_preview_window,
             request_playback_proxy,
             export_video,
             cancel_job,
             pause_job,
             resume_job,
+            longform_checkpoint_progress,
             retry_job,
             submit_tippy,
             create_short,
@@ -1457,6 +1774,7 @@ pub fn run() {
             relink_item,
             search_library,
             index_project_media,
+            reveal_library_asset,
             host_resources,
             log_resource_decision
         ])
@@ -1553,6 +1871,23 @@ mod pick_video_regression_tests {
     }
 
     #[test]
+    fn watchdog_must_sync_persisted_pressure_not_only_last_band() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("watchdog_should_persist_pressure"),
+            "watchdog must persist when on-disk pressure disagrees with live band"
+        );
+        let skip = src
+            .find("watchdog_should_persist_pressure")
+            .expect("helper call");
+        let window = &src[skip.saturating_sub(80)..skip + 180];
+        assert!(
+            !window.contains("band == last_band && band != resources::PressureBand::Critical"),
+            "stale persisted High must not be skipped just because last_band is Normal"
+        );
+    }
+
+    #[test]
     fn host_resources_command_must_be_cached_only_no_blocking_join() {
         let src = include_str!("lib.rs");
         let start = src
@@ -1581,6 +1916,24 @@ mod pick_video_regression_tests {
             src.contains("publish_host_metrics_cache"),
             "watchdog must publish_host_metrics_cache for IPC readers"
         );
+    }
+
+    #[test]
+    fn t1_automation_opens_project_via_data_dir_file() {
+        let src = include_str!("lib.rs");
+        assert!(
+            src.contains("t1-open-project.txt"),
+            "T1 automation must watch t1-open-project.txt"
+        );
+        assert!(
+            src.contains("tippy://t1/open-project"),
+            "T1 automation must emit tippy://t1/open-project"
+        );
+        assert_eq!(
+            super::t1_open_project_id_valid("proj_1800936f37dd4910ab890f53c1d3c303"),
+            Some("proj_1800936f37dd4910ab890f53c1d3c303".into())
+        );
+        assert!(super::t1_open_project_id_valid("home").is_none());
     }
 
     #[test]
@@ -1621,6 +1974,15 @@ mod pick_video_regression_tests {
         assert!(
             src.contains("WindowEvent::CloseRequested") || src.contains("WindowEvent::Destroyed"),
             "CloseRequested/Destroyed must cancel in-flight work"
+        );
+        let service = include_str!("service.rs");
+        assert!(
+            service.contains("mark_scanner_job_user_cancelled"),
+            "close/quit must mark intensive work user-cancelled so reopen is not crash recovery"
+        );
+        assert!(
+            service.contains("reauthorize_canonical_session_if_unlocked"),
+            "Resume Analysis must re-authorize a canonical session after Guard admits"
         );
     }
 

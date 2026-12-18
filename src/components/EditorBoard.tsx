@@ -1,25 +1,82 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { isHeavyProjectMedia } from "../lib/clipPlayback";
+import {
+  needsLoopbackPlaybackPrep,
+  videoPlaybackSrc,
+} from "../lib/mediaPlaybackUrl";
+import { resolveHasSourcePlaybackMount } from "../lib/recordingReviewRegression";
+import {
+  canDirectH264LoopbackPlayback,
+  isHeavyProjectMedia,
+} from "../lib/clipPlayback";
 import {
   mediaForbidsProcessingRestart,
   projectMediaForbidsRestart,
 } from "../lib/mediaRestartPolicy";
 import {
   PREVIEW_WINDOW_MS,
+  type PreviewRequestToken,
+  adjacentPrefetchSourceMs,
+  alignPreviewWindowStart,
+  cancelObsoletePreviewSchedule,
+  nextPreviewRequestToken,
   previewTimeSecToSourceMs,
   previewWindowCovers,
+  resolveBoundedPlaybackAction,
+  resolveBoundedSeekPlan,
+  shouldAcceptPreparedWindow,
   sourceMsToPreviewTimeSec,
 } from "../lib/previewWindow";
+import {
+  createPreviewWindowCache,
+  lookupPreviewWindowCache,
+  touchPreviewWindowCache,
+  type PreviewWindowCache,
+} from "../lib/previewWindowCache";
+import {
+  createPreviewPrepareQueue,
+  enqueuePreviewPrepare,
+  finishPreviewPrepare,
+  type PreviewPrepareQueue,
+} from "../lib/previewPrepareQueue";
+import {
+  buildLongformPlaybackSession,
+  readLongformPlaybackSession,
+  reconcileLongformSessionOnReopen,
+  writeLongformPlaybackSession,
+} from "../lib/longformPlaybackSession";
 import { CompatibleVideo } from "./CompatibleVideo";
+import { CompositionCanvas } from "./CompositionCanvas";
 import { TippyMascot } from "./TippyMascot";
 import { Waveform } from "./Waveform";
 import { cameraBorderSignature, matchesCameraBorder, suggestCameraInset } from "../lib/cameraLayout";
 import { AdaptivePreview } from "./AdaptivePreview";
 import { matchingCompositionProfile, readCompositionProfiles, saveCompositionProfile, sourceGeometry } from "../lib/compositionProfile";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 
-import { cancelDirectorRender, pickVideo, sampleSourceLayout } from "../api";
+import {
+  cancelDirectorRender,
+  guardGetSnapshot,
+  pickVideo,
+  revealLibraryAsset,
+  sampleSourceLayout,
+} from "../api";
+import {
+  formatFindAiGuardRefusal,
+  formatLongformProgressLabel,
+  shouldUseLongformFindAi,
+} from "../lib/longformAnalysisProgress";
 import { formatDuration } from "../lib/format";
+import {
+  IMPORT_PROBE_INCOMPLETE,
+  isMediaProbeIncomplete,
+} from "../lib/mediaImportProbe";
 import {
   isMediaOnlyImportJobType,
   isOpenImportJobState,
@@ -44,14 +101,59 @@ import {
 } from "../lib/timelineCompositionPlayback";
 import {
   applySafeStudioLayout,
+  captionFromMoment,
+  DIRECTOR_PRESETS,
   nextStudioLayout,
-  verticalObjectFit,
-  verticalObjectPosition,
 } from "../lib/studioLayout";
 import { timelineRulerMarks } from "../lib/timelineRuler";
 import { resolveTrimAtPlayhead } from "../lib/trimAtPlayhead";
-import { SHOW_ADVANCED_EDITOR, isV1StudioTool } from "../lib/v1ClippingSurface";
-import type { AssemblyLayout, EditorClip, IndependentSource, Project, TimelineEdit } from "../types";
+import {
+  defaultAssemblyLayout,
+  resetAssemblyToAutomatic,
+} from "../lib/exportCompositionSpec";
+import {
+  COMPOSITION_PREVIEW_UNAVAILABLE,
+  compositionPaneMountsPlayer,
+  editorNoteTone,
+  openCompositionReviewAfterManualClip,
+  resolveCompositionPreviewMount,
+} from "../lib/compositionPreview";
+import { prepareGenerate, previewAndRenderSpec } from "../lib/generateComposition";
+import {
+  captionFrameAt,
+  captionPreviewTokens,
+  clipRelativeWordsFromTranscript,
+} from "../lib/captionPreview";
+import {
+  GENERATE_SAVED_NOTE,
+  registeredGenerateOutputPath,
+} from "../lib/generateOutputFolder";
+import {
+  resolveWebcamGeometry,
+  validStoredCrop,
+  WEBCAM_MISSING_PROMPT,
+} from "../lib/webcamGeometry";
+import {
+  RECORDING_PLAYBACK_READINESS_LABEL,
+  resolveRecordingPlaybackReadiness,
+  sourceValidatedAllowsFindAi,
+} from "../lib/recordingPlaybackReadiness";
+import {
+  cancelledCanonicalIsResumable,
+  formatCancelledResumeProgress,
+  formatResumeAnalysisLabel,
+  isCanonicalCheckpointJob,
+  type LongformCheckpointProgress,
+} from "../lib/longformCancelResume";
+import { longformCheckpointProgress } from "../api";
+import { jobForbidsRestart } from "../lib/mediaRestartPolicy";
+import {
+  SHOW_ADVANCED_EDITOR,
+  V1_RECORDING_REVIEW,
+  isV1StudioTool,
+  usesRecordingSourcePlayback,
+} from "../lib/v1ClippingSurface";
+import type { AssemblyLayout, EditorClip, EngineIdentity, IndependentSource, Project, TimelineEdit, WebcamSource } from "../types";
 
 type TrackTone = "overlay" | "video" | "captions" | "main" | "audio" | "sticker";
 
@@ -61,9 +163,7 @@ const TRACKS = [
 ] as const;
 
 const PUNCH_MS = 800;
-const DEFAULT_COMPOSITION: AssemblyLayout = { layout: "full", facecam: "", gameplay: "", cameraSize: 31, cameraX: 92, cameraY: 8,
-  captionFont: "Arial", captionColor: "#ffffff", captionPosition: "bottom", captionOutline: 3, captionShadow: 0, audioGain: 100, audioMuted: false, fadeInMs: 0, fadeOutMs: 0, audioTrack: 0,
-};
+const DEFAULT_COMPOSITION: AssemblyLayout = defaultAssemblyLayout();
 const TIMELINE_HEIGHT_KEY = "studio-timeline-height";
 const PROFILE_KEY = "tippy-creator-layouts-by-source";
 const LEGACY_PROFILE_KEY = "tippy-creator-layout";
@@ -71,11 +171,15 @@ const LEGACY_PROFILE_KEY = "tippy-creator-layout";
 interface EditorBoardProps {
   project: Project;
   previewOrigin: string;
+  dataDir?: string;
   onEdit: (edit: TimelineEdit) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
-  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
+  /** Resume user-cancelled long-form from durable checkpoint (same job id). */
+  onResumeAnalysis?: () => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<Project>;
+  engineIdentity?: EngineIdentity | null;
   /** Full Edit Clip workspace chrome (dual previews + side tools). */
   studio?: boolean;
 }
@@ -83,11 +187,14 @@ interface EditorBoardProps {
 export function EditorBoard({
   project,
   previewOrigin,
+  dataDir = "",
   onEdit,
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
   onFindAiHighlights,
+  onResumeAnalysis,
   onExportAssembly,
+  engineIdentity = null,
   studio = false,
 }: EditorBoardProps) {
   const sequence =
@@ -96,14 +203,18 @@ export function EditorBoard({
     ) ?? null;
   const media = project.media[0] ?? null;
   const videoRef = useRef<HTMLVideoElement>(null);
-  const verticalVideoRef = useRef<HTMLVideoElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const playbackFrame = useRef(0);
   const syncFrame = useRef<(video: HTMLVideoElement) => void>(() => undefined);
   const previewRequestTimer = useRef<number | null>(null);
   const pendingPreviewMs = useRef<number | null>(null);
   const pendingSeekMs = useRef<number | null>(null);
+  const pendingResumePlaying = useRef(false);
+  const activePreviewRequest = useRef<PreviewRequestToken | null>(null);
+  const previewWindowCache = useRef<PreviewWindowCache>(createPreviewWindowCache());
+  const previewPrepareQueue = useRef<PreviewPrepareQueue>(createPreviewPrepareQueue());
   const scrubbing = useRef(false);
+  const longformSessionHydrated = useRef("");
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(640, Math.max(240, Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 320)));
   const [timelineZoom, setTimelineZoom] = useState(100);
   useEffect(() => { localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight)); }, [timelineHeight]);
@@ -122,6 +233,7 @@ export function EditorBoard({
   const [playhead, setPlayhead] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [note, setNote] = useState("");
+  const [revealPath, setRevealPath] = useState<string | null>(null);
   const snapKey = `tippy-snap-${project.projectId}`;
   const trackKey = `tippy-tracks-${project.projectId}`;
   const [snapEnabled, setSnapEnabled] = useState(() => localStorage.getItem(snapKey) === "1");
@@ -166,22 +278,139 @@ export function EditorBoard({
     project.originEncounterId ? 0 : media?.probe?.durationMs ?? 0,
     1000,
   );
-  const segmentAtPlayhead = resolveCompositionAt(clips, playhead);
-  const canvasShowsBlack =
-    segmentAtPlayhead.kind === "gap" ||
-    segmentAtPlayhead.kind === "audio" ||
-    segmentAtPlayhead.kind === "empty";
   const [exporting, setExporting] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewBlocked, setPreviewBlocked] = useState("");
   const [findAiBusy, setFindAiBusy] = useState(false);
+  const [resumeAnalysisBusy, setResumeAnalysisBusy] = useState(false);
+  const [longformProgressLabel, setLongformProgressLabel] = useState("");
+  const [checkpointProgress, setCheckpointProgress] =
+    useState<LongformCheckpointProgress | null>(null);
+  const [playbackVerified, setPlaybackVerified] = useState(false);
+  const [playbackElementFailed, setPlaybackElementFailed] = useState(false);
+  const handleSourcePlaybackVerified = useCallback((verified: boolean) => {
+    if (verified) {
+      setPlaybackVerified(true);
+      setPlaybackElementFailed(false);
+    }
+  }, []);
+  const mediaDurationSec = (media?.probe?.durationMs ?? 0) / 1000;
+  const usesLongformFindAi = shouldUseLongformFindAi(mediaDurationSec);
+  const cancelledCanonical = project.jobs.find((job) => isCanonicalCheckpointJob(job));
+  const canResumeCancelledAnalysis = Boolean(
+    onResumeAnalysis &&
+      cancelledCanonical &&
+      cancelledCanonicalIsResumable({
+        job: cancelledCanonical,
+        progress: checkpointProgress,
+      }) &&
+      !jobForbidsRestart(cancelledCanonical),
+  );
+  useEffect(() => {
+    if (!media || !cancelledCanonical) {
+      setCheckpointProgress(null);
+      return;
+    }
+    let cancelled = false;
+    void longformCheckpointProgress(project.projectId, media.mediaId)
+      .then((dto) => {
+        if (cancelled || !dto) return;
+        setCheckpointProgress({
+          lastCompletedIndex: dto.lastCompletedIndex,
+          windowCount: dto.windowCount,
+          status: dto.status,
+          exitReason: dto.exitReason,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setCheckpointProgress(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [media?.mediaId, project.projectId, cancelledCanonical?.jobId, cancelledCanonical?.state]);
+  useEffect(() => {
+    if (!findAiBusy || !usesLongformFindAi) {
+      setLongformProgressLabel("");
+      return;
+    }
+    let cancelled = false;
+    const startedAt = Date.now();
+    const tick = async () => {
+      const snap = await guardGetSnapshot();
+      if (cancelled || !snap) return;
+      const stageBit = snap.processingStage ?? "Long-form analysis running";
+      const admissionDenied = /guard refused|admission denied/i.test(stageBit);
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const elapsedLabel =
+        elapsedSec >= 60
+          ? `${Math.floor(elapsedSec / 60)}m ${(elapsedSec % 60).toString().padStart(2, "0")}s`
+          : `${elapsedSec}s`;
+      const label = formatLongformProgressLabel({
+        windowIndex:
+          snap.analysisWindowsCompleted != null ? snap.analysisWindowsCompleted : null,
+        windowTotal: snap.analysisWindowsTotal ?? null,
+        provider: snap.activeAiProvider ?? null,
+        providerState: null,
+        stage: stageBit,
+        checkpointLabel: snap.lastVerifiedCheckpoint ?? null,
+        admissionDenied,
+        admissionMessage: admissionDenied ? stageBit : null,
+        cancelled: false,
+        complete: false,
+        elapsedLabel,
+      });
+      setLongformProgressLabel(label);
+      if (admissionDenied) setNote(stageBit);
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [findAiBusy, usesLongformFindAi]);
   const autoPreviewKey = useRef("");
+  const coverSyncKey = useRef("");
+  const lastPrefetchWindowStart = useRef<number | null>(null);
   const compositionKey = `tippy-assembly-${project.projectId}`;
+  const persistedSequence = project.sequences.find(
+    (sequence) => !sequence.variation && !sequence.momentId,
+  );
   const [composition, setComposition] = useState<AssemblyLayout>(() => {
-    try { return { ...DEFAULT_COMPOSITION, ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}") }; }
-    catch { return DEFAULT_COMPOSITION; }
+    const storedCrop = validStoredCrop(media?.webcamGeometry?.crop ?? "");
+    try {
+      if (persistedSequence?.assemblyLayout) {
+        const fromSequence = { ...DEFAULT_COMPOSITION, ...persistedSequence.assemblyLayout };
+        return {
+          ...fromSequence,
+          facecam: validStoredCrop(fromSequence.facecam) || storedCrop || "",
+        };
+      }
+      const fromLocal = {
+        ...DEFAULT_COMPOSITION,
+        ...JSON.parse(localStorage.getItem(compositionKey) ?? "{}"),
+      };
+      return {
+        ...fromLocal,
+        facecam: validStoredCrop(fromLocal.facecam) || storedCrop || "",
+      };
+    } catch {
+      return storedCrop
+        ? { ...DEFAULT_COMPOSITION, facecam: storedCrop }
+        : DEFAULT_COMPOSITION;
+    }
   });
-  useEffect(() => { localStorage.setItem(compositionKey, JSON.stringify(composition)); }, [compositionKey, composition]);
+  useEffect(() => {
+    localStorage.setItem(compositionKey, JSON.stringify(composition));
+    if (!studio) {
+      return;
+    }
+    const handle = window.setTimeout(() => {
+      void onEdit({ op: "set_assembly_layout", kind: JSON.stringify(composition) });
+    }, 500);
+    return () => window.clearTimeout(handle);
+  }, [composition, compositionKey, onEdit, studio]);
   const geometry = sourceGeometry(media?.probe);
   const [profiles, setProfiles] = useState(() => readCompositionProfiles(localStorage.getItem(PROFILE_KEY)));
   const [legacyProfile] = useState<Partial<AssemblyLayout> | null>(() => {
@@ -215,9 +444,27 @@ export function EditorBoard({
     primaryClips[0] ??
     clips.find((clip) => isVideoTrackId(clip.track)) ??
     null;
+  const selectedMoment =
+    project.moments.find(
+      (moment) =>
+        moment.mediaId === selected?.mediaId &&
+        playhead >= moment.startMs &&
+        playhead < moment.endMs,
+    ) ??
+    project.moments.find((moment) => /recommended/i.test(moment.category)) ??
+    project.moments[0] ??
+    null;
   const sourceDuration = project.media.find((item) => item.mediaId === selected?.mediaId)?.probe?.durationMs ?? 0;
   const earliestStart = selected ? Math.max(0, selected.sourceInMs - selected.timelineInMs) : 0;
   const sourceAtPlayhead = selected ? selected.sourceInMs + Math.round(playhead) - selected.timelineInMs : 0;
+  const captionWords = clipRelativeWordsFromTranscript({
+    segments: project.transcript?.segments ?? [],
+    sourceInMs: selected?.sourceInMs ?? 0,
+    sourceOutMs: selected?.sourceOutMs ?? 0,
+  });
+  const captionFrame = selected
+    ? captionFrameAt(captionWords, Math.max(0, playhead - selected.timelineInMs) / 1000)
+    : null;
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
   const savingTrim = useRef(false);
@@ -236,11 +483,12 @@ export function EditorBoard({
     playhead >= (sequence?.editor.punchInMs ?? 0) &&
     playhead < (sequence?.editor.punchInMs ?? 0) + PUNCH_MS;
   const showCaption =
-    caption != null &&
-    !isPlaceholderCaption(caption.text) &&
     trackFlags.captions.visible &&
-    playhead >= caption.startMs &&
-    playhead < caption.endMs;
+    (Boolean(captionFrame?.activeWord) ||
+      (caption != null &&
+        !isPlaceholderCaption(caption.text) &&
+        playhead >= caption.startMs &&
+        playhead < caption.endMs));
   const showOverlay =
     (sequence?.editor.overlayText.trim().length ?? 0) > 0 &&
     trackFlags.overlay.visible &&
@@ -251,23 +499,41 @@ export function EditorBoard({
     sizeBytes: media?.probe?.sizeBytes,
     sourceBytes: media?.sourceBytes,
   });
+  const [failedDirect, setFailedDirect] = useState<string>();
+  const prefersDirectH264 = !heavySource && failedDirect !== media?.mediaId && canDirectH264LoopbackPlayback({
+    videoCodec: media?.probe?.videoCodec,
+    audioCodec: media?.probe?.audioCodec,
+    durationMs: media?.probe?.durationMs,
+    sizeBytes: media?.probe?.sizeBytes ?? media?.sourceBytes,
+  });
   const hasProxy = Boolean(media?.proxyPath);
   const hasPreviewWindow = Boolean(media?.previewPath);
-  const usesBoundedWindow = Boolean(hasPreviewWindow && !hasProxy);
+  /** Bounded windows only when we cannot stream the H.264 original via `/v/`. */
+  const directAsset = prefersDirectH264 && !hasProxy && navigator.userAgent.includes("Windows");
+  const needsBoundedPreview = !prefersDirectH264 && !hasProxy && !hasPreviewWindow;
+  const usesBoundedWindow = Boolean(
+    hasPreviewWindow && !hasProxy && !prefersDirectH264,
+  );
   const previewWindowStartMs = usesBoundedWindow ? (media?.previewWindowStartMs ?? 0) : 0;
   const managedPath = media
     ? hasProxy
       ? media.proxyPath!
-      : hasPreviewWindow
-        ? media.previewPath!
-        : null
+      : prefersDirectH264
+        ? null
+        : hasPreviewWindow
+          ? media.previewPath!
+          : null
     : null;
   const preview = media
     ? managedPath
-      ? convertFileSrc(managedPath)
-      : heavySource
+      ? videoPlaybackSrc(previewOrigin, managedPath)
+      : directAsset
+        ? convertFileSrc(media.originalPath)
+      : needsBoundedPreview
         ? ""
-        : convertFileSrc(media.originalPath)
+        : needsLoopbackPlaybackPrep(previewOrigin, dataDir, media.originalPath)
+          ? ""
+          : videoPlaybackSrc(previewOrigin, media.originalPath)
     : "";
   const previewSourcePath = media ? managedPath ?? media.originalPath : "";
   const importJob = project.jobs.find(
@@ -277,6 +543,10 @@ export function EditorBoard({
       isOpenImportJobState(job.state),
   );
   const importPreparing = Boolean(importJob);
+  const probeIncomplete = Boolean(
+    media && isMediaProbeIncomplete(project.jobs, media.mediaId, media.probe),
+  );
+  const importBlockedMessage = probeIncomplete ? IMPORT_PROBE_INCOMPLETE : NO_CONTENT_TO_PLAY;
   const importProgressPct = Math.round(Math.max(0, Math.min(1, importJob?.progress ?? 0)) * 100);
   const importStatusLabel =
     importJob?.type === "create_thumbnail"
@@ -290,6 +560,26 @@ export function EditorBoard({
       isMediaOnlyImportJobType(job.type) &&
       job.state === "failed",
   );
+  const playbackDeferred = Boolean(
+    media &&
+      (importPreparing ||
+        probeIncomplete ||
+        failedImportJob ||
+        needsBoundedPreview),
+  );
+  const awaitingLoopbackPrep =
+    Boolean(media) &&
+    !playbackDeferred &&
+    !preview &&
+    needsLoopbackPlaybackPrep(previewOrigin, dataDir, previewSourcePath);
+  const hasSourcePlaybackMount = resolveHasSourcePlaybackMount({
+    hasMedia: Boolean(media),
+    playbackDeferred,
+    preview,
+    previewOrigin,
+    dataDir,
+    previewSourcePath,
+  });
   const previewJob = project.jobs.find(
     (job) =>
       job.mediaId === media?.mediaId &&
@@ -298,7 +588,7 @@ export function EditorBoard({
       job.state !== "failed" &&
       job.state !== "cancelled",
   );
-  const previewPreparing = Boolean(previewJob);
+  const previewPreparing = Boolean(previewJob && !managedPath);
   const previewProgressPct = Math.round(Math.max(0, Math.min(1, previewJob?.progress ?? 0)) * 100);
   const failedPreviewJob = project.jobs.find(
     (job) =>
@@ -306,6 +596,55 @@ export function EditorBoard({
       job.type === "create_preview_window" &&
       job.state === "failed",
   );
+  useEffect(() => {
+    setPlaybackVerified(false);
+    setPlaybackElementFailed(false);
+  }, [media?.mediaId, preview]);
+  const playbackReadiness = resolveRecordingPlaybackReadiness({
+    hasMedia: Boolean(media),
+    probeComplete: Boolean(media?.probe) && !probeIncomplete,
+    importPreparing,
+    previewPreparing: previewPreparing || previewBusy,
+    heavyOffline: needsBoundedPreview,
+    compatibleState: playbackElementFailed
+      ? "failed"
+      : playbackVerified
+        ? "ready"
+        : importPreparing || previewPreparing || previewBusy
+          ? "working"
+          : "ready",
+    element: {
+      verified: playbackVerified,
+      failed: playbackElementFailed,
+      preparing: importPreparing || previewPreparing || previewBusy,
+    },
+    intelligence: null,
+  });
+  const playbackReadinessLabel = RECORDING_PLAYBACK_READINESS_LABEL[playbackReadiness];
+  const clipReviewActive =
+    !V1_RECORDING_REVIEW ||
+    Boolean(selectedId && clips.some((clip) => clip.clipId === selectedId));
+  const recordingSourcePlayback = usesRecordingSourcePlayback(clipReviewActive);
+  const sourceReviewDuration = Math.max(media?.probe?.durationMs ?? 0, duration);
+  const compositionPreview = resolveCompositionPreviewMount({
+    clipReviewActive,
+    hasSourcePlaybackMount,
+    previewFailed: playbackElementFailed,
+    hasPlayableClip: primaryClips.length > 0,
+    playheadMs: playhead,
+    selectedClip: selected,
+  });
+  const exportSpec = previewAndRenderSpec(composition);
+  useEffect(() => {
+    if (!clipReviewActive || !selected) {
+      return;
+    }
+    const next =
+      compositionPreview.kind === "player"
+        ? compositionPreview.playheadMs
+        : selected.timelineInMs;
+    seek(next);
+  }, [clipReviewActive, selected?.clipId]);
   // Sticky forbidden-oversized cancel: no preview/proxy restart at all.
   const stickyRestartForbidden = Boolean(
     media && mediaForbidsProcessingRestart(project.jobs, media.mediaId),
@@ -324,6 +663,16 @@ export function EditorBoard({
   const restartForbidden = stickyRestartForbidden;
   const latest = project.tippyContext.versions.at(-1);
 
+  function beginPreviewRequest(sourceMs: number): PreviewRequestToken {
+    const token = nextPreviewRequestToken(
+      activePreviewRequest.current?.generation ?? 0,
+      sourceMs,
+      sourceReviewDuration,
+    );
+    activePreviewRequest.current = token;
+    return token;
+  }
+
   async function ensurePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (!media || !onRequestPreviewWindow) {
       setNote("Preview request is unavailable in this workspace.");
@@ -333,36 +682,71 @@ export function EditorBoard({
       setNote("This recording stays offline. Tippy will not reopen or process it.");
       return;
     }
-    if (previewBusy || previewPreparing) return;
     if (previewBlocked && !options?.manual) return;
+    const cached = lookupPreviewWindowCache(previewWindowCache.current, sourceMs);
+    if (
+      cached &&
+      media.previewPath === cached.path &&
+      previewWindowStartMs === cached.windowStartMs
+    ) {
+      pendingSeekMs.current = sourceMs;
+      return;
+    }
+    const token = beginPreviewRequest(sourceMs);
+    previewPrepareQueue.current = enqueuePreviewPrepare(
+      previewPrepareQueue.current,
+      token,
+    );
+    if (previewBusy) {
+      // Latest seek wins — in-flight prepare is superseded by generation/queue.
+      setNote("Updating preview target…");
+      return;
+    }
     setPreviewBusy(true);
     setPreviewBlocked("");
     setNote("Preparing preview…");
     try {
-      await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(sourceMs)));
+      await onRequestPreviewWindow(media.mediaId, Math.max(0, Math.round(token.sourceMs)));
+      if (activePreviewRequest.current?.generation !== token.generation) {
+        return;
+      }
       setNote("Preview request admitted — preparing bounded window…");
     } catch (err: unknown) {
+      if (activePreviewRequest.current?.generation !== token.generation) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setPreviewBlocked(message);
       setNote(message);
+      activePreviewRequest.current = null;
     } finally {
       setPreviewBusy(false);
+      const finished = finishPreviewPrepare(
+        previewPrepareQueue.current,
+        token.generation,
+      );
+      previewPrepareQueue.current = finished.queue;
+      if (finished.nextSourceMs != null) {
+        void ensurePreviewWindow(finished.nextSourceMs, options);
+      }
     }
   }
 
   function schedulePreviewWindow(sourceMs: number, options?: { manual?: boolean }) {
     if (options?.manual) {
-      if (previewRequestTimer.current != null) {
-        window.clearTimeout(previewRequestTimer.current);
-        previewRequestTimer.current = null;
-      }
+      previewRequestTimer.current = cancelObsoletePreviewSchedule({
+        timerId: previewRequestTimer.current,
+        clearTimer: (id) => window.clearTimeout(id),
+      });
       void ensurePreviewWindow(sourceMs, options);
       return;
     }
     pendingPreviewMs.current = sourceMs;
-    if (previewRequestTimer.current != null) {
-      window.clearTimeout(previewRequestTimer.current);
-    }
+    previewRequestTimer.current = cancelObsoletePreviewSchedule({
+      timerId: previewRequestTimer.current,
+      clearTimer: (id) => window.clearTimeout(id),
+    });
+    // Generation bumps when ensurePreviewWindow runs so rapid scrub keeps the latest target.
     previewRequestTimer.current = window.setTimeout(() => {
       previewRequestTimer.current = null;
       const next = pendingPreviewMs.current;
@@ -372,15 +756,48 @@ export function EditorBoard({
   }
 
   useEffect(() => () => {
-    if (previewRequestTimer.current != null) {
-      window.clearTimeout(previewRequestTimer.current);
-    }
+    previewRequestTimer.current = cancelObsoletePreviewSchedule({
+      timerId: previewRequestTimer.current,
+      clearTimer: (id) => window.clearTimeout(id),
+    });
   }, []);
+
+  function handleBoundedElementEnded() {
+    if (!usesBoundedWindow) {
+      pausePlaybackClock();
+      return;
+    }
+    const sourceMs = previewTimeSecToSourceMs(
+      videoRef.current?.currentTime ?? PREVIEW_WINDOW_MS / 1000,
+      previewWindowStartMs,
+    );
+    const action = resolveBoundedPlaybackAction({
+      sourceMs,
+      sourceDurationMs: sourceReviewDuration,
+      windowStartMs: previewWindowStartMs,
+      elementEnded: true,
+    });
+    if (action.kind === "source_ended") {
+      pausePlaybackClock();
+      setPlayhead(sourceReviewDuration);
+      setNote("");
+      return;
+    }
+    if (action.kind === "prepare_window") {
+      pendingSeekMs.current = action.sourceMs;
+      pendingResumePlaying.current = true;
+      pausePlaybackClock();
+      setPlayhead(action.sourceMs);
+      setNote("Loading next preview window…");
+      // Hand off immediately at natural playback boundaries. Only scrub input needs debounce.
+      void ensurePreviewWindow(action.sourceMs);
+    }
+  }
 
   useEffect(() => {
     if (!media || !onRequestPreviewWindow) return;
     if (importPreparing) return;
-    if (!heavySource || managedPath || previewPreparing || previewBusy) return;
+    if (!needsBoundedPreview || managedPath || previewPreparing || previewBusy) return;
     if (previewBlocked) return;
     const key = `${project.projectId}:${media.mediaId}`;
     if (autoPreviewKey.current === key) return;
@@ -393,8 +810,42 @@ export function EditorBoard({
   }, [
     media?.mediaId,
     project.projectId,
-    heavySource,
+    needsBoundedPreview,
     managedPath,
+    importPreparing,
+    previewPreparing,
+    previewBusy,
+    previewBlocked,
+    onRequestPreviewWindow,
+  ]);
+
+  // Scrubber/source sync: if an attached window does not cover the playhead,
+  // open the covering window (do not leave UI at 0:00 against an EOF preview).
+  useEffect(() => {
+    if (!media || !onRequestPreviewWindow) return;
+    if (importPreparing || previewPreparing || previewBusy || previewBlocked) return;
+    if (!usesBoundedWindow || !managedPath) return;
+    const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
+    const sourceMs = clip
+      ? clip.sourceInMs + Math.max(0, playhead - clip.timelineInMs)
+      : playhead;
+    if (previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS)) {
+      coverSyncKey.current = "";
+      return;
+    }
+    const aligned = alignPreviewWindowStart(sourceMs, sourceReviewDuration);
+    const key = `${project.projectId}:${media.mediaId}:${aligned}`;
+    if (coverSyncKey.current === key) return;
+    coverSyncKey.current = key;
+    schedulePreviewWindow(sourceMs);
+  }, [
+    media?.mediaId,
+    project.projectId,
+    usesBoundedWindow,
+    managedPath,
+    playhead,
+    previewWindowStartMs,
+    sourceReviewDuration,
     importPreparing,
     previewPreparing,
     previewBusy,
@@ -404,15 +855,114 @@ export function EditorBoard({
 
   useEffect(() => {
     if (!managedPath) return;
+    if (
+      usesBoundedWindow &&
+      !shouldAcceptPreparedWindow({
+        active: activePreviewRequest.current,
+        arrivedWindowStartMs: previewWindowStartMs,
+        acceptCoveringWindow: true,
+      })
+    ) {
+      return;
+    }
+    if (usesBoundedWindow && media?.previewPath) {
+      previewWindowCache.current = touchPreviewWindowCache(
+        previewWindowCache.current,
+        previewWindowStartMs,
+        media.previewPath,
+        activePreviewRequest.current?.generation ?? 0,
+      );
+    }
+    activePreviewRequest.current = null;
     setPreviewBlocked("");
     setPreviewBusy(false);
     setNote("Preview ready — play, scrub, and seek; scrubbing outside this window loads the next segment.");
-    const resumeMs = pendingSeekMs.current;
-    if (resumeMs != null) {
-      pendingSeekMs.current = null;
-      window.requestAnimationFrame(() => seek(resumeMs));
+    if (
+      usesBoundedWindow &&
+      onRequestPreviewWindow &&
+      lastPrefetchWindowStart.current !== previewWindowStartMs
+    ) {
+      lastPrefetchWindowStart.current = previewWindowStartMs;
+      const neighbors = adjacentPrefetchSourceMs({
+        windowStartMs: previewWindowStartMs,
+        sourceDurationMs: sourceReviewDuration,
+        guardAllowsPrefetch: !previewBlocked && !restartForbidden,
+      });
+      const neighbor = neighbors[0];
+      if (
+        neighbor != null &&
+        !lookupPreviewWindowCache(previewWindowCache.current, neighbor)
+      ) {
+        // Background work must not change the active preview.
+        void onRequestPreviewWindow(media.mediaId, neighbor, true).catch(() => {
+          lastPrefetchWindowStart.current = null;
+        });
+      }
     }
-  }, [managedPath, media?.previewPath, media?.proxyPath]);
+    const resumeMs = pendingSeekMs.current;
+    const shouldResume = pendingResumePlaying.current;
+    pendingSeekMs.current = null;
+    pendingResumePlaying.current = false;
+    if (resumeMs == null) return;
+    window.requestAnimationFrame(() => {
+      seek(resumeMs, { snap: false });
+      if (!shouldResume) return;
+      const video = videoRef.current;
+      if (!video) return;
+      video.muted = composition.audioMuted || volume <= 0;
+      video.volume = volume;
+      void video
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          monitorPlayback(video);
+        })
+        .catch(() => {
+          pausePlaybackClock();
+          setNote("Video playback could not resume after the preview window loaded.");
+        });
+    });
+  }, [managedPath, media?.previewPath, media?.proxyPath, media?.previewWindowStartMs]);
+
+  useEffect(() => {
+    if (!media || !recordingSourcePlayback) return;
+    const key = `${project.projectId}:${media.mediaId}`;
+    if (longformSessionHydrated.current === key) return;
+    longformSessionHydrated.current = key;
+    const stored = readLongformPlaybackSession(
+      window.localStorage,
+      project.projectId,
+      media.mediaId,
+    );
+    const reconciled = reconcileLongformSessionOnReopen({
+      session: stored,
+      sourceDurationMs: sourceReviewDuration,
+    });
+    if (reconciled.playheadMs > 0) {
+      setPlayhead(reconciled.playheadMs);
+      pendingSeekMs.current = reconciled.playheadMs;
+    }
+  }, [media?.mediaId, project.projectId, recordingSourcePlayback, sourceReviewDuration]);
+
+  useEffect(() => {
+    if (!media || !recordingSourcePlayback) return;
+    if (sourceReviewDuration <= 0) return;
+    writeLongformPlaybackSession(
+      window.localStorage,
+      buildLongformPlaybackSession({
+        projectId: project.projectId,
+        mediaId: media.mediaId,
+        sourceDurationMs: sourceReviewDuration,
+        sourcePlayheadMs: playhead,
+      }),
+    );
+  }, [
+    media?.mediaId,
+    playhead,
+    project.projectId,
+    recordingSourcePlayback,
+    sourceReviewDuration,
+  ]);
 
   useEffect(() => {
     if (audio) {
@@ -431,32 +981,23 @@ export function EditorBoard({
 
   function pausePlaybackClock() {
     videoRef.current?.pause();
-    verticalVideoRef.current?.pause();
     cancelAnimationFrame(playbackFrame.current);
     setIsPlaying(false);
   }
 
-  function syncFollowerVideo(sourceSec: number, playing: boolean, force = false) {
-    const follower = verticalVideoRef.current;
-    if (!follower) return;
-    follower.muted = true;
-    const delta = Math.abs(follower.currentTime - sourceSec);
-    if (force || delta > 0.03) {
-      follower.currentTime = Math.max(0, sourceSec);
-    }
-    if (playing && follower.paused) {
-      void follower.play().catch(() => undefined);
-    } else if (!playing && !follower.paused) {
-      follower.pause();
-    }
-  }
-
   function applySharedClock(sourceSec: number, playing: boolean) {
     const master = videoRef.current;
-    if (master && Math.abs(master.currentTime - sourceSec) > 0.01) {
+    if (!master) {
+      return;
+    }
+    if (Math.abs(master.currentTime - sourceSec) > 0.01) {
       master.currentTime = Math.max(0, sourceSec);
     }
-    syncFollowerVideo(sourceSec, playing, true);
+    if (playing && master.paused) {
+      void master.play().catch(() => undefined);
+    } else if (!playing && !master.paused) {
+      master.pause();
+    }
   }
 
   async function run(edit: TimelineEdit) {
@@ -479,6 +1020,27 @@ export function EditorBoard({
       .finally(() => { savingTrim.current = false; });
   }
 
+  function saveManualClip() {
+    const gameplay =
+      primaryClips.find((clip) => clip.track === "v1") ?? selected;
+    if (!gameplay) {
+      setNote("Import finished playback before creating a manual clip.");
+      return;
+    }
+    const review = openCompositionReviewAfterManualClip(gameplay.clipId);
+    setSelectedId(review.selectedId);
+    selectStudioTool(review.studioTool);
+    void run({
+      op: "trim",
+      clipId: gameplay.clipId,
+      startMs: trimStart,
+      endMs: trimEnd,
+    })
+      .then(() => run({ op: "save_version" }))
+      .then(() => setNote(review.note))
+      .catch((err: unknown) => setNote(String(err)));
+  }
+
   function trimSelectedAtPlayhead() {
     if (!selected || sourceDuration < 40) return;
     const result = resolveTrimAtPlayhead({
@@ -494,19 +1056,71 @@ export function EditorBoard({
     commitTrim(result.startMs, result.endMs);
   }
 
+  function persistWebcamGeometry(crop: string, source: WebcamSource) {
+    const geometry = resolveWebcamGeometry({
+      manualCrop: source === "manual" ? crop : undefined,
+      detectedCrop: source === "detected" ? crop : undefined,
+      stored: source === "stored" ? media?.webcamGeometry : undefined,
+      cameraShape: composition.cameraShape,
+    });
+    if (!geometry) {
+      return;
+    }
+    void onEdit({ op: "set_webcam_geometry", kind: JSON.stringify(geometry) });
+  }
+
   async function exportSequence(orientation: "horizontal" | "vertical", previewOnly = false) {
+    const prepared = prepareGenerate({
+      orientation,
+      settings: composition,
+      storedGeometry: media?.webcamGeometry,
+      engine: engineIdentity,
+    });
+    if (!prepared.ok) {
+      setRevealPath(null);
+      setNote(prepared.prompt);
+      return;
+    }
     setExporting(true);
+    setRevealPath(null);
     setNote("");
     try {
-      await onExportAssembly(orientation, composition, previewOnly);
+      const next = await onExportAssembly(
+        orientation,
+        prepared.settings,
+        previewOnly,
+      );
+      if (!previewOnly) {
+        setRevealPath(
+          registeredGenerateOutputPath(next.exports, orientation),
+        );
+        setNote(GENERATE_SAVED_NOTE);
+      }
     } catch (error) {
+      setRevealPath(null);
       setNote(String(error));
     } finally {
       setExporting(false);
     }
   }
 
+  function syncSourcePlayback(video: HTMLVideoElement) {
+    if (usesBoundedWindow && !video.paused && video.currentTime * 1000 >= PREVIEW_WINDOW_MS) {
+      pausePlaybackClock();
+      handleBoundedElementEnded();
+      return;
+    }
+    const sourceMs = usesBoundedWindow
+      ? previewTimeSecToSourceMs(video.currentTime, previewWindowStartMs)
+      : video.currentTime * 1000;
+    setPlayhead(Math.min(sourceReviewDuration, Math.max(0, Math.round(sourceMs))));
+  }
+
   function syncPlayback(video: HTMLVideoElement) {
+    if (recordingSourcePlayback) {
+      syncSourcePlayback(video);
+      return;
+    }
     const sourceMs = usesBoundedWindow
       ? previewTimeSecToSourceMs(video.currentTime, previewWindowStartMs)
       : video.currentTime * 1000;
@@ -545,11 +1159,9 @@ export function EditorBoard({
     const tick = () => {
       if (video.paused || video.ended) {
         setIsPlaying(false);
-        syncFollowerVideo(video.currentTime, false, true);
         return;
       }
       syncFrame.current(video);
-      syncFollowerVideo(video.currentTime, true);
       playbackFrame.current = requestAnimationFrame(tick);
     };
     playbackFrame.current = requestAnimationFrame(tick);
@@ -572,7 +1184,6 @@ export function EditorBoard({
       return segment;
     }
     videoRef.current?.pause();
-    verticalVideoRef.current?.pause();
     return segment;
   }
 
@@ -593,7 +1204,6 @@ export function EditorBoard({
       }
       if (segment.kind === "video" && videoRef.current && !videoRef.current.paused) {
         syncFrame.current(videoRef.current);
-        syncFollowerVideo(videoRef.current.currentTime, true);
       }
       playbackFrame.current = requestAnimationFrame(tick);
     };
@@ -603,12 +1213,70 @@ export function EditorBoard({
 
   function togglePlay() {
     const video = videoRef.current;
+    if (recordingSourcePlayback) {
+      if (!media) {
+        setNote(probeIncomplete ? importBlockedMessage : "Preview is not ready yet.");
+        return;
+      }
+      if (!video) {
+        setNote(
+          awaitingLoopbackPrep
+            ? "Preparing compatible playback…"
+            : "Preview is not ready yet.",
+        );
+        return;
+      }
+      if (video.paused || !isPlaying) {
+        const startMs = playhead >= sourceReviewDuration ? 0 : playhead;
+        if (playhead >= sourceReviewDuration) {
+          setPlayhead(0);
+        }
+        if (usesBoundedWindow) {
+          const plan = resolveBoundedSeekPlan({
+            sourceMs: startMs,
+            sourceDurationMs: sourceReviewDuration,
+            windowStartMs: previewWindowStartMs,
+            isPlaying: true,
+          });
+          if (plan.kind === "source_ended") {
+            setPlayhead(plan.sourceMs);
+            return;
+          }
+          if (plan.kind === "prepare_window") {
+            pendingSeekMs.current = plan.sourceMs;
+            pendingResumePlaying.current = true;
+            setPlayhead(plan.sourceMs);
+            setNote("Preparing preview before playback…");
+            schedulePreviewWindow(plan.sourceMs);
+            return;
+          }
+          video.currentTime = Math.max(0, plan.previewTimeSec);
+        } else {
+          video.currentTime = Math.max(0, startMs / 1000);
+        }
+        video.muted = composition.audioMuted || volume <= 0;
+        video.volume = volume;
+        void video
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            monitorPlayback(video);
+          })
+          .catch(() => {
+            pausePlaybackClock();
+            setNote("Video playback could not start. Check the source file or Prepare playback.");
+          });
+        return;
+      }
+      pausePlaybackClock();
+      return;
+    }
     if (!hasPlayableContent(clips)) {
-      setNote(NO_CONTENT_TO_PLAY);
+      setNote(importBlockedMessage);
       return;
     }
     if (!video) {
-      if (heavySource && !managedPath && media) {
+      if (needsBoundedPreview && media) {
         const segment = resolveCompositionAt(clips, playhead);
         const sourceMs =
           segment.kind === "video" || segment.kind === "audio"
@@ -616,7 +1284,7 @@ export function EditorBoard({
             : playhead;
         schedulePreviewWindow(sourceMs);
       }
-      setNote(heavySource && !managedPath ? "Preparing preview before playback…" : "Preview is not ready yet.");
+      setNote(needsBoundedPreview ? "Preparing preview before playback…" : "Preview is not ready yet.");
       return;
     }
     if (video.paused || !isPlaying) {
@@ -633,11 +1301,11 @@ export function EditorBoard({
             monitorPlayback(video);
           })
           .catch(() => {
-            monitorCompositionClock(startAt);
+            pausePlaybackClock();
+            setNote("Video playback could not start.");
           });
         return;
       }
-      // Audio-only or gap: keep timeline clock running; black canvas via canvasShowsBlack.
       monitorCompositionClock(startAt);
       return;
     }
@@ -709,6 +1377,47 @@ export function EditorBoard({
   function seek(ms: number, options?: { snap?: boolean }) {
     const shouldSnap = options?.snap ?? snapEnabled;
     const threshold = Math.max(40, Math.round(12000 / Math.max(100, timelineZoom)));
+    if (recordingSourcePlayback && media) {
+      const snapped = shouldSnap
+        ? snapTimelineMs(ms, collectSnapPoints(clips, sourceReviewDuration), threshold)
+        : ms;
+      const next = Math.max(0, Math.min(sourceReviewDuration, snapped));
+      setPlayhead(next);
+      if (needsBoundedPreview) {
+        pendingSeekMs.current = next;
+        pendingResumePlaying.current = isPlaying;
+        if (isPlaying) pausePlaybackClock();
+        schedulePreviewWindow(next);
+        return;
+      }
+      if (usesBoundedWindow) {
+        const plan = resolveBoundedSeekPlan({
+          sourceMs: next,
+          sourceDurationMs: sourceReviewDuration,
+          windowStartMs: previewWindowStartMs,
+          isPlaying,
+        });
+        if (plan.kind === "source_ended") {
+          pausePlaybackClock();
+          return;
+        }
+        if (plan.kind === "prepare_window") {
+          pendingSeekMs.current = plan.sourceMs;
+          pendingResumePlaying.current = plan.resumePlaying;
+          if (plan.resumePlaying) pausePlaybackClock();
+          setNote("Preparing preview for that timestamp…");
+          schedulePreviewWindow(plan.sourceMs);
+          return;
+        }
+        applySharedClock(
+          plan.previewTimeSec,
+          plan.resumePlaying && !(videoRef.current?.paused ?? true),
+        );
+        return;
+      }
+      applySharedClock(next / 1000, isPlaying && !(videoRef.current?.paused ?? true));
+      return;
+    }
     const snapped = shouldSnap
       ? snapTimelineMs(ms, collectSnapPoints(clips, duration), threshold)
       : ms;
@@ -717,11 +1426,10 @@ export function EditorBoard({
     const segment = resolveCompositionAt(clips, next);
     if (segment.kind !== "video" && segment.kind !== "audio") {
       videoRef.current?.pause();
-      verticalVideoRef.current?.pause();
       return;
     }
     const sourceMs = segment.sourceMs;
-    if (heavySource && !hasProxy) {
+    if (needsBoundedPreview || usesBoundedWindow) {
       if (!managedPath || (usesBoundedWindow && !previewWindowCovers(sourceMs, previewWindowStartMs, PREVIEW_WINDOW_MS))) {
         pendingSeekMs.current = next;
         schedulePreviewWindow(sourceMs);
@@ -828,16 +1536,22 @@ export function EditorBoard({
     .join(" ");
   // Live dual-preview always shares the same managed source as horizontal so both
   // panes show the same clock/source moment. Composed director exports stay optional.
-  const verticalPreview = preview;
+  // Do not gate on `preview` URL — recovered /v/ paints via sourcePath while
+  // originalPath is outside the data dir (preview stays "").
+  const compositionMountsPlayer = compositionPaneMountsPlayer({
+    clipReviewActive,
+    hasSourcePlaybackMount,
+    trackVisible:
+      trackFlags.v1.visible || primaryClips.some((clip) => clip.track !== "v1"),
+  });
   const realCaption =
     caption && !isPlaceholderCaption(caption.text) ? caption : null;
   const hasOverlayContent = (sequence.editor.overlayText.trim().length ?? 0) > 0;
-  const verticalFit = verticalObjectFit(composition);
-  const verticalPosition = verticalObjectPosition(composition);
+  const recordingWebcamCrop = media?.webcamGeometry?.crop ?? "";
   const hasFacecamEvidence = Boolean(
-    composition.facecam.trim() ||
-      composition.cameraSource ||
-      savedProfile?.cameraBorder?.length,
+    validStoredCrop(composition.facecam) ||
+      validStoredCrop(recordingWebcamCrop) ||
+      composition.cameraSource,
   );
 
   const toolbar = (
@@ -947,45 +1661,7 @@ export function EditorBoard({
       embedded={studio}
     >
       <div className={stageClass}>
-        {media && preview && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
-          <>
-            <CompatibleVideo
-              sourcePath={previewSourcePath}
-              ref={videoRef}
-              className="editor-video"
-              data-testid="editor-preview"
-              src={preview}
-              preload="none"
-              style={canvasShowsBlack ? { opacity: 0 } : undefined}
-              deferRepair={heavySource && !managedPath}
-              onLoadedMetadata={() => seek(playhead)}
-              onPlay={(event) => {
-                setIsPlaying(true);
-                monitorPlayback(event.currentTarget);
-              }}
-              onPause={() => {
-                cancelAnimationFrame(playbackFrame.current);
-                setIsPlaying(false);
-                syncFollowerVideo(videoRef.current?.currentTime ?? 0, false);
-              }}
-              onEnded={() => pausePlaybackClock()}
-              onSeeked={(event) => {
-                syncPlayback(event.currentTarget);
-                syncFollowerVideo(event.currentTarget.currentTime, isPlaying);
-              }}
-              onClick={togglePlay}
-            />
-            {canvasShowsBlack ? (
-              <div className="edit-preview-vertical-idle" data-testid="editor-composition-black" aria-hidden="true">
-                {segmentAtPlayhead.kind === "empty" ? (
-                  <p className="empty">{NO_CONTENT_TO_PLAY}</p>
-                ) : null}
-              </div>
-            ) : null}
-          </>
-        ) : media && preview && !trackFlags.v1.visible && primaryClips.length === 0 ? (
-          <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
-        ) : media && (importPreparing || failedImportJob || (heavySource && !managedPath)) ? (
+        {media && playbackDeferred ? (
           <div className="edit-preview-vertical-idle" data-testid="editor-preview-deferred">
             {media.thumbnailPath ? (
               <img src={convertFileSrc(media.thumbnailPath)} alt="" />
@@ -995,8 +1671,12 @@ export function EditorBoard({
                 ? "This recording stays offline. Tippy will not reopen or process it."
                 : failedImportJob
                   ? `Import failed${failedImportJob.error ? `: ${failedImportJob.error}` : ""}. Fix the error and try again — Tippy will not sit in an infinite queue.`
-                  : importPreparing
-                    ? `Importing… ${importStatusLabel}${importProgressPct > 0 ? ` ${importProgressPct}%` : ""}`
+                  : probeIncomplete
+                    ? importPreparing
+                      ? `Importing… ${importStatusLabel}${importProgressPct > 0 ? ` ${importProgressPct}%` : ""}`
+                      : IMPORT_PROBE_INCOMPLETE
+                    : importPreparing
+                      ? `Importing… ${importStatusLabel}${importProgressPct > 0 ? ` ${importProgressPct}%` : ""}`
                     : previewBlocked
                     ? `Preview paused by Tippy Guard or host resources. Navigation stays available. ${previewBlocked}`
                     : previewPreparing || previewBusy
@@ -1027,7 +1707,6 @@ export function EditorBoard({
                   type="button"
                   className="secondary"
                   data-testid="editor-request-preview-window"
-                  disabled={previewBusy || previewPreparing}
                   onClick={() => {
                     const clip = primaryClips.find((item) => playhead < clipEnd(item)) ?? primaryClips[0];
                     const sourceMs = clip
@@ -1067,10 +1746,71 @@ export function EditorBoard({
               ) : null}
             </div>
           </div>
+        ) : media && hasSourcePlaybackMount && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
+          <>
+            <CompatibleVideo
+              sourcePath={previewSourcePath}
+              previewOrigin={previewOrigin}
+              dataDir={dataDir}
+              ref={videoRef}
+              className="editor-video"
+              data-testid="editor-preview"
+              src={preview}
+              poster={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : undefined}
+              preload="metadata"
+              playsInline
+              deferRepair={needsBoundedPreview || directAsset || usesBoundedWindow}
+              onPlaybackVerified={handleSourcePlaybackVerified}
+              onLoadedMetadata={() => seek(playhead)}
+              onPlay={(event) => {
+                setIsPlaying(true);
+                monitorPlayback(event.currentTarget);
+              }}
+              onPause={() => {
+                cancelAnimationFrame(playbackFrame.current);
+                setIsPlaying(false);
+              }}
+              onEnded={() => {
+                if (recordingSourcePlayback && usesBoundedWindow) {
+                  handleBoundedElementEnded();
+                  return;
+                }
+                pausePlaybackClock();
+              }}
+              onSeeked={(event) => {
+                syncPlayback(event.currentTarget);
+              }}
+              onClick={togglePlay}
+              onError={() => {
+                if (directAsset) setFailedDirect(media.mediaId);
+                else setPlaybackElementFailed(true);
+              }}
+            />
+          </>
+        ) : media && hasSourcePlaybackMount && !trackFlags.v1.visible && primaryClips.length === 0 ? (
+          <p className="empty" data-testid="editor-track-hidden">Gameplay track hidden</p>
+        ) : media ? (
+          <p className="empty" data-testid="editor-preview-unavailable">
+            The recording preview is not available yet.
+          </p>
         ) : (
           <p className="empty">Import a video to preview the recording.</p>
         )}
-        {showCaption ? <p className="editor-caption">{caption?.text}</p> : null}
+        {showCaption ? (
+          <p className="editor-caption">
+            {captionFrame?.activeWord
+              ? captionPreviewTokens(captionFrame).map((token, index) =>
+                  token.text === "\n" ? (
+                    <br key={index} />
+                  ) : token.active ? (
+                    <span key={index} className="editor-caption-active">{token.text}</span>
+                  ) : (
+                    <span key={index}>{token.text}</span>
+                  ),
+                )
+              : caption?.text}
+          </p>
+        ) : null}
         {showOverlay ? (
           <p className="editor-overlay">{sequence.editor.overlayText}</p>
         ) : null}
@@ -1079,9 +1819,12 @@ export function EditorBoard({
   );
 
   if (studio) {
-    const durationLabel = selected
-      ? `${formatDuration(Math.max(0, playhead - selected.timelineInMs))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
-      : `${formatDuration(playhead)} / ${formatDuration(duration)}`;
+    const durationLabel =
+      clipReviewActive && selected
+        ? `${formatDuration(Math.max(0, playhead - selected.timelineInMs))} / ${formatDuration(Math.max(0, selected.sourceOutMs - selected.sourceInMs))}`
+        : `${formatDuration(playhead)} / ${formatDuration(sourceReviewDuration)}`;
+    const v1RecordingReview = recordingSourcePlayback;
+    const trimDurationMs = Math.max(0, trimEnd - trimStart);
     return (
       <section className="panel editor edit-clip-studio fidelity-board" data-testid="editor">
         <div className="fidelity-body">
@@ -1089,14 +1832,28 @@ export function EditorBoard({
             <div className="fidelity-upper">
               <div className="fidelity-preview-stack">
                 <div
-                  className="edit-clip-previews"
-                  data-canvas-aspect={canvasAspect}
-                  style={{ ["--studio-canvas-aspect" as string]: canvasAspect.replace(":", " / ") }}
+                  className={
+                    clipReviewActive
+                      ? "edit-clip-previews"
+                      : "edit-clip-previews recording-review-single"
+                  }
+                  data-canvas-aspect={clipReviewActive ? canvasAspect : "16:9"}
+                  data-testid={clipReviewActive ? "clip-composition-previews" : "recording-source-preview"}
+                  style={{
+                    ["--studio-canvas-aspect" as string]: (clipReviewActive ? canvasAspect : "16:9").replace(
+                      ":",
+                      " / ",
+                    ),
+                  }}
                 >
-                  <div className={`edit-preview-pane horizontal${canvasAspect === "16:9" ? " is-canvas" : ""}`}>
+                  <div
+                    className={`edit-preview-pane horizontal${
+                      clipReviewActive && canvasAspect === "16:9" ? " is-canvas" : ""
+                    }`}
+                  >
                     <div className={`preview-frame-h${sequence.editor.crop === "center" ? " crop-active" : ""}`}>
                       {sourceStage}
-                      {sequence.editor.crop === "center" ? (
+                      {clipReviewActive && sequence.editor.crop === "center" ? (
                         <>
                           <div className="crop-box facecam" aria-hidden="true"><span>Facecam</span></div>
                           <div className="crop-box gameplay" aria-hidden="true"><span>Gameplay</span></div>
@@ -1104,97 +1861,80 @@ export function EditorBoard({
                       ) : null}
                     </div>
                   </div>
+                  {clipReviewActive ? (
                   <div className={`edit-preview-pane vertical${canvasAspect === "9:16" ? " is-canvas" : ""}`}>
-                    <div className="preview-frame-v">
-                      {verticalPreview && media && (trackFlags.v1.visible || primaryClips.some((c) => c.track !== "v1")) ? (
-                        preview ? (
-                          canvasShowsBlack ? (
-                            <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-black">
-                              {segmentAtPlayhead.kind === "empty" ? (
-                                <p className="empty">{NO_CONTENT_TO_PLAY}</p>
-                              ) : null}
-                            </div>
-                          ) : (
-                          <CompatibleVideo
-                            ref={verticalVideoRef}
-                            sourcePath={previewSourcePath}
-                            className={`editor-video vertical-composition layout-${composition.layout}`}
-                            data-testid="editor-vertical-preview"
-                            preload="none"
-                            muted
-                            src={verticalPreview}
-                            style={{
-                              objectFit: verticalFit,
-                              objectPosition: verticalPosition,
-                            }}
-                            onLoadedMetadata={(event) => {
-                              const sourceSec = event.currentTarget.currentTime;
-                              syncFollowerVideo(
-                                videoRef.current?.currentTime ?? sourceSec,
-                                isPlaying,
-                                true,
-                              );
-                            }}
-                          />
-                          )
-                        ) : (
-                          <div className="edit-preview-portrait-proxy" aria-hidden="true">
-                            <img
-                              src={media.thumbnailPath ? convertFileSrc(media.thumbnailPath) : ""}
-                              alt=""
-                            />
-                            <span>
-                              {previewPreparing || previewBusy
-                                ? "Preparing preview…"
-                                : "Vertical 9:16 waits for the Guard-admitted preview window"}
-                            </span>
-                          </div>
-                        )
+                    <div
+                      className="preview-frame-v"
+                      data-testid="clip-composition-preview"
+                      data-layout={exportSpec.layout}
+                    >
+                      {clipReviewActive && compositionPreview.kind === "error" ? (
+                        <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
+                          <p className="empty">{compositionPreview.message}</p>
+                        </div>
+                      ) : compositionMountsPlayer && media ? (
+                        <CompositionCanvas
+                          sourceRef={videoRef}
+                          spec={exportSpec}
+                        />
                       ) : (
-                        <div className="edit-preview-vertical-idle">
-                          <span className="edit-preview-idle-label">9:16</span>
+                        <div className="edit-preview-vertical-idle" data-testid="editor-vertical-composition-error">
                           <p className="empty">
-                            {trackFlags.v1.visible ? "Vertical preview" : "Gameplay track hidden"}
+                            {trackFlags.v1.visible
+                              ? COMPOSITION_PREVIEW_UNAVAILABLE
+                              : "Gameplay track hidden"}
                           </p>
                         </div>
                       )}
                     </div>
                   </div>
+                  ) : (
+                    <p className="recording-review-hint empty" data-testid="recording-review-hint">
+                      Create a manual clip to open composition review.
+                    </p>
+                  )}
                 </div>
+                <p className="pill playback-readiness-pill" data-testid="recording-playback-readiness">
+                  {playbackReadinessLabel}
+                </p>
                 <div className="preview-controls-bar">
-                  <button
-                    type="button"
-                    className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
-                    data-testid="crop-toggle"
-                    title="Non-destructive composition crop guides (separate from preview fit)"
-                    onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
-                  >
-                    + Add Crop
-                  </button>
-                  <label className={`snap-toggle${snapEnabled ? " on" : ""}`} title="Snap playhead and edits to clip edges">
-                    <input
-                      type="checkbox"
-                      checked={snapEnabled}
-                      data-testid="snap-toggle"
-                      onChange={(event) => setSnapEnabled(event.currentTarget.checked)}
-                    />
-                    Snap
-                  </label>
-                  <div className="aspect-presets" role="group" aria-label="Aspect ratio">
-                    {STUDIO_ASPECTS.map((ratio) => (
+                  {!v1RecordingReview ? (
+                    <>
                       <button
-                        key={ratio}
                         type="button"
-                        className={canvasAspect === ratio ? "ghost on" : "ghost"}
-                        data-testid={`aspect-${ratio.replace(":", "-")}`}
-                        aria-pressed={canvasAspect === ratio}
-                        title={`Set composition canvas to ${ratio}`}
-                        onClick={() => void run({ op: "set_aspect", kind: ratio })}
+                        className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
+                        data-testid="crop-toggle"
+                        title="Non-destructive composition crop guides (separate from preview fit)"
+                        onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
                       >
-                        {ratio}
+                        + Add Crop
                       </button>
-                    ))}
-                  </div>
+                      <label className={`snap-toggle${snapEnabled ? " on" : ""}`} title="Snap playhead and edits to clip edges">
+                        <input
+                          type="checkbox"
+                          checked={snapEnabled}
+                          data-testid="snap-toggle"
+                          onChange={(event) => setSnapEnabled(event.currentTarget.checked)}
+                        />
+                        Snap
+                      </label>
+                      <div className="aspect-presets" role="group" aria-label="Aspect ratio">
+                        {STUDIO_ASPECTS.map((ratio) => (
+                          <button
+                            key={ratio}
+                            type="button"
+                            className={canvasAspect === ratio ? "ghost on" : "ghost"}
+                            data-testid={`aspect-${ratio.replace(":", "-")}`}
+                            aria-pressed={canvasAspect === ratio}
+                            title={`Set composition canvas to ${ratio}`}
+                            onClick={() => void run({ op: "set_aspect", kind: ratio })}
+                          >
+                            {ratio}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : null}
                   <div className="playback-cluster">
                     <button
                       type="button"
@@ -1236,6 +1976,7 @@ export function EditorBoard({
                   </div>
                 </div>
               </div>
+              {!v1RecordingReview ? (
               <aside className="ai-inspector" aria-label="Inspector">
                 {visibleStudioTool === "ai" ? (
                   <>
@@ -1257,6 +1998,7 @@ export function EditorBoard({
                                 composition,
                                 nextLayout,
                                 hasFacecamEvidence,
+                                recordingWebcamCrop,
                               );
                               setComposition(result.settings);
                               setNote(result.note);
@@ -1295,48 +2037,116 @@ export function EditorBoard({
                           </button>
                         </>
                       ) : null}
-                      {onFindAiHighlights && project.moments.length === 0 ? (
+                      {canResumeCancelledAnalysis ? (
+                        <button
+                          type="button"
+                          className="ai-feature-card more"
+                          data-testid="resume-analysis"
+                          disabled={resumeAnalysisBusy || importPreparing}
+                          title="Resume long-form analysis from the saved checkpoint"
+                          onClick={() => {
+                            if (resumeAnalysisBusy || !onResumeAnalysis) return;
+                            setResumeAnalysisBusy(true);
+                            setNote(
+                              formatCancelledResumeProgress(checkpointProgress),
+                            );
+                            void onResumeAnalysis()
+                              .catch((err: unknown) => {
+                                const message = err instanceof Error ? err.message : String(err);
+                                setNote(formatFindAiGuardRefusal(message) ?? message);
+                              })
+                              .finally(() => setResumeAnalysisBusy(false));
+                          }}
+                        >
+                          <strong>
+                            {resumeAnalysisBusy
+                              ? "Resuming…"
+                              : formatResumeAnalysisLabel(checkpointProgress)}
+                          </strong>
+                          <span>{formatCancelledResumeProgress(checkpointProgress)}</span>
+                        </button>
+                      ) : onFindAiHighlights && project.moments.length === 0 ? (
                         <button
                           type="button"
                           className="ai-feature-card more"
                           data-testid="find-ai-highlights"
-                          disabled={findAiBusy || importPreparing || previewBusy}
+                          disabled={
+                            findAiBusy ||
+                            importPreparing ||
+                            !sourceValidatedAllowsFindAi({
+                              probeComplete: !probeIncomplete,
+                              importPreparing,
+                              analysisUnavailable:
+                                playbackReadiness === "analysis_unavailable",
+                            })
+                          }
                           title="Optional — Tippy never starts AI analysis automatically; Scout is never the silent default"
                           onClick={() => {
                             if (findAiBusy) return;
                             setFindAiBusy(true);
-                            setNote("Starting Tippy VOD Intelligence when Guard allows…");
+                            setNote(
+                              usesLongformFindAi
+                                ? "Starting long-form windowed analysis when Guard allows…"
+                                : "Starting Tippy VOD Intelligence when Guard allows…",
+                            );
                             void onFindAiHighlights()
                               .catch((err: unknown) => {
                                 const message = err instanceof Error ? err.message : String(err);
-                                setNote(message);
+                                setNote(formatFindAiGuardRefusal(message) ?? message);
                               })
                               .finally(() => setFindAiBusy(false));
                           }}
                         >
-                          <strong>{findAiBusy ? "Starting…" : "Find AI Highlights"}</strong>
-                          <span>Canonical when ready — Scout is not the silent default.</span>
+                          <strong>
+                            {findAiBusy
+                              ? usesLongformFindAi
+                                ? "Analyzing…"
+                                : "Starting…"
+                              : "Find AI Highlights"}
+                          </strong>
+                          <span>
+                            {findAiBusy && longformProgressLabel
+                              ? longformProgressLabel
+                              : usesLongformFindAi
+                                ? "Long recordings use sequential windows with checkpoint resume."
+                                : "Canonical when ready — Scout is not the silent default."}
+                          </span>
                         </button>
+                      ) : null}
+                      {SHOW_ADVANCED_EDITOR ? (
+                        <>
+                          <button
+                            type="button"
+                            className="ai-feature-card sky"
+                            data-testid="auto-edit"
+                            disabled
+                            title="Not available in this Preview"
+                          >
+                            <strong>Auto Edit</strong>
+                            <span>Not available in this Preview.</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ai-feature-card more"
+                            data-testid="censor-tool"
+                            disabled
+                            title="Not available in this Preview"
+                          >
+                            <strong>Censor</strong>
+                            <span>Not available in this Preview.</span>
+                          </button>
+                        </>
                       ) : null}
                       <button
                         type="button"
-                        className="ai-feature-card sky"
-                        data-testid="auto-edit"
-                        disabled
-                        title="Not available in this Preview"
+                        className="ai-feature-card purple"
+                        data-testid="create-manual-clip"
+                        disabled={!media?.probe || sourceDuration < 40 || trimEnd - trimStart < 40}
+                        title="Save the current in/out range as a clip on the timeline"
+                        onClick={saveManualClip}
                       >
-                        <strong>Auto Edit</strong>
-                        <span>Not available in this Preview.</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ai-feature-card more"
-                        data-testid="censor-tool"
-                        disabled
-                        title="Not available in this Preview"
-                      >
-                        <strong>Censor</strong>
-                        <span>Not available in this Preview.</span>
+                        <strong>Create Manual Clip</strong>
+                        <span>Uses the source in/out range — not AI analysis.</span>
                       </button>
                     </div>
                   </>
@@ -1368,29 +2178,260 @@ export function EditorBoard({
                     </button>
                   </>
                 ) : null}
-                {SHOW_ADVANCED_EDITOR && visibleStudioTool === "layouts" ? (
+                {visibleStudioTool === "layouts" ? (
                   <>
-                    <p className="section-label">Layouts</p>
-                    <p className="ai-inspector-lede">Crop and composition controls for this project.</p>
+                    <p className="section-label">Director presets</p>
+                    <p className="ai-inspector-lede">
+                      Composition for the selected moment. Horizontal keeps the source; vertical follows the preset.
+                      Webcam controls update the export composition spec sent to Director (not preview-only).
+                    </p>
+                    <div className="ai-feature-grid" role="group" aria-label="Director presets">
+                      {DIRECTOR_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={composition.layout === preset.layout ? "ai-feature-card on" : "ai-feature-card"}
+                          data-testid={`director-preset-${preset.id}`}
+                          title={preset.note}
+                          onClick={() => {
+                            const applied = applySafeStudioLayout(
+                              composition,
+                              preset.layout,
+                              hasFacecamEvidence,
+                              recordingWebcamCrop,
+                            );
+                            setComposition(applied.settings);
+                            setNote(applied.note);
+                          }}
+                        >
+                          <strong>{preset.label}</strong>
+                          <span>{preset.note}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {engineIdentity && !engineIdentity.matches ? (
+                      <p className="notice" data-testid="engine-sha-mismatch">
+                        {engineIdentity.refuseMessage}
+                      </p>
+                    ) : null}
+                    <div className="studio-field-row">
+                      <button
+                        type="button"
+                        className="primary"
+                        data-testid="generate-horizontal"
+                        disabled={exporting || primaryClips.length === 0 || Boolean(engineIdentity && !engineIdentity.matches)}
+                        onClick={() => void exportSequence("horizontal")}
+                      >
+                        Generate Horizontal Full
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid="generate-vertical"
+                        disabled={exporting || primaryClips.length === 0 || Boolean(engineIdentity && !engineIdentity.matches)}
+                        onClick={() => void exportSequence("vertical")}
+                      >
+                        Generate
+                      </button>
+                    </div>
+                    {!hasFacecamEvidence && (composition.layout === "floating" || composition.layout === "balanced") ? (
+                      <p className="notice" data-testid="webcam-missing-prompt">{WEBCAM_MISSING_PROMPT}</p>
+                    ) : null}
+                    <p className="section-label">Webcam localization</p>
+                    <p className="ai-inspector-lede">
+                      Prefer a full webcam region (YuNet / inset), not a face-only crop. Without stored or detected geometry, Generate stays on Gameplay Only or waits for a manual crop.
+                    </p>
                     <button
                       type="button"
-                      className={sequence.editor.crop === "center" ? "ghost on" : "ghost"}
-                      onClick={() => void run({ op: "set_crop", enabled: sequence.editor.crop !== "center" })}
+                      className="ghost"
+                      disabled={checkingLayout || !geometry}
+                      data-testid="find-webcam-region"
+                      onClick={async () => {
+                        setCheckingLayout(true);
+                        setInsetSuggestion(null);
+                        try {
+                          const found = suggestCameraInset(await sampleSourceLayout(project.projectId));
+                          setInsetSuggestion(found);
+                          setNote(
+                            found
+                              ? "Possible webcam region found. Confirm it is the full webcam box before applying."
+                              : WEBCAM_MISSING_PROMPT,
+                          );
+                        } catch (error) {
+                          setNote(String(error));
+                        } finally {
+                          setCheckingLayout(false);
+                        }
+                      }}
                     >
-                      {sequence.editor.crop === "center" ? "Clear crop guides" : "Show crop guides"}
+                      Find webcam region
+                    </button>
+                    {insetSuggestion ? (
+                      <button
+                        type="button"
+                        className="ghost"
+                        data-testid="apply-webcam-region"
+                        onClick={() => {
+                          setComposition((previous) => ({
+                            ...previous,
+                            facecam: insetSuggestion,
+                            placementMode: "manual",
+                          }));
+                          persistWebcamGeometry(insetSuggestion, "detected");
+                          setInsetSuggestion(null);
+                          setNote("Webcam region saved on this recording. Preview and Generate share this crop.");
+                        }}
+                      >
+                        Use webcam region ({insetSuggestion})
+                      </button>
+                    ) : null}
+                    <p className="section-label">Webcam controls</p>
+                    <label className="studio-field">
+                      Placement
+                      <select
+                        aria-label="Webcam placement"
+                        data-testid="webcam-placement"
+                        value={composition.webcamPlacement}
+                        onChange={(event) =>
+                          setComposition({
+                            ...composition,
+                            placementMode: "manual",
+                            webcamPlacement: event.target.value as AssemblyLayout["webcamPlacement"],
+                          })
+                        }
+                      >
+                        <option value="automatic">Automatic</option>
+                        <option value="top">Top</option>
+                        <option value="bottom">Bottom</option>
+                      </select>
+                    </label>
+                    <label className="studio-field">
+                      Webcam shape
+                      <select
+                        aria-label="Webcam shape"
+                        data-testid="webcam-shape"
+                        value={composition.cameraShape}
+                        onChange={(event) =>
+                          setComposition({
+                            ...composition,
+                            placementMode: "manual",
+                            cameraShape: event.target.value as AssemblyLayout["cameraShape"],
+                          })
+                        }
+                      >
+                        <option value="rectangular">Rectangular</option>
+                        <option value="circular">Circular</option>
+                      </select>
+                    </label>
+                    {usesCamera ? (
+                      <label className="studio-field">
+                        Webcam crop (%)
+                        <input
+                          data-testid="webcam-crop-input"
+                          value={composition.facecam}
+                          placeholder="x,y,width,height"
+                          onChange={(event) =>
+                            setComposition({
+                              ...composition,
+                              placementMode: "manual",
+                              facecam: event.target.value,
+                            })
+                          }
+                          onBlur={(event) => persistWebcamGeometry(event.target.value, "manual")}
+                        />
+                      </label>
+                    ) : null}
+                    {(composition.layout !== "full" || usesCamera) ? (
+                      <label className="studio-field">
+                        Gameplay crop (%)
+                        <input
+                          data-testid="gameplay-crop-input"
+                          value={composition.gameplay}
+                          placeholder="x,y,width,height"
+                          onChange={(event) =>
+                            setComposition({
+                              ...composition,
+                              placementMode: "manual",
+                              gameplay: event.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    ) : null}
+                    <div className="studio-field-row">
+                      {([
+                        ["cameraSize", "Webcam size", 15, 55],
+                        ["cameraX", "Gameplay X", 0, 100],
+                        ["cameraY", "Gameplay Y", 0, 100],
+                      ] as const).map(([key, label, min, max]) => (
+                        <label key={key} className="studio-field">
+                          {label}
+                          <input
+                            aria-label={label}
+                            type="range"
+                            min={min}
+                            max={max}
+                            value={composition[key]}
+                            onChange={(event) =>
+                              setComposition({
+                                ...composition,
+                                placementMode: "manual",
+                                [key]: event.currentTarget.valueAsNumber,
+                              })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost"
+                      data-testid="reset-webcam-automatic"
+                      onClick={() => {
+                        setComposition((previous) => resetAssemblyToAutomatic(previous));
+                        setNote("Webcam placement reset to automatic. Export uses Director defaults until you adjust again.");
+                      }}
+                    >
+                      Reset to automatic
                     </button>
                     <button
                       type="button"
                       className="secondary"
-                      disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
-                      onClick={() => void exportSequence("vertical", true)}
+                      data-testid="map-moment-caption"
+                      disabled={!selectedMoment}
+                      onClick={() => {
+                        if (!selectedMoment) return;
+                        const mapped = captionFromMoment({
+                          quote: selectedMoment.quote,
+                          startMs: selectedMoment.startMs,
+                          endMs: selectedMoment.endMs,
+                        });
+                        setCaptionText(mapped.text);
+                        setCaptionStart(mapped.startMs);
+                        setCaptionEnd(mapped.endMs);
+                        setNote("Caption mapped from the selected moment. Apply under Captions when ready.");
+                        selectStudioTool("captions");
+                      }}
                     >
-                      Compose vertical
+                      Map caption from moment
                     </button>
+                    {SHOW_ADVANCED_EDITOR ? (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={exporting || primaryClips.length === 0 || (usesCamera && !composition.facecam.trim())}
+                        onClick={() => void exportSequence("vertical", true)}
+                      >
+                        Compose vertical
+                      </button>
+                    ) : null}
                   </>
                 ) : null}
               </aside>
+              ) : null}
             </div>
+            {SHOW_ADVANCED_EDITOR ? (
+            <>
             <div
               className="timeline-resize-handle"
               role="separator"
@@ -1644,20 +2685,30 @@ export function EditorBoard({
                   {media && media.waveform.length > 0 ? <Waveform peaks={media.waveform} progress={playhead / duration} /> : null}
                 </div>
               </div>
-              <div className="edit-clip-mascot" aria-hidden="true">
-                <TippyMascot mood={exporting ? "thinking" : "idle"} size="md" />
-              </div>
+              {!v1RecordingReview ? (
+                <div className="edit-clip-mascot" aria-hidden="true">
+                  <TippyMascot mood={exporting ? "thinking" : "idle"} size="md" />
+                </div>
+              ) : null}
               {importPreparing ? (
                 <p className="editor-note" data-testid="editor-import-status">
                   {importStatusLabel}
                   {importProgressPct > 0 ? ` ${importProgressPct}%` : ""}
                 </p>
               ) : failedImportJob ? (
-                <p className="editor-note" data-testid="editor-import-error">
+                <p className="editor-note is-error" data-testid="editor-import-error">
                   Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
                 </p>
               ) : note ? (
-                <p className="editor-note">{note}</p>
+                <EditorStatusNote
+                  note={note}
+                  revealPath={revealPath}
+                  onOpenFolder={(path) => {
+                    void revealLibraryAsset(path).catch((err: unknown) => {
+                      setNote(String(err));
+                    });
+                  }}
+                />
               ) : null}
               {SHOW_ADVANCED_EDITOR ? (
                 <details className="editor-inspector fidelity-advanced">
@@ -1683,7 +2734,206 @@ export function EditorBoard({
                 </details>
               ) : null}
             </div>
+            </>
+            ) : (
+            <div className="recording-review-rail" data-testid="recording-review-rail">
+              <div className="editor-tools">
+                <label className="timeline-scrubber">
+                  Scrub <output>{formatDuration(playhead)}</output>
+                  <input
+                    type="range"
+                    min={0}
+                    max={sourceReviewDuration}
+                    step={1}
+                    value={Math.round(playhead)}
+                    data-testid="recording-review-scrubber"
+                    aria-label="Recording scrubber"
+                    onChange={(event) => seek(event.currentTarget.valueAsNumber, { snap: false })}
+                  />
+                </label>
+              </div>
+              {media ? (
+                <div className="editor-filmstrip" data-testid="recording-review-filmstrip">
+                  {(media.scenes.some((scene) => scene.thumbnailPath)
+                    ? media.scenes.filter((scene) => scene.thumbnailPath)
+                    : media.thumbnailPath ? [{ startMs: 0, thumbnailPath: media.thumbnailPath }] : []
+                  ).map(({ startMs, thumbnailPath }) => (
+                    <button
+                      key={startMs}
+                      type="button"
+                      className="scene-card"
+                      onClick={() => {
+                        seek(startMs, { snap: false });
+                        const clip = primaryClips.find(
+                          (item) => startMs >= item.sourceInMs && startMs < item.sourceOutMs,
+                        );
+                        if (clip) {
+                          setSelectedId(clip.clipId);
+                        }
+                      }}
+                    >
+                      <img src={convertFileSrc(thumbnailPath!)} alt="" />
+                      <span>{timecode(startMs)}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              {media && sourceDuration >= 40 ? (
+                <div className="editor-tools recording-review-trim" data-testid="recording-review-in-out">
+                  <p className="recording-trim-duration" data-testid="recording-trim-duration">
+                    Selected {formatDuration(trimDurationMs)}
+                  </p>
+                  <label>
+                    In {timecode(trimStart)}
+                    <input
+                      type="range"
+                      min={earliestStart}
+                      max={Math.max(earliestStart, trimEnd - 40)}
+                      step={1}
+                      value={trimStart}
+                      data-testid="recording-trim-in-range"
+                      onChange={(event) => setTrimStart(event.currentTarget.valueAsNumber)}
+                      onPointerUp={() => commitTrim(trimStart, trimEnd)}
+                    />
+                    <input
+                      type="number"
+                      min={earliestStart}
+                      max={Math.max(earliestStart, trimEnd - 40)}
+                      step={1}
+                      value={trimStart}
+                      data-testid="recording-trim-in-ms"
+                      aria-label="Trim in milliseconds"
+                      onChange={(event) => setTrimStart(event.currentTarget.valueAsNumber)}
+                      onBlur={() => commitTrim(trimStart, trimEnd)}
+                    />
+                  </label>
+                  <label>
+                    Out {timecode(trimEnd)}
+                    <input
+                      type="range"
+                      min={Math.min(sourceDuration, trimStart + 40)}
+                      max={sourceDuration}
+                      step={1}
+                      value={trimEnd}
+                      data-testid="recording-trim-out-range"
+                      onChange={(event) => setTrimEnd(event.currentTarget.valueAsNumber)}
+                      onPointerUp={() => commitTrim(trimStart, trimEnd)}
+                    />
+                    <input
+                      type="number"
+                      min={Math.min(sourceDuration, trimStart + 40)}
+                      max={sourceDuration}
+                      step={1}
+                      value={trimEnd}
+                      data-testid="recording-trim-out-ms"
+                      aria-label="Trim out milliseconds"
+                      onChange={(event) => setTrimEnd(event.currentTarget.valueAsNumber)}
+                      onBlur={() => commitTrim(trimStart, trimEnd)}
+                    />
+                  </label>
+                  <div className="recording-review-trim-actions">
+                    <button type="button" className="ghost" onClick={() => commitTrim(sourceAtPlayhead, trimEnd)}>
+                      Set In
+                    </button>
+                    <button type="button" className="ghost" onClick={() => commitTrim(trimStart, sourceAtPlayhead)}>
+                      Set Out
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {importPreparing ? (
+                <p className="editor-note" data-testid="editor-import-status">
+                  {importStatusLabel}
+                  {importProgressPct > 0 ? ` ${importProgressPct}%` : ""}
+                </p>
+              ) : failedImportJob ? (
+                <p className="editor-note is-error" data-testid="editor-import-error">
+                  Import failed{failedImportJob.error ? `: ${failedImportJob.error}` : ""}.
+                </p>
+              ) : note ? (
+                <EditorStatusNote
+                  note={note}
+                  revealPath={revealPath}
+                  onOpenFolder={(path) => {
+                    void revealLibraryAsset(path).catch((err: unknown) => {
+                      setNote(String(err));
+                    });
+                  }}
+                />
+              ) : null}
+              <div className="recording-review-actions" data-testid="recording-review-actions">
+                <button
+                  type="button"
+                  className="primary"
+                  data-testid="create-manual-clip"
+                  disabled={!media?.probe || sourceDuration < 40 || trimEnd - trimStart < 40}
+                  onClick={saveManualClip}
+                >
+                  Create Manual Clip
+                </button>
+                {canResumeCancelledAnalysis ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="resume-analysis"
+                    disabled={resumeAnalysisBusy || importPreparing}
+                    onClick={() => {
+                      if (resumeAnalysisBusy || !onResumeAnalysis) return;
+                      setResumeAnalysisBusy(true);
+                      setNote(formatCancelledResumeProgress(checkpointProgress));
+                      void onResumeAnalysis()
+                        .catch((err: unknown) => {
+                          const message = err instanceof Error ? err.message : String(err);
+                          setNote(formatFindAiGuardRefusal(message) ?? message);
+                        })
+                        .finally(() => setResumeAnalysisBusy(false));
+                    }}
+                  >
+                    {resumeAnalysisBusy
+                      ? "Resuming…"
+                      : formatResumeAnalysisLabel(checkpointProgress)}
+                  </button>
+                ) : onFindAiHighlights && project.moments.length === 0 ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="find-ai-highlights"
+                    disabled={
+                      findAiBusy ||
+                      importPreparing ||
+                      !sourceValidatedAllowsFindAi({
+                        probeComplete: !probeIncomplete,
+                        importPreparing,
+                        analysisUnavailable:
+                          playbackReadiness === "analysis_unavailable",
+                      })
+                    }
+                    onClick={() => {
+                      if (findAiBusy) return;
+                      setFindAiBusy(true);
+                      setNote(
+                        usesLongformFindAi
+                          ? "Starting long-form windowed analysis when Guard allows…"
+                          : "Starting Tippy VOD Intelligence when Guard allows…",
+                      );
+                      void onFindAiHighlights()
+                        .catch((err: unknown) => {
+                          const message = err instanceof Error ? err.message : String(err);
+                          setNote(formatFindAiGuardRefusal(message) ?? message);
+                        })
+                        .finally(() => setFindAiBusy(false));
+                    }}
+                  >
+                    {findAiBusy
+                      ? longformProgressLabel || (usesLongformFindAi ? "Analyzing…" : "Starting…")
+                      : "Find AI Highlights"}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            )}
           </div>
+          {!v1RecordingReview ? (
           <aside className="edit-utility-rail" aria-label="Contextual tools">
             {([
               { id: "ai", label: "AI" },
@@ -1726,6 +2976,7 @@ export function EditorBoard({
               <span>Export</span>
             </button>
           </aside>
+          ) : null}
         </div>
       </section>
     );
@@ -1849,7 +3100,17 @@ export function EditorBoard({
         </label>
       </div>
       </details>
-      {note ? <p className="editor-note">{note}</p> : null}
+      {note ? (
+        <EditorStatusNote
+          note={note}
+          revealPath={revealPath}
+          onOpenFolder={(path) => {
+            void revealLibraryAsset(path).catch((err: unknown) => {
+              setNote(String(err));
+            });
+          }}
+        />
+      ) : null}
       <div className="editor-tools">
         <label className="timeline-scrubber">
           Playhead <output>{timecode(playhead)}</output>
@@ -2381,6 +3642,39 @@ function TrackLane({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function EditorStatusNote({
+  note,
+  revealPath,
+  onOpenFolder,
+}: {
+  note: string;
+  revealPath: string | null;
+  onOpenFolder: (path: string) => void;
+}) {
+  return (
+    <p
+      className={
+        editorNoteTone(note) === "error"
+          ? "editor-note is-error"
+          : "editor-note"
+      }
+      data-testid="editor-status-note"
+    >
+      {note}
+      {note === GENERATE_SAVED_NOTE && revealPath ? (
+        <button
+          type="button"
+          className="ghost"
+          data-testid="open-output-folder"
+          onClick={() => onOpenFolder(revealPath)}
+        >
+          Open Folder
+        </button>
+      ) : null}
+    </p>
   );
 }
 

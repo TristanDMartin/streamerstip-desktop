@@ -18,6 +18,7 @@ import {
 } from "../lib/format";
 import type {
   AssemblyLayout,
+  EngineIdentity,
   ExportRecord,
   Job,
   MediaAsset,
@@ -33,12 +34,13 @@ interface ProjectViewProps {
   engineReady: boolean;
   engineMessage: string;
   previewOrigin: string;
+  engineIdentity?: EngineIdentity | null;
   seekToken: number;
   seekMs: number | null;
   onSeek: (ms: number) => void;
   onImport: () => Promise<void>;
   onAnalyze?: (mediaId: string) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onExport: (mediaId: string) => Promise<void>;
   onCreateShort: (momentId: string) => Promise<void>;
@@ -50,7 +52,7 @@ interface ProjectViewProps {
   onAcceptShort: (sequenceId: string) => Promise<void>;
   onExportShort: (sequenceId: string) => Promise<void>;
   onEdit: (edit: TimelineEdit) => Promise<void>;
-  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<void>;
+  onExportAssembly: (orientation: "horizontal" | "vertical", settings: AssemblyLayout, previewOnly?: boolean) => Promise<Project>;
 }
 
 export function ProjectView({
@@ -58,6 +60,7 @@ export function ProjectView({
   engineReady,
   engineMessage,
   previewOrigin,
+  engineIdentity = null,
   seekToken,
   seekMs,
   onSeek,
@@ -135,6 +138,7 @@ export function ProjectView({
         key={project.projectId}
         project={project}
         previewOrigin={previewOrigin}
+        engineIdentity={engineIdentity}
         onEdit={onEdit}
         onExportAssembly={onExportAssembly}
         onRequestPreviewWindow={onRequestPreviewWindow}
@@ -282,7 +286,7 @@ function MediaStage({
   onUndoShort: (sequenceId: string) => Promise<void>;
   onAcceptShort: (sequenceId: string) => Promise<void>;
   onExportShort: (sequenceId: string) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);

@@ -219,8 +219,10 @@ export function requestPreviewWindow(
   projectId: string,
   mediaId: string,
   startMs?: number,
+  prefetch = false,
 ): Promise<Project> {
   return invoke<Project>("request_preview_window", {
+    prefetch,
     projectId,
     mediaId,
     startMs: startMs ?? null,
@@ -294,6 +296,24 @@ export function resumeJob(projectId: string, jobId: string): Promise<Project> {
   return invoke<Project>("resume_job", { projectId, jobId });
 }
 
+export interface LongformCheckpointProgressDto {
+  lastCompletedIndex: number;
+  windowCount: number;
+  status: string;
+  exitReason?: string | null;
+  nextWindowIndex: number;
+}
+
+export function longformCheckpointProgress(
+  projectId: string,
+  mediaId: string,
+): Promise<LongformCheckpointProgressDto | null> {
+  return invoke<LongformCheckpointProgressDto | null>("longform_checkpoint_progress", {
+    projectId,
+    mediaId,
+  });
+}
+
 export function retryJob(projectId: string, jobId: string): Promise<Project> {
   return invoke<Project>("retry_job", { projectId, jobId });
 }
@@ -334,7 +354,7 @@ export function recordHighlightFeedback(itemId: string, action: string): Promise
 export function exportScannerEncounter(options: {
   itemId: string;
   orientation: "horizontal" | "vertical";
-  layout: "full" | "balanced" | "reaction";
+  layout: "full" | "balanced" | "floating" | "gameplay";
   region: string;
   captions: boolean;
   version: string | null;
@@ -344,6 +364,10 @@ export function exportScannerEncounter(options: {
 
 export function listLibrary(): Promise<LibraryCatalog> {
   return invoke<LibraryCatalog>("list_library");
+}
+
+export function revealLibraryAsset(sourcePath: string): Promise<void> {
+  return invoke<void>("reveal_library_asset", { sourcePath });
 }
 
 export function createFolder(

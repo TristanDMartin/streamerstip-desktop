@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+﻿use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -11,13 +11,13 @@ use crate::account::{self, LocalAccount};
 use crate::editor::TimelineEdit;
 use crate::error::{DesktopError, DesktopResult};
 use crate::flags::{self, FeatureFlags};
-use crate::jobs::JobState;
+use crate::jobs::{Job, JobState};
 use crate::library::{LibrarySnapshot, LibraryStore};
 use crate::log::log_line;
 use crate::media::{waveform_peaks, EngineStatus, MediaEngine, ProbeInfo};
 use crate::project::{
     new_id, now_iso, ExportRecord, MediaAsset, Project, ProjectCard, ProjectStore, Sequence,
-    SequenceClip,
+    SequenceClip, WebcamGeometry,
 };
 use crate::runtime::{
     cancel_all_inflight_jobs, derived_dir, record_action, record_version, refresh_dependency_states,
@@ -136,6 +136,8 @@ pub struct ShutdownCancelReport {
 /// Production quit/close: flip cancel flags, SIGTERM/Job-Object-kill children, Cancel every
 /// in-flight job so Tippy Activity cannot show "working on your content" after relaunch.
 pub fn shutdown_cancel_all_work(state: &AppState) -> DesktopResult<ShutdownCancelReport> {
+    #[cfg(test)]
+    let _kill_lock = crate::sidecar::kill_test_lock();
     if let Ok(cancels) = state.cancels.lock() {
         for flag in cancels.values() {
             flag.store(true, Ordering::Relaxed);
@@ -152,8 +154,19 @@ pub fn shutdown_cancel_all_work(state: &AppState) -> DesktopResult<ShutdownCance
     let projects_settled = cancel_all_inflight_jobs(&mut projects);
     {
         let store = lock(&state.store);
+        let root = store.root().to_path_buf();
         for project in &projects {
             store.save_project(project, true)?;
+            for media in &project.media {
+                let work = crate::canonical::scanner_work_dir(
+                    &root,
+                    &project.project_id,
+                    &media.media_id,
+                );
+                if work.is_dir() {
+                    crate::sidecar::mark_scanner_job_user_cancelled(&work);
+                }
+            }
         }
     }
     let workers_alive_after = sidecar::any_worker_alive();
@@ -266,7 +279,12 @@ pub fn create_project(state: &AppState, name: &str) -> DesktopResult<Project> {
 }
 
 pub fn open_project(state: &AppState, project_id: &str) -> DesktopResult<Project> {
-    lock(&state.store).load_project(project_id)
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    if crate::runtime::repair_cancelled_media_import(&mut project) {
+        store.save_project(&project, true)?;
+    }
+    Ok(project)
 }
 
 pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> DesktopResult<Project> {
@@ -334,6 +352,178 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
     Ok(project)
 }
 
+// A manual first request is distinct from a restart. Large inputs require
+// an exact launch-scoped binding supplied after the operator verifies the
+// source hash. No binding is persisted, and no queued job survives relaunch.
+mod bounded_first {
+    use super::*;
+
+    const MAX_BYTES: u64 = 15_855_345_589;
+    const MAX_MS: u64 = 3_605_712;
+
+    pub(super) fn session_tag() -> &'static str {
+        static TAG: OnceLock<String> = OnceLock::new();
+        TAG.get_or_init(|| new_id("bounded_first"))
+    }
+
+    fn eligible_history(project: &Project, media_id: &str, running: Option<&str>) -> bool {
+        let mut probe = false;
+        let mut thumbnail = false;
+        let mut found = false;
+        for job in &project.jobs {
+            if job.media_id != media_id {
+                if !job.state.is_terminal() {
+                    return false;
+                }
+                continue;
+            }
+            if job_message_forbids_restart(&job.message, &job.error) {
+                return false;
+            }
+            match (job.job_type.as_str(), job.state) {
+                ("probe_media", JobState::Completed) => probe = true,
+                ("create_thumbnail", JobState::Completed) => thumbnail = true,
+                ("create_preview_window", JobState::Completed | JobState::Cancelled) => (),
+                ("canonical_vod_job", JobState::Running)
+                    if !found && Some(job.job_id.as_str()) == running
+                        && job.subject_id == session_tag() => found = true,
+                _ => return false,
+            }
+        }
+        probe && thumbnail && found == running.is_some()
+    }
+
+    fn bounds(bytes: u64, duration: u64) -> bool {
+        (crate::resources::HEAVY_MEDIA_BYTES..=MAX_BYTES).contains(&bytes)
+            && (1..=MAX_MS).contains(&duration)
+    }
+
+    fn check_host(host: &crate::resources::HostResources, bytes: u64) -> Result<(), String> {
+        use crate::resources::*;
+        if !matches!(assess_host_pressure(host), Ok(PressureBand::Normal))
+            || !matches!(host.avail_phys_mb, Some(x) if x.is_finite() && x >= 8192.0)
+            || !matches!(host.memory_percent, Some(x) if (0.0..70.0).contains(&x))
+            || !matches!(host.commit_percent, Some(x) if (0.0..70.0).contains(&x))
+        {
+            return Err("Fresh Normal telemetry and startup headroom required.".into());
+        }
+        commit_headroom_allows(bytes, host)
+    }
+
+    pub(super) fn admit(
+        project: &Project,
+        media_id: &str,
+        root: &Path,
+        running: Option<&str>,
+    ) -> Result<(), String> {
+        let media = project.media.iter().find(|m| m.media_id == media_id)
+            .ok_or("Unknown recording")?;
+        let probe = media.probe.as_ref().ok_or("Complete the recording probe first")?;
+        let bytes = media.source_bytes;
+        if !bounds(bytes, probe.duration_ms) || bytes != probe.size_bytes
+            || !eligible_history(project, media_id, running)
+            || !crate::guard::is_canonical_session_authorized()
+            || !cfg!(windows)
+        {
+            return Err("A bounded first analysis requires an authorized, completed import with no prior analysis.".into());
+        }
+        // Limit authorization to the verified import, not a process-wide size exemption.
+        let binding = std::env::var("TIPPY_FIRST_ANALYSIS_SOURCE")
+            .map_err(|_| "Missing verified first-analysis source binding")?;
+        let expected = format!("{}|{}|{}|{}|", project.project_id, media_id, media.original_path, bytes);
+        let stamp = binding.strip_prefix(&expected).ok_or("Source binding mismatch")?;
+        let file = std::fs::metadata(&media.original_path).map_err(|e| e.to_string())?;
+        let modified = file.modified().map_err(|e| e.to_string())?
+            .duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
+        if !file.is_file() || file.len() != bytes || modified.to_string() != stamp {
+            return Err("Verified recording changed since admission.".into());
+        }
+        let work = crate::canonical::scanner_work_dir(root, &project.project_id, media_id);
+        if work.try_exists().map_err(|e| e.to_string())? || crate::sidecar::any_worker_alive() {
+            return Err("Prior scanner work or an active worker prevents first analysis.".into());
+        }
+        let guard = crate::guard::snapshot_dto(&crate::guard::load_state(root));
+        if guard.pressure_level != "normal" || guard.telemetry_health != "ok"
+            || guard.emergency_active || guard.crash_recovery || guard.restart_loop_blocked
+            || !guard.processing_allowed || guard.intensive_blocked
+        {
+            return Err("Guard is not ready for bounded analysis.".into());
+        }
+        check_host(&crate::resources::cached_host_metrics(), bytes)?;
+        crate::guard::admit_media_spawn("canonical_vod_job")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn imported() -> Project {
+            let mut p = Project::create("Offline", "owner");
+            Orchestrator.enqueue(&mut p, "m", &crate::runtime::plan_import_media_only());
+            for job in &mut p.jobs {
+                job.state = JobState::Completed;
+            }
+            p
+        }
+
+        #[test]
+        fn requires_foundation_and_honors_sticky_blocks() {
+            let mut p = imported();
+            assert!(eligible_history(&p, "m", None));
+            assert!(!eligible_history(&p, "other", None));
+            p.jobs[0].message = FORBIDDEN_OVERSIZED_MESSAGE.into();
+            assert!(!eligible_history(&p, "m", None));
+            p.jobs[0].message.clear();
+            p.jobs[0].state = JobState::Paused;
+            assert!(!eligible_history(&p, "m", None));
+            p.jobs.clear();
+            assert!(!eligible_history(&p, "m", None));
+        }
+
+        #[test]
+        fn never_admits_an_attempt_as_a_first_start() {
+            let mut p = imported();
+            let mut job = p.jobs[0].clone();
+            job.job_type = "canonical_vod_job".into();
+            job.job_id = "first".into();
+            p.jobs.push(job);
+            for state in [JobState::Cancelled, JobState::Failed, JobState::Completed,
+                JobState::Running, JobState::Paused, JobState::Queued, JobState::Retrying] {
+                p.jobs.last_mut().unwrap().state = state;
+                assert!(!eligible_history(&p, "m", None));
+                assert!(!eligible_history(&p, "m", Some("first")));
+            }
+            let job = p.jobs.last_mut().unwrap();
+            job.state = JobState::Running;
+            job.subject_id = session_tag().into();
+            assert!(eligible_history(&p, "m", Some("first")));
+            assert!(!eligible_history(&p, "m", Some("other")));
+            assert!(!eligible_history(&p, "m", None));
+        }
+
+        #[test]
+        fn rejects_out_of_scope_sizes_and_missing_telemetry() {
+            assert!(bounds(MAX_BYTES, MAX_MS));
+            assert!(!bounds(MAX_BYTES + 1, MAX_MS));
+            assert!(!bounds(MAX_BYTES, MAX_MS + 1));
+            assert!(!bounds(MAX_BYTES, 0));
+            assert!(!bounds(0, MAX_MS));
+            let host = crate::resources::HostResources {
+                cpu_percent: None, memory_percent: Some(40.0), gpu_util_percent: None,
+                vram_total_mb: None, vram_used_mb: None, encoder_util_percent: None,
+                avail_phys_mb: Some(16000.0), commit_percent: None, memory_measured: true,
+            };
+            assert!(check_host(&host, MAX_BYTES).is_err());
+            assert!(check_host(&crate::resources::HostResources {
+                commit_percent: Some(72.0), ..host.clone()
+            }, MAX_BYTES).is_err());
+            assert!(check_host(&crate::resources::HostResources {
+                memory_measured: false, ..host
+            }, MAX_BYTES).is_err());
+        }
+    }
+}
+
 /// Explicit AI analysis after media-only import. One pipeline only (canonical XOR Scout).
 /// Find AI never silently defaults to Scout — see [`crate::canonical::refuse_find_ai_silent_scout`].
 pub fn start_media_analysis(
@@ -359,7 +549,16 @@ pub fn start_media_analysis(
             "that video is not in the project".into(),
         ));
     }
-    refuse_if_job_restart_forbidden(&project, media_id)?;
+    let first_large = media_bytes_forbid_job_restart(&project, media_id);
+    if first_large {
+        if !crate::canonical::uses_canonical_import(&state.flags) {
+            return Err(DesktopError::Message("Large first analysis requires canonical processing.".into()));
+        }
+        crate::engine_pin::require_expected_engine(&state.flags).map_err(DesktopError::Message)?;
+        bounded_first::admit(&project, media_id, store.root(), None).map_err(DesktopError::Message)?;
+    } else {
+        refuse_if_job_restart_forbidden(&project, media_id)?;
+    }
     let already_analyzing = project.jobs.iter().any(|job| {
         job.media_id == media_id
             && crate::runtime::is_intensive_discovery(&job.job_type)
@@ -376,6 +575,26 @@ pub fn start_media_analysis(
     });
     if already_analyzing {
         return Ok(project);
+    }
+    if let Some(media) = project.media.iter().find(|media| media.media_id == media_id) {
+        match inspect_canonical_checkpoint(store.root(), project_id, media) {
+            CanonicalCheckpointGate::Recoverable { .. } => {
+                return Err(DesktopError::Message(
+                    "Resume Analysis continues from the saved checkpoint. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::IdentityMismatch => {
+                return Err(DesktopError::Message(
+                    "Saved analysis belongs to a different recording or engine identity. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Corrupt => {
+                return Err(DesktopError::Message(
+                    "Saved checkpoint is unreadable. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Missing => {}
+        }
     }
     let mut plan = if crate::canonical::uses_canonical_import(&state.flags) {
         let ready = crate::canonical::readiness(&state.flags);
@@ -412,6 +631,21 @@ pub fn start_media_analysis(
     debug_assert!(
         !(crate::runtime::plan_has_scout(&plan) && crate::runtime::plan_has_canonical(&plan))
     );
+    if first_large {
+        // This is the explicit, already Guard-admitted start, not automatic
+        // discovery after a probe. Never release or modify other paused jobs.
+        if plan.len() != 1 || plan[0].action_id != "canonical_vod_job" {
+            return Err(DesktopError::Message("Expected one canonical job.".into()));
+        }
+        plan[0].subject_id = bounded_first::session_tag().into();
+        Orchestrator.enqueue(&mut project, media_id, &plan);
+        if !matches!(project.jobs.last(), Some(job) if job.state == JobState::Queued) {
+            return Err(DesktopError::Message("Canonical first start was not authorized.".into()));
+        }
+        record_version(&mut project, "Started bounded media analysis");
+        store.save_project(&project, true)?;
+        return Ok(project);
+    }
     Orchestrator.enqueue(&mut project, media_id, &plan);
     let _ = crate::runtime::pause_discovery_pending_admission(&mut project);
     // Media-only import may already have completed probe — admit discovery now
@@ -453,6 +687,7 @@ pub fn request_preview_window(
     project_id: &str,
     media_id: &str,
     start_ms: Option<u64>,
+    prefetch: bool,
 ) -> DesktopResult<Project> {
     crate::guard::admit_media_spawn("create_preview_window").map_err(|err| {
         DesktopError::Message(format!("Tippy Guard refused preview window: {err}"))
@@ -470,42 +705,101 @@ pub fn request_preview_window(
     let target_ms = start_ms.unwrap_or(0);
     let aligned = align_preview_window_start(target_ms, duration_ms);
     let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(duration_ms.max(1_000));
+    let now = crate::preview_window_cache::now_ms();
+    let keep_subject = crate::preview_window_cache::subject_id_for_start(aligned);
+    if prefetch && project.jobs.iter().any(|job| !job.state.is_terminal()) {
+        return Ok(project);
+    }
     {
         let media = project
             .media
             .iter_mut()
             .find(|media| media.media_id == media_id)
             .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
-        let covers = media
-            .preview_path
-            .as_ref()
-            .is_some_and(|path| Path::new(path).is_file())
-            && target_ms >= media.preview_window_start_ms
-            && target_ms < media.preview_window_start_ms.saturating_add(window_ms);
-        if covers {
+        if let Some(hit_start) = crate::preview_window_cache::lookup_cached_window(
+            media,
+            target_ms,
+            window_ms,
+        )
+        .map(|entry| entry.window_start_ms)
+        {
+            if prefetch { return Ok(project); }
+            let _ = crate::preview_window_cache::activate_cached_window(media, hit_start, now);
+            store.save_project(&project, true)?;
             return Ok(project);
         }
-        if let Some(path) = media.preview_path.as_ref() {
-            let _ = std::fs::remove_file(path);
+        if crate::preview_window_cache::legacy_preview_covers(media, target_ms, window_ms) {
+            return Ok(project);
         }
-        media.preview_path = None;
-        media.preview_window_start_ms = aligned;
+        // Keep other cached windows on disk; clear only the active slot until the new window lands.
+        if prefetch {
+            if media.preview_path.is_none() { return Ok(project); }
+        } else {
+            media.preview_path = None;
+            media.preview_window_start_ms = aligned;
+        }
+    }
+    let obsolete_running =
+        mark_obsolete_preview_jobs(&mut project, media_id, &keep_subject);
+    for job_id in obsolete_running {
+        if let Some(flag) = lock(&state.cancels).get(&job_id) {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
     let already = project.jobs.iter().any(|job| {
         job.media_id == media_id
             && job.job_type == "create_preview_window"
             && !job.state.is_terminal()
+            && preview_job_targets_start(job, aligned)
     });
     if !already {
         Orchestrator.enqueue(
             &mut project,
             media_id,
-            &crate::runtime::plan_preview_window_on_demand(),
+            &crate::runtime::plan_preview_window_on_demand_at(aligned),
         );
     }
     record_version(&mut project, "Requested preview window");
     store.save_project(&project, true)?;
     Ok(project)
+}
+
+fn preview_job_targets_start(job: &Job, start_ms: u64) -> bool {
+    match crate::preview_window_cache::parse_preview_subject_id(&job.subject_id) {
+        Some(subject) => subject == start_ms,
+        None => start_ms == 0 && job.subject_id.is_empty(),
+    }
+}
+
+/// Cancel queued/waiting obsolete prepares; return running job ids that need cancel flags.
+fn mark_obsolete_preview_jobs(
+    project: &mut Project,
+    media_id: &str,
+    keep_subject: &str,
+) -> Vec<String> {
+    let mut running_to_cancel = Vec::new();
+    for job in project.jobs.iter_mut() {
+        if job.media_id != media_id || job.job_type != "create_preview_window" {
+            continue;
+        }
+        if job.state.is_terminal() {
+            continue;
+        }
+        if job.subject_id == keep_subject
+            || (job.subject_id.is_empty() && keep_subject == "0")
+        {
+            continue;
+        }
+        if job.state == JobState::Running {
+            job.message = "Superseded by newer preview window".into();
+            running_to_cancel.push(job.job_id.clone());
+            continue;
+        }
+        job.state = JobState::Cancelled;
+        job.message = "Superseded by newer preview window".into();
+        job.completed_at = Some(now_iso());
+    }
+    running_to_cancel
 }
 
 fn align_preview_window_start(target_ms: u64, duration_ms: u64) -> u64 {
@@ -518,19 +812,71 @@ fn align_preview_window_start(target_ms: u64, duration_ms: u64) -> u64 {
 
 #[cfg(test)]
 mod preview_window_align_tests {
-    use super::align_preview_window_start;
+    use super::{align_preview_window_start, preview_job_targets_start};
+    use crate::jobs::{Job, JobState};
+    use crate::project::{now_iso, Project};
     use crate::runtime::PREVIEW_WINDOW_MS;
 
     #[test]
     fn short_media_aligns_to_zero() {
-        assert_eq!(align_preview_window_start(5_000, 60_000), 0);
+        assert_eq!(align_preview_window_start(5_000, 20_000), 0);
+        assert_eq!(align_preview_window_start(5_000, PREVIEW_WINDOW_MS), 0);
     }
 
     #[test]
     fn long_media_clamps_near_end() {
         let duration = 7_609_115;
-        let start = align_preview_window_start(7_500_000, duration);
+        let start = align_preview_window_start(7_600_000, duration);
         assert_eq!(start, duration - PREVIEW_WINDOW_MS);
+    }
+
+    fn queued_preview(project: &Project, subject: &str) -> Job {
+        Job {
+            job_id: format!("job_{subject}"),
+            project_id: project.project_id.clone(),
+            job_type: "create_preview_window".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Queued,
+            progress: 0.0,
+            dependencies: Vec::new(),
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+            media_id: "media_1".into(),
+            message: String::new(),
+            subject_id: subject.into(),
+            explanation: String::new(),
+        }
+    }
+
+    #[test]
+    fn preview_job_subject_matches_aligned_start() {
+        let project = Project::create("Preview", "owner_1");
+        let job = queued_preview(&project, "120000");
+        assert!(preview_job_targets_start(&job, 120_000));
+        assert!(!preview_job_targets_start(&job, 0));
+        let legacy = queued_preview(&project, "");
+        assert!(preview_job_targets_start(&legacy, 0));
+        assert!(!preview_job_targets_start(&legacy, 120_000));
+    }
+
+    #[test]
+    fn cancel_obsolete_marks_queued_other_windows() {
+        let mut project = Project::create("Preview", "owner_1");
+        project.jobs.push(queued_preview(&project, "0"));
+        project.jobs.push(queued_preview(&project, "120000"));
+        let mut running = queued_preview(&project, "240000");
+        running.job_id = "job_running".into();
+        running.state = JobState::Running;
+        project.jobs.push(running);
+        let running_ids =
+            super::mark_obsolete_preview_jobs(&mut project, "media_1", "120000");
+        assert_eq!(project.jobs[0].state, JobState::Cancelled);
+        assert!(project.jobs[0].message.contains("Superseded"));
+        assert_eq!(project.jobs[1].state, JobState::Queued);
+        assert_eq!(project.jobs[2].state, JobState::Running);
+        assert_eq!(running_ids, vec!["job_running".to_string()]);
     }
 }
 
@@ -601,12 +947,14 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         thumbnail_path: None,
         preview_path: None,
         preview_window_start_ms: 0,
+        preview_windows: Vec::new(),
         waveform: Vec::new(),
         probe: None,
         imported_at: now_iso(),
         source_bytes,
         scenes: Vec::new(),
         silences: Vec::new(),
+        webcam_geometry: None,
     });
     project.sequences.push(Sequence {
         sequence_id: new_id("seq"),
@@ -627,6 +975,7 @@ fn append_video(project: &mut Project, source: &Path) -> String {
         source_start_ms: 0,
         source_end_ms: 0,
         editor: crate::editor::seed_assembly(&media_id, 0),
+        assembly_layout: None,
     });
     media_id
 }
@@ -658,6 +1007,39 @@ pub fn edit_timeline(
             "saved this edit locally; no model was called",
         );
         return Ok(project);
+    }
+    if edit.op == "set_webcam_geometry" {
+        if edit.kind.trim().is_empty() {
+            return Err(DesktopError::Message("Webcam geometry payload is missing.".into()));
+        }
+        let value: WebcamGeometry = serde_json::from_str(&edit.kind)
+            .map_err(|_| DesktopError::Message("Webcam geometry payload is invalid.".into()))?;
+        if is_forbidden_generic_facecam(&value.crop) {
+            return Err(DesktopError::Message(
+                "Webcam geometry is missing. Choose Gameplay Only, or set a manual crop. Studio will not guess a top-right box.".into(),
+            ));
+        }
+        let media_id = project.sequences[index]
+            .editor
+            .clips
+            .iter()
+            .find(|clip| clip.track == "v1")
+            .map(|clip| clip.media_id.clone())
+            .or_else(|| project.media.first().map(|media| media.media_id.clone()));
+        let Some(media_id) = media_id else {
+            return Err(DesktopError::Message("Import a recording before saving webcam geometry.".into()));
+        };
+        let media = project
+            .media
+            .iter_mut()
+            .find(|item| item.media_id == media_id)
+            .ok_or_else(|| DesktopError::Message("The source recording is unavailable.".into()))?;
+        media.webcam_geometry = Some(value);
+        project.touch();
+        store.save_project(&project, true)?;
+        drop(store);
+        let _ = index_project_media(state, project_id);
+        return Ok(lock(&state.store).load_project(project_id)?);
     }
     if edit.op == "trim" {
         let duration_ms = project.sequences[index].editor.clips.iter()
@@ -844,12 +1226,53 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
     };
     let job_type = project.jobs[index].job_type.clone();
     let media_id = project.jobs[index].media_id.clone();
+    let job_state = project.jobs[index].state;
     refuse_if_job_restart_forbidden(&project, &media_id).map_err(|err| {
         DesktopError::Message(
             err.to_string()
                 .replace("too large to retry", "too large to resume"),
         )
     })?;
+    if job_message_forbids_restart(
+        &project.jobs[index].message,
+        &project.jobs[index].error,
+    ) {
+        return Err(DesktopError::Message(
+            "This recording is too large to resume. Tippy will not reopen or process it.".into(),
+        ));
+    }
+    let checkpoint_resume = matches!(job_state, JobState::Cancelled | JobState::Failed)
+        && job_type == "canonical_vod_job";
+    if checkpoint_resume {
+        let media = project
+            .media
+            .iter()
+            .find(|media| media.media_id == media_id)
+            .cloned()
+            .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?;
+        match inspect_canonical_checkpoint(store.root(), project_id, &media) {
+            CanonicalCheckpointGate::Recoverable { .. } => {}
+            CanonicalCheckpointGate::IdentityMismatch => {
+                return Err(DesktopError::Message(
+                    "Saved analysis belongs to a different recording or engine identity. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Corrupt => {
+                return Err(DesktopError::Message(
+                    "Saved checkpoint is unreadable. Tippy will not restart this recording.".into(),
+                ));
+            }
+            CanonicalCheckpointGate::Missing => {
+                return Err(DesktopError::Message(
+                    "This analysis cannot resume (missing or incomplete checkpoint). Tippy will not restart the recording.".into(),
+                ));
+            }
+        }
+        let engine = crate::engine_pin::resolve_from_flags(&state.flags);
+        if engine.loaded_root.is_some() && !engine.matches {
+            return Err(DesktopError::Message(engine.refuse_message));
+        }
+    }
     // User authorization is the resume click; Guard admission is still required.
     // Never treat resume as an auto-restart after emergency/crash.
     if crate::runtime::is_intensive_discovery(&job_type) {
@@ -866,20 +1289,218 @@ pub fn resume_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRe
                 "Tippy Guard restart-loop lock is active. Intensive resume is blocked.".into(),
             ));
         }
+        // Fresh Guard admit on every resume (paused, cancelled, or failed checkpoint).
         crate::guard::admit_media_spawn(&job_type).map_err(|err| {
             DesktopError::Message(format!(
                 "Tippy Guard refused resume until resources clear: {err}"
             ))
         })?;
+        crate::guard::reauthorize_canonical_session_if_unlocked(&data_dir).map_err(|err| {
+            DesktopError::Message(format!(
+                "Tippy Guard refused resume until canonical session is authorized: {err}"
+            ))
+        })?;
+        crate::sidecar::mark_explicit_canonical_resume();
     }
     let dependencies_met = crate::jobs::dependencies_satisfied(&project.jobs, &project.jobs[index]);
-    if !crate::team::mark_resumed(&mut project.jobs[index], dependencies_met) {
+    let marked = if checkpoint_resume {
+        crate::team::mark_resumed_from_user_cancel(&mut project.jobs[index], dependencies_met)
+    } else {
+        crate::team::mark_resumed(&mut project.jobs[index], dependencies_met)
+    };
+    if !marked {
         return Ok(project);
+    }
+    if checkpoint_resume {
+        record_action(
+            &mut project,
+            "resume_cancelled_checkpoint",
+            json!({ "jobId": job_id, "mediaId": media_id }),
+        );
     }
     refresh_dependency_states(&mut project.jobs);
     project.touch();
     store.save_project(&project, true)?;
     Ok(project)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CanonicalCheckpointGate {
+    Recoverable { last_completed: i64 },
+    Missing,
+    Corrupt,
+    IdentityMismatch,
+}
+
+fn normalize_media_path(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
+fn checkpoint_identity_matches_media(identity: &serde_json::Value, media: &MediaAsset) -> bool {
+    let stored_path = identity
+        .get("sourcePath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if stored_path.is_empty() {
+        return false;
+    }
+    if normalize_media_path(stored_path) != normalize_media_path(&media.original_path) {
+        return false;
+    }
+    let stored_size = identity.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0);
+    let current_size = media_source_bytes(media);
+    stored_size == 0 || current_size == 0 || stored_size == current_size
+}
+
+/// Durable checkpoint with completed windows, matching this recording.
+/// Crash markers stay Guard-gated; they do not hide a valid checkpoint.
+fn inspect_canonical_checkpoint(
+    store_root: &std::path::Path,
+    project_id: &str,
+    media: &MediaAsset,
+) -> CanonicalCheckpointGate {
+    let work = crate::canonical::scanner_work_dir(store_root, project_id, &media.media_id);
+    if !work.exists() {
+        return CanonicalCheckpointGate::Missing;
+    }
+    let mut last_completed = -1_i64;
+    let mut saw_checkpoint = false;
+    let mut saw_corrupt = false;
+    let mut saw_window = false;
+    let mut identity_mismatch = false;
+    for dir in crate::sidecar::resolve_intensive_artifact_dirs(&work) {
+        let stage_path = dir.join("longform-stage.json");
+        if let Ok(raw) = std::fs::read_to_string(&stage_path) {
+            match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(value) => {
+                    if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                        last_completed = last_completed.max(index);
+                    }
+                }
+                Err(_) => saw_corrupt = true,
+            }
+        }
+        let cache = dir.join("analysis-cache");
+        let Ok(entries) = std::fs::read_dir(&cache) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let cache_dir = entry.path();
+            if cache_dir.join("window-0.json").is_file() {
+                saw_window = true;
+            }
+            let cp = cache_dir.join("longform-checkpoint.json");
+            if !cp.is_file() {
+                continue;
+            }
+            saw_checkpoint = true;
+            let Ok(raw) = std::fs::read_to_string(&cp) else {
+                saw_corrupt = true;
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                saw_corrupt = true;
+                continue;
+            };
+            if let Some(identity) = value.get("identity") {
+                if !checkpoint_identity_matches_media(identity, media) {
+                    identity_mismatch = true;
+                    continue;
+                }
+            }
+            if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                last_completed = last_completed.max(index);
+            }
+        }
+    }
+    if identity_mismatch {
+        return CanonicalCheckpointGate::IdentityMismatch;
+    }
+    if last_completed >= 0 || saw_window {
+        return CanonicalCheckpointGate::Recoverable { last_completed };
+    }
+    if saw_corrupt || saw_checkpoint {
+        return CanonicalCheckpointGate::Corrupt;
+    }
+    CanonicalCheckpointGate::Missing
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongformCheckpointProgressDto {
+    pub last_completed_index: i64,
+    pub window_count: i64,
+    pub status: String,
+    pub exit_reason: Option<String>,
+    pub next_window_index: i64,
+}
+
+pub fn longform_checkpoint_progress(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Option<LongformCheckpointProgressDto>> {
+    let store = lock(&state.store);
+    let work = crate::canonical::scanner_work_dir(store.root(), project_id, media_id);
+    if !work.exists() {
+        return Ok(None);
+    }
+    let mut last_completed = -1_i64;
+    let mut window_count = 0_i64;
+    let mut status = String::new();
+    let mut exit_reason: Option<String> = None;
+    for dir in crate::sidecar::resolve_intensive_artifact_dirs(&work) {
+        let marker_path = dir.join("intensive-work.marker.json");
+        if let Ok(raw) = std::fs::read_to_string(&marker_path) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(reason) = value.get("exitReason").and_then(|v| v.as_str()) {
+                    exit_reason = Some(reason.to_string());
+                }
+            }
+        }
+        let stage_path = dir.join("longform-stage.json");
+        if let Ok(raw) = std::fs::read_to_string(&stage_path) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                    last_completed = last_completed.max(index);
+                }
+                if let Some(count) = value.get("windowCount").and_then(|v| v.as_i64()) {
+                    window_count = window_count.max(count);
+                }
+                if let Some(st) = value.get("status").and_then(|v| v.as_str()) {
+                    status = st.to_string();
+                }
+            }
+        }
+        let cache = dir.join("analysis-cache");
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            for entry in entries.flatten() {
+                let cp = entry.path().join("longform-checkpoint.json");
+                if let Ok(raw) = std::fs::read_to_string(&cp) {
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(index) = value.get("lastCompletedIndex").and_then(|v| v.as_i64()) {
+                            last_completed = last_completed.max(index);
+                        }
+                        if let Some(st) = value.get("status").and_then(|v| v.as_str()) {
+                            if status.is_empty() {
+                                status = st.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if last_completed < 0 && window_count <= 0 && exit_reason.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(LongformCheckpointProgressDto {
+        last_completed_index: last_completed,
+        window_count,
+        status,
+        exit_reason,
+        next_window_index: last_completed + 1,
+    }))
 }
 
 const FORBIDDEN_OVERSIZED_MESSAGE: &str =
@@ -955,6 +1576,46 @@ fn cancel_jobs_forbidden_oversized(project: &mut Project) -> bool {
     changed
 }
 
+const PROVIDER_RECOVERY: &str = "recover-failed-temporal-v1";
+
+/// An explicit continuation keeps the old job id, owner, media, cancellation
+/// snapshot and scanner directory. No automatic recovery on project open.
+pub fn recover_analysis_job(state: &AppState, project_id: &str, job_id: &str) -> Result<Project, String> {
+    let data_dir = lock(&state.store).root().to_path_buf();
+    let _ = crate::guard::reauthorize_canonical_session_if_unlocked(&data_dir);
+    if !crate::guard::is_canonical_session_authorized() || !crate::canonical::readiness(&state.flags).can_run {
+        return Err("Recovery needs an authorized canonical session".into());
+    }
+    crate::engine_pin::require_expected_engine(&state.flags)?;
+    crate::guard::admit_media_spawn("canonical_vod_job")?;
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id).map_err(|e| e.to_string())?;
+    if project.jobs.iter().any(|j| !j.state.is_terminal()) {
+        return Err("Another task is active".into());
+    }
+    let index = project.jobs.iter().position(|j| j.job_id == job_id
+        && j.job_type == "canonical_vod_job"
+        && matches!(j.state, JobState::Cancelled | JobState::Failed)
+        && j.subject_id.is_empty()).ok_or("Select an interrupted canonical job")?;
+    let media_id = project.jobs[index].media_id.clone();
+    refuse_if_job_restart_forbidden(&project, &media_id).map_err(|e| e.to_string())?;
+    let root = crate::canonical::scanner_work_dir(store.root(), project_id, &media_id);
+    if !root.join("jobs").is_dir() || job_message_forbids_restart(&project.jobs[index].message, &project.jobs[index].error) {
+        return Err("No compatible recoverable work".into());
+    }
+    let job = &mut project.jobs[index];
+    job.subject_id = PROVIDER_RECOVERY.into();
+    job.state = JobState::Queued;
+    job.completed_at = None;
+    job.started_at = None;
+    job.message = "Checking saved evidence before temporal recovery".into();
+    record_version(&mut project, "Explicit checkpoint recovery");
+    record_action(&mut project, "recover_analysis_job", json!({"jobId": job_id, "mediaId": media_id}));
+    project.touch();
+    store.save_project(&project, true).map_err(|e| e.to_string())?;
+    Ok(project)
+}
+
 pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopResult<Project> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
@@ -971,6 +1632,31 @@ pub fn retry_job(state: &AppState, project_id: &str, job_id: &str) -> DesktopRes
         return Err(DesktopError::Message(
             "This recording is too large to retry. Tippy will not reopen or process it.".into(),
         ));
+    }
+    if project.jobs[index].job_type == "canonical_vod_job" {
+        let media = project
+            .media
+            .iter()
+            .find(|media| media.media_id == media_id)
+            .cloned();
+        if let Some(media) = media {
+            match inspect_canonical_checkpoint(store.root(), project_id, &media) {
+                CanonicalCheckpointGate::Recoverable { .. } => {
+                    drop(store);
+                    return resume_job(state, project_id, job_id);
+                }
+                CanonicalCheckpointGate::IdentityMismatch | CanonicalCheckpointGate::Corrupt => {
+                    return Err(DesktopError::Message(
+                        "Canonical retry cannot restart this recording. Resume Analysis if a compatible checkpoint exists.".into(),
+                    ));
+                }
+                CanonicalCheckpointGate::Missing => {
+                    return Err(DesktopError::Message(
+                        "Canonical retry cannot restart this recording. Resume Analysis if a compatible checkpoint exists.".into(),
+                    ));
+                }
+            }
+        }
     }
     if !crate::team::mark_retried(&mut project.jobs[index]) {
         return Ok(project);
@@ -1218,8 +1904,9 @@ fn execute(
             Ok(Execution::Proxy(output))
         }
         "create_preview_window" => {
-            let output = folder.join("preview_window.mp4");
-            let start_ms = lock(&state.store)
+            let subject_start =
+                crate::preview_window_cache::parse_preview_subject_id(&claimed.subject_id);
+            let fallback_start = lock(&state.store)
                 .load_project(project_id)
                 .ok()
                 .and_then(|project| {
@@ -1230,10 +1917,18 @@ fn execute(
                         .map(|media| media.preview_window_start_ms)
                 })
                 .unwrap_or(0);
+            let start_ms = align_preview_window_start(
+                subject_start.unwrap_or(fallback_start),
+                claimed.duration_ms,
+            );
             let window_ms = crate::runtime::PREVIEW_WINDOW_MS.min(claimed.duration_ms.max(1_000));
-            let start_ms = align_preview_window_start(start_ms, claimed.duration_ms);
+            let output = crate::preview_window_cache::preview_window_output_path(
+                &folder,
+                start_ms,
+                claimed.duration_ms,
+            );
             if output.is_file() {
-                // Stale file from a different offset — rebuild.
+                // Rebuild this offset (stale or partial).
                 let _ = std::fs::remove_file(&output);
             }
             state
@@ -1247,7 +1942,10 @@ fn execute(
                     &mut report,
                 )
                 .map_err(|err| err.to_string())?;
-            Ok(Execution::PreviewWindow(output))
+            Ok(Execution::PreviewWindow {
+                path: output,
+                start_ms,
+            })
         }
         "extract_audio" => {
             if !claimed.has_audio {
@@ -1482,7 +2180,7 @@ fn execute(
 enum Execution {
     Probe(ProbeInfo),
     Proxy(PathBuf),
-    PreviewWindow(PathBuf),
+    PreviewWindow { path: PathBuf, start_ms: u64 },
     Audio { path: Option<PathBuf>, peaks: Vec<f32> },
     Thumbnail(PathBuf),
     Scenes(Vec<crate::media::SceneSpan>),
@@ -1768,14 +2466,21 @@ fn apply_execution(project: &mut Project, media_id: &str, execution: Execution) 
                 media.proxy_path = Some(path.display().to_string());
             }
         }
-        Execution::PreviewWindow(path) => {
+        Execution::PreviewWindow { path, start_ms } => {
             if let Some(media) = project
                 .media
                 .iter_mut()
                 .find(|item| item.media_id == media_id)
             {
-                media.preview_path = Some(path.display().to_string());
-                // preview_window_start_ms was set when the window was requested.
+                let activate = media.preview_window_start_ms == start_ms;
+                let _ = crate::preview_window_cache::install_preview_window(
+                    media,
+                    path,
+                    start_ms,
+                    crate::preview_window_cache::now_ms(),
+                    activate,
+                    crate::preview_window_cache::PREVIEW_WINDOW_CACHE_CAP,
+                );
             }
         }
         Execution::Audio { path, peaks } => {
@@ -1991,6 +2696,8 @@ fn run_canonical_vod_job(
             ready.reasons.join("; ")
         ));
     }
+    // Fail fast when the loaded engine worktree HEAD ≠ ENGINE_PIN (DF-86e pin drift).
+    let _engine = crate::engine_pin::require_expected_engine(&state.flags)?;
     let cli = ready
         .scanner_cli
         .clone()
@@ -1999,6 +2706,9 @@ fn run_canonical_vod_job(
     let project = store
         .load_project(project_id)
         .map_err(|err| err.to_string())?;
+    if media_bytes_forbid_job_restart(&project, &claimed.media_id) || claimed.subject_id.starts_with("bounded_first_") {
+        bounded_first::admit(&project, &claimed.media_id, store.root(), Some(&claimed.job_id))?;
+    }
     let owner = project.owner_id.clone();
     let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, &claimed.media_id);
     drop(store);
@@ -2031,7 +2741,15 @@ fn run_canonical_vod_job(
         0,
     );
     // Guard admission happens inside sidecar::start for job.
-    let sidecar_id = crate::sidecar::start("node", &args)?;
+    let recovery = claimed.subject_id == PROVIDER_RECOVERY;
+    let explicit_resume = crate::sidecar::take_explicit_canonical_resume();
+    let sidecar_id = if recovery {
+        crate::sidecar::start_recovery(&args, &claimed.job_id)?
+    } else if explicit_resume {
+        crate::sidecar::start_explicit_resume("node", &args)?
+    } else {
+        crate::sidecar::start("node", &args)?
+    };
     report(0.05);
     let cancel_key = claimed.job_id.clone();
     let wait_id = sidecar_id.clone();
@@ -2042,6 +2760,8 @@ fn run_canonical_vod_job(
             .map(|flag| flag.load(Ordering::Acquire))
             .unwrap_or(false)
         {
+            // Patch cancel marker + checkpoint before hard-kill (DF-86d resume must not crash-recover).
+            crate::sidecar::mark_scanner_job_user_cancelled(&out_dir);
             let _ = crate::sidecar::cancel(&sidecar_id);
             let _ = wait_result.join();
             return Err("Cancelled".into());
@@ -2051,18 +2771,55 @@ fn run_canonical_vod_job(
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    wait_result
+    let sidecar_result = wait_result
         .join()
-        .map_err(|_| "sidecar_failed".to_string())??;
-    report(0.85);
+        .map_err(|_| "sidecar_failed".to_string())?;
     let scanner = crate::scanner_library::ScannerJob {
         source: PathBuf::from(&claimed.input),
         root: out_dir.clone(),
         owner,
         audio_track: 0,
     };
-    ingest_scanner_job(state, &scanner).map_err(|err| err.to_string())?;
-    let rows = crate::scanner_library::load_encounters(&scanner).map_err(|err| err.to_string())?;
+    if recovery {
+        // Never promote stale downstream results after a failed recovery.
+        sidecar_result.as_ref().map_err(|err| err.clone())?;
+    }
+    // Find AI must keep intelligence even when Director preview / sidecar exits non-zero.
+    let salvage = match &sidecar_result {
+        Ok(_) => None,
+        Err(err) => Some(err.clone()),
+    };
+    report(0.85);
+    let rows = match crate::scanner_library::load_encounters(&scanner) {
+        Ok(rows) => {
+            let _ = ingest_scanner_job(state, &scanner);
+            rows
+        }
+        Err(load_err) => {
+            return Err(match salvage {
+                Some(sidecar_err) => format!(
+                    "{sidecar_err}; also could not salvage intelligence ({load_err})"
+                ),
+                None => load_err.to_string(),
+            });
+        }
+    };
+    if rows.is_empty() {
+        if let Some(sidecar_err) = salvage {
+            return Err(sidecar_err);
+        }
+        return Err("Canonical scanner finished without recoverable moments".into());
+    }
+    if let Some(sidecar_err) = &salvage {
+        log_line(
+            &state.log_path,
+            "warn",
+            &format!(
+                "{project_id} canonical_vod_job sidecar failed ({sidecar_err}); salvaged {} intelligence rows without Director encode",
+                rows.len()
+            ),
+        );
+    }
     let moments = crate::canonical::moments_from_encounters(&claimed.media_id, &rows);
     if let Some(segments) = crate::canonical::transcript_segments_from_scanner_work(&out_dir) {
         let mut store = lock(&state.store);
@@ -2079,12 +2836,82 @@ fn run_canonical_vod_job(
     Ok(Execution::Moments(moments))
 }
 
+/// Persist moments from an already-written scanner job dir (no Whisper/OCR/SigLIP/Qwen rerun).
+pub fn recover_canonical_moments(
+    state: &AppState,
+    project_id: &str,
+    media_id: &str,
+) -> DesktopResult<Project> {
+    let store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    let media = project
+        .media
+        .iter()
+        .find(|item| item.media_id == media_id)
+        .ok_or_else(|| DesktopError::Message("that video is not in the project".into()))?
+        .clone();
+    let owner = project.owner_id.clone();
+    let out_dir = crate::canonical::scanner_work_dir(store.root(), project_id, media_id);
+    drop(store);
+    let scanner = crate::scanner_library::ScannerJob {
+        source: PathBuf::from(&media.original_path),
+        root: out_dir,
+        owner,
+        audio_track: 0,
+    };
+    let _ = ingest_scanner_job(state, &scanner);
+    let rows = crate::scanner_library::load_encounters(&scanner)?;
+    let moments = crate::canonical::moments_from_encounters(media_id, &rows);
+    if moments.is_empty() {
+        return Err(DesktopError::Message(
+            "No recoverable Recommended/Needs Review moments in scanner intelligence artifacts"
+                .into(),
+        ));
+    }
+    let mut store = lock(&state.store);
+    let mut project = store.load_project(project_id)?;
+    project.moments.retain(|moment| moment.media_id != media_id);
+    project.moments.extend(moments);
+    // Mark failed canonical job completed-from-salvage so UI stops showing Failed.
+    for job in project.jobs.iter_mut() {
+        if job.media_id == media_id
+            && job.job_type == "canonical_vod_job"
+            && matches!(job.state, JobState::Failed)
+        {
+            job.state = JobState::Completed;
+            job.progress = 1.0;
+            job.error = None;
+            job.message = "Recovered intelligence without Director encode".into();
+        }
+    }
+    store.save_project(&project, true)?;
+    log_line(
+        &state.log_path,
+        "info",
+        &format!(
+            "{project_id} recovered {} moments for {media_id} from scanner intelligence (no provider rerun)",
+            project
+                .moments
+                .iter()
+                .filter(|moment| moment.media_id == media_id)
+                .count()
+        ),
+    );
+    Ok(project)
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssemblyLayout {
     layout: String,
     facecam: String,
     gameplay: String,
+    #[serde(default)]
+    placement_mode: Option<String>,
+    #[serde(default)]
+    webcam_placement: Option<String>,
+    #[serde(default)]
+    camera_shape: Option<String>,
     camera_size: Option<f64>,
     camera_x: Option<f64>,
     camera_y: Option<f64>,
@@ -2149,9 +2976,154 @@ fn remove_director_partial(directory: &Path) {
     let _ = std::fs::remove_dir(directory);
 }
 
+fn parse_percent_rect_str(value: &str) -> Option<(f64, f64, f64, f64)> {
+    let parts: Vec<f64> = value
+        .split(',')
+        .filter_map(|part| part.trim().parse::<f64>().ok())
+        .collect();
+    if parts.len() != 4 || parts.iter().any(|part| !part.is_finite()) {
+        return None;
+    }
+    Some((parts[0] / 100.0, parts[1] / 100.0, parts[2] / 100.0, parts[3] / 100.0))
+}
+
+fn layout_needs_facecam(layout: &str) -> bool {
+    matches!(layout, "gaming" | "gameplay-heavy" | "balanced" | "floating")
+}
+
+const GENERIC_TOP_RIGHT_CROP: &str = "70,5,28,32";
+const WEBCAM_MISSING_MESSAGE: &str =
+    "Webcam geometry is missing. Choose Gameplay Only, or set a manual crop. Studio will not guess a top-right box.";
+
+fn is_forbidden_generic_facecam(region: &str) -> bool {
+    region.split(',').map(str::trim).collect::<Vec<_>>().join(",") == GENERIC_TOP_RIGHT_CROP
+}
+
+fn canonical_scanner_layout(layout: &str) -> Option<&'static str> {
+    match layout {
+        "full" | "horizontal-full" => Some("full"),
+        "balanced" | "balanced-split" => Some("balanced"),
+        "floating" | "floating-webcam" => Some("floating"),
+        "gameplay" | "gameplay-only" => Some("gameplay"),
+        _ => None,
+    }
+}
+
+fn director_assembly_worker(checkout: &Path) -> PathBuf {
+    checkout.join("services/tippy-vod-scanner/src/desktopAssembly.ts")
+}
+
+fn gameplay_complement(facecam: &str) -> String {
+    let Some((x, _y, width, _height)) = parse_percent_rect_str(facecam) else {
+        return String::new();
+    };
+    if x >= 0.5 {
+        return format!("0,0,{},100", (x * 100.0).round());
+    }
+    let start = ((x + width) * 100.0).round();
+    format!("{start},0,{},100", (100.0 - start).max(0.0))
+}
+
+fn resolved_facecam(settings: &AssemblyLayout) -> String {
+    let crop = settings.facecam.trim();
+    if crop.is_empty() || is_forbidden_generic_facecam(crop) {
+        return String::new();
+    }
+    crop.to_string()
+}
+
+fn resolved_gameplay(settings: &AssemblyLayout) -> String {
+    let gameplay = settings.gameplay.trim();
+    if !gameplay.is_empty() && gameplay != "0,0,100,70" {
+        return gameplay.to_string();
+    }
+    let facecam = resolved_facecam(settings);
+    if layout_needs_facecam(&settings.layout) && !facecam.is_empty() {
+        return gameplay_complement(&facecam);
+    }
+    if settings.layout == "gameplay" {
+        return "0,0,100,100".into();
+    }
+    String::new()
+}
+
+fn to_desktop_director_layout(layout: &str) -> &str {
+    match layout {
+        "gaming" => "reaction",
+        "gameplay-heavy" => "gameplay",
+        other => other,
+    }
+}
+
+fn vertical_panel_shares(desktop_layout: &str) -> (Option<f64>, Option<f64>) {
+    match desktop_layout {
+        "balanced" => (Some(0.35), Some(0.65)),
+        "reaction" => (Some(0.45), Some(0.55)),
+        _ => (None, None),
+    }
+}
+
+fn resolved_camera_shape(settings: &AssemblyLayout) -> &str {
+    let shape = settings.camera_shape.as_deref().unwrap_or("circular");
+    if settings.layout == "floating" && shape == "rectangular" {
+        "circular"
+    } else {
+        shape
+    }
+}
+
+fn build_export_composition_spec(settings: &AssemblyLayout) -> serde_json::Value {
+    let facecam = resolved_facecam(settings);
+    let gameplay = resolved_gameplay(settings);
+    let crop = parse_percent_rect_str(&facecam);
+    let gameplay_crop = parse_percent_rect_str(&gameplay);
+    let has_facecam = crop.is_some() && layout_needs_facecam(&settings.layout);
+    let desktop_layout = to_desktop_director_layout(&settings.layout);
+    let placement_mode = settings.placement_mode.as_deref().unwrap_or("automatic");
+    let webcam_placement = if placement_mode == "automatic" {
+        "automatic"
+    } else {
+        settings.webcam_placement.as_deref().unwrap_or("automatic")
+    };
+    let camera_shape = resolved_camera_shape(settings);
+    let (webcam_share, gameplay_share) = vertical_panel_shares(desktop_layout);
+    json!({
+        "contractVersion": "directorCompositionContract.v1",
+        "evidenceOrigin": "creator",
+        "desktopLayout": desktop_layout,
+        "layout": desktop_layout,
+        "placementMode": placement_mode,
+        "webcamPlacement": webcam_placement,
+        "cameraShape": camera_shape,
+        "maskShape": camera_shape,
+        "facecam": facecam,
+        "gameplay": gameplay,
+        "cameraSize": settings.camera_size,
+        "cameraX": settings.camera_x,
+        "cameraY": settings.camera_y,
+        "region": if has_facecam { facecam.clone() } else { "-".into() },
+        "safeFallback": settings.layout == "blurred" || settings.layout == "full" || !has_facecam,
+        "horizontal": { "layout": "full" },
+        "vertical": {
+            "layout": desktop_layout,
+            "webcamPanelShare": webcam_share,
+            "gameplayPanelShare": gameplay_share,
+        },
+        "webcam": {
+            "hasFacecam": has_facecam,
+            "confidence": if has_facecam { "high" } else { "none" },
+            "crop": crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
+            "maskShape": if has_facecam { Some(camera_shape) } else { None },
+            "regionArg": if has_facecam { Some(facecam.clone()) } else { None },
+        },
+        "gameplayCrop": gameplay_crop.map(|(x, y, width, height)| json!({ "x": x, "y": y, "width": width, "height": height })),
+    })
+}
+
 fn run_director_worker(
     worker: &Path, request: &Path, output: &Path, log: &Path, run: &DirectorRun<'_>,
 ) -> DesktopResult<()> {
+    let memory_path = output.join("director-worker-memory.json");
     let result = (|| {
         run.check()?;
         let stderr = std::fs::File::create(log)?;
@@ -2164,21 +3136,42 @@ fn run_director_worker(
             command.process_group(0);
         }
         let mut child = command.spawn()?;
-        loop {
-            if let Err(error) = run.check() {
-                crate::sidecar::terminate_tree(&mut child);
-                return Err(error);
-            }
-            if let Some(status) = child.try_wait()? {
-                if status.success() {
-                    run.check()?;
-                    return Ok(());
+        let root_pid = child.id();
+        let mut polls = 0_u32;
+        let trace = crate::worker_memory::trace_worker_memory(
+            root_pid,
+            std::time::Duration::from_millis(200),
+            || {
+                if let Err(error) = run.check() {
+                    crate::sidecar::terminate_tree(&mut child);
+                    let _ = error;
+                    return false;
                 }
+                if child.try_wait().ok().flatten().is_some() {
+                    return false;
+                }
+                polls += 1;
+                polls < 5000
+            },
+        );
+        let _ = crate::atomic::write_json(&memory_path, &trace);
+        if let Err(error) = run.check() {
+            return Err(error);
+        }
+        match child.try_wait()? {
+            Some(status) if status.success() => {
+                run.check()?;
+                Ok(())
+            }
+            Some(_) => {
                 let detail: String = std::fs::read_to_string(log).unwrap_or_default()
                     .chars().take(1200).collect();
-                return Err(DesktopError::Message(format!("Director export failed: {detail}")));
+                Err(DesktopError::Message(format!("Director export failed: {detail}")))
             }
-            std::thread::sleep(std::time::Duration::from_millis(35));
+            None => {
+                crate::sidecar::terminate_tree(&mut child);
+                Err(DesktopError::Message("Director export stopped unexpectedly.".into()))
+            }
         }
     })();
     let _ = std::fs::remove_file(log);
@@ -2197,9 +3190,12 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     if !matches!(layout, "full" | "gaming" | "gameplay-heavy" | "balanced" | "floating" | "gameplay" | "blurred") {
         return Err(error("Choose a supported Director layout."));
     }
-    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
+    let identity = crate::engine_pin::require_expected_engine(&state.flags)
+        .map_err(|message| error(&message))?;
+    let checkout = identity
+        .loaded_root
         .ok_or_else(|| error("Configure the local Director checkout."))?;
-    let worker = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopAssembly.ts");
+    let worker = director_assembly_worker(Path::new(&checkout));
     let (project, dir) = {
         let store = lock(&state.store);
         (store.load_project(project_id)?, store.project_dir(project_id)?.join("derived").join("director"))
@@ -2258,13 +3254,49 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
     let id = uuid::Uuid::new_v4().simple().to_string();
     let output_dir = dir.join(&id);
     let request_path = dir.join(format!("{id}.json"));
+    let composition_spec = build_export_composition_spec(&settings);
+    if layout_needs_facecam(layout) {
+        let facecam = composition_spec
+            .get("facecam")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if facecam.is_empty() || is_forbidden_generic_facecam(facecam) {
+            return Err(error(WEBCAM_MISSING_MESSAGE));
+        }
+    }
+    let facecam = if layout == "full" && settings.camera_source.is_none() {
+        String::new()
+    } else {
+        composition_spec
+            .get("facecam")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let gameplay = if layout == "full" && settings.camera_source.is_none() {
+        String::new()
+    } else {
+        composition_spec
+            .get("gameplay")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let creator_path = dir.join("creator-composition.json");
+    let _ = crate::atomic::write_json(&creator_path, &composition_spec);
     crate::atomic::write_json(&request_path, &json!({
         "source": media.original_path, "ownerId": project.owner_id, "consentId": id, "watchDesktop": true,
         "consentAt": now_iso(), "outputDir": output_dir, "orientation": orientation,
         "hasAudio": probe.has_audio(), "captions": captions, "overlays": overlays,
-        "facecam": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.facecam },
-        "gameplay": if layout == "full" && settings.camera_source.is_none() { "" } else { &settings.gameplay },
+        "words": crate::canonical::source_words_json(&project.transcript.segments),
+        "captionsEnabled": !captions.is_empty() || project.transcript.segments.iter().any(|segment| !segment.words.is_empty()),
+        "compositionSpec": composition_spec,
+        "facecam": facecam,
+        "gameplay": gameplay,
         "cameraSize": settings.camera_size, "cameraX": settings.camera_x, "cameraY": settings.camera_y,
+        "placementMode": settings.placement_mode,
+        "webcamPlacement": settings.webcam_placement,
+        "cameraShape": composition_spec.get("cameraShape").cloned().unwrap_or(json!(settings.camera_shape)),
         "captionFont": settings.caption_font,
         "captionColor": settings.caption_color,
         "captionPosition": settings.caption_position,
@@ -2281,7 +3313,11 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
             "segments": segments, "rendered": false },
     }))?;
     run_director_worker(&worker, &request_path, &output_dir, &dir.join(format!("{id}.log")), &run)?;
-    let output = output_dir.join(format!("{orientation}.mp4"));
+    let output = crate::director_output::resolve_director_output_path(&output_dir, orientation)
+        .ok_or_else(|| error("Director export did not produce a playable video"))?;
+    if output.parent() != Some(output_dir.as_path()) {
+        remove_director_partial(&output_dir);
+    }
     if preview_only {
         let store = lock(&state.store);
         let mut updated = store.load_project(project_id)?;
@@ -2292,7 +3328,7 @@ pub fn export_assembly(state: &AppState, project_id: &str, orientation: &str, se
         return Ok(updated);
     }
     let dimensions = state.engine.probe(&output).map_err(|err| DesktopError::Message(err.to_string()))?;
-    let thumbnail = output_dir.join("thumbnail.jpg");
+    let thumbnail = output.parent().unwrap_or(output_dir.as_path()).join("thumbnail.jpg");
     let _ = state.engine.create_thumbnail(&output, &thumbnail, 0);
     if let Err(error) = run.check() {
         remove_director_partial(&output_dir);
@@ -2367,7 +3403,7 @@ pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&
     project.origin_encounter_id = Some(row.id.clone());
     let media_id = append_video(&mut project, source);
     project.media[0].probe = Some(probe);
-    project.media[0].thumbnail_path = item.thumbnail_path;
+    project.media[0].thumbnail_path = item.thumbnail_path.clone();
     let sequence = &mut project.sequences[0];
     sequence.clips[0].start_ms = start;
     sequence.clips[0].end_ms = end;
@@ -2378,6 +3414,38 @@ pub fn project_from_highlight(state: &AppState, item_id: &str, version: Option<&
         clip.source_out_ms = end;
     }
     sequence.captions.clear();
+    if let Some(source_id) = item.project_id.as_deref() {
+        if let Ok(source) = lock(&state.store).load_project(source_id) {
+            if source
+                .transcript
+                .segments
+                .iter()
+                .any(|segment| !segment.words.is_empty())
+            {
+                project.transcript.segments = source.transcript.segments;
+                project.transcript.media_id = media_id.clone();
+            }
+        }
+    }
+    if project.transcript.segments.is_empty() {
+        if let Some(job_dir) = row.job_dir.as_ref() {
+            if let Some(segments) = crate::canonical::transcript_from_job_dir(job_dir) {
+                project.transcript.media_id = media_id.clone();
+                project.transcript.segments = segments;
+            }
+        }
+    }
+    let catalog = lock(&state.library).snapshot();
+    if let Some(geometry) = crate::library::inherited_webcam_geometry(&item, &catalog.items) {
+        project.media[0].webcam_geometry = Some(geometry.clone());
+    } else if let Some(job_dir) = row.job_dir.as_ref() {
+        // cc304a9 fallback: use cached Find AI detection crop when original has none.
+        if let Some(geometry) = crate::library::webcam_geometry_from_detection_file(job_dir) {
+            project.media[0].webcam_geometry = Some(geometry.clone());
+            let _ = lock(&state.library)
+                .apply_detected_webcam_geometry(&item.source_path, geometry);
+        }
+    }
     record_version(&mut project, "Opened scanner highlight");
     lock(&state.store).save_project(&project, true)?;
     index_project_media(state, &project.project_id)?;
@@ -2413,9 +3481,13 @@ pub fn export_scanner_encounter(
     if !state.flags.desktop_vod_intelligence {
         return Err(err("Local scanner integration is disabled"));
     }
-    if !matches!(orientation, "horizontal" | "vertical") || !matches!(layout, "full" | "balanced" | "reaction") {
+    if !matches!(orientation, "horizontal" | "vertical") {
         return Err(err("Invalid Director format or layout"));
     }
+    let requested = if orientation == "horizontal" { "full" } else { layout };
+    let Some(canonical_layout) = canonical_scanner_layout(requested) else {
+        return Err(err("Choose Floating Webcam, Balanced Split, Gameplay Only, or Horizontal Full."));
+    };
     let item = lock(&state.library).snapshot().items.into_iter()
         .find(|item| item.id == item_id && item.trashed_at.is_none())
         .ok_or_else(|| err("The active encounter is unavailable"))?;
@@ -2427,48 +3499,103 @@ pub fn export_scanner_encounter(
         return Err(err("Invalid encounter identifier"));
     }
     let crate::library::EncounterBounds { start_sec: start, end_sec: end } = encounter_range(&item, version)?;
-    let checkout = flags::resolved_streamerstip_react_root(&state.flags)
-        .ok_or_else(|| err("Configure the local scanner checkout"))?;
-    let runner = Path::new(&checkout).join("services/tippy-vod-scanner/src/desktopDirector.ts");
-    if !runner.is_file() { return Err(err("The configured checkout has no Director worker")); }
+    let catalog = lock(&state.library).snapshot();
+    let inherited = crate::library::inherited_webcam_geometry(&item, &catalog.items)
+        .cloned()
+        .or_else(|| crate::library::webcam_geometry_from_detection_file(job_dir));
+    let stored = inherited
+        .as_ref()
+        .map(|geometry| geometry.crop.trim().to_string())
+        .unwrap_or_default();
+    let mut region = if region.trim().is_empty() { stored } else { region.trim().to_string() };
+    if is_forbidden_generic_facecam(&region) {
+        region.clear();
+    }
+    if layout_needs_facecam(canonical_layout) && (region.is_empty() || is_forbidden_generic_facecam(&region)) {
+        return Err(err(WEBCAM_MISSING_MESSAGE));
+    }
+    let identity = crate::engine_pin::require_expected_engine(&state.flags)
+        .map_err(|message| err(&message))?;
+    let checkout = identity
+        .loaded_root
+        .ok_or_else(|| err("Configure the local Director checkout"))?;
+    let worker = director_assembly_worker(Path::new(&checkout));
+    if !worker.is_file() { return Err(err("The configured checkout has no Director assembly worker")); }
     let parent = root.join("rendered-clips").join("director").join(&row.id);
     std::fs::create_dir_all(&parent)?;
     let out = parent.join(uuid::Uuid::new_v4().simple().to_string());
-    let consent = job_dir.join("local-edit.json");
-    let transcript = job_dir.join("transcript.json");
-    let transcript_arg = if transcript.is_file() { transcript.as_os_str() } else { std::ffi::OsStr::new("-") };
-    // The scanner worker validates the local edit grant and transcript against the selected recording.
-    let mut node_cmd = std::process::Command::new("node");
-    node_cmd
-        .arg("--experimental-strip-types").arg(runner).arg(&item.source_path).arg(&out).arg(consent)
-        .arg("-").arg("ffmpeg").arg("ffprobe").arg(&row.id).arg(&row.outcome)
-        .arg(start.to_string()).arg(end.to_string()).arg(orientation)
-        .arg(if captions { "true" } else { "false" }).arg(layout)
-        .arg(if region.trim().is_empty() { "-" } else { region.trim() })
-        .arg(row.audio_track.unwrap_or(0).to_string()).arg(transcript_arg)
-        .env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1")
-        .stdin(std::process::Stdio::null());
-    crate::win_cmd::apply_create_no_window(&mut node_cmd);
-    let result = node_cmd.output()?;
-    if !result.status.success() {
-        let detail: String = String::from_utf8_lossy(&result.stderr).chars().take(500).collect();
-        return Err(DesktopError::Message(format!("Director export failed: {detail}")));
-    }
-    // Canonical Director may allocate a unique sibling leaf on collision; prefer stdout path.
-    let stdout_path = String::from_utf8_lossy(&result.stdout).trim().to_string();
-    let path = {
-        let from_stdout = PathBuf::from(&stdout_path);
-        if from_stdout.is_file() {
-            from_stdout
-        } else {
-            let candidate = out.join(format!("{orientation}.mp4"));
-            if candidate.is_file() { candidate } else {
-                return Err(err("Director export did not produce a playable video"));
-            }
-        }
+    std::fs::create_dir_all(&out)?;
+    let source = Path::new(&item.source_path);
+    let probe = state.engine.probe(source).map_err(|error| DesktopError::Message(error.to_string()))?;
+    let settings = AssemblyLayout {
+        layout: canonical_layout.into(),
+        facecam: region.clone(),
+        gameplay: String::new(),
+        placement_mode: Some(if region.is_empty() { "automatic".into() } else { "manual".into() }),
+        webcam_placement: Some("automatic".into()),
+        camera_shape: Some(if canonical_layout == "floating" { "circular".into() } else { "circular".into() }),
+        camera_size: Some(35.0),
+        camera_x: Some(92.0),
+        camera_y: Some(8.0),
+        caption_font: None,
+        caption_color: None,
+        caption_position: None,
+        caption_outline: None,
+        caption_shadow: None,
+        audio_gain: None,
+        audio_muted: None,
+        fade_in_ms: None,
+        fade_out_ms: None,
+        audio_track: row.audio_track,
+        camera_source: None,
+        audio_source: None,
     };
+    let composition_spec = build_export_composition_spec(&settings);
+    let request_path = out.join("assembly-request.json");
+    crate::atomic::write_json(&request_path, &json!({
+        "source": item.source_path,
+        "ownerId": state.account.owner_id,
+        "consentId": row.id,
+        "watchDesktop": true,
+        "consentAt": now_iso(),
+        "outputDir": out,
+        "orientation": orientation,
+        "hasAudio": probe.has_audio(),
+        "captions": [],
+        "captionsEnabled": captions,
+        "words": crate::canonical::source_words_from_job_dir(job_dir),
+        "overlays": [],
+        "compositionSpec": composition_spec,
+        "facecam": composition_spec.get("facecam").and_then(|value| value.as_str()).unwrap_or(""),
+        "gameplay": composition_spec.get("gameplay").and_then(|value| value.as_str()).unwrap_or(""),
+        "timeline": {
+            "continuous": { "startSec": start, "endSec": end },
+            "segments": [{
+                "startSec": start, "endSec": end,
+                "layout": canonical_layout, "dropped": false, "reason": "Scanner encounter",
+            }],
+            "rendered": false,
+        },
+    }))?;
+    let run = DirectorRun::start(state, &format!("scanner-{item_id}"))?;
+    run_director_worker(&worker, &request_path, &out, &out.join("director.log"), &run)?;
+    let path = crate::director_output::resolve_director_output_path(&out, orientation)
+        .ok_or_else(|| err("Director export did not produce a playable video"))?;
+    if path.parent() != Some(out.as_path()) {
+        remove_director_partial(&out);
+    }
     let render_dir = path.parent().unwrap_or(out.as_path());
     let _ = state.engine.create_thumbnail(&path, &render_dir.join("thumbnail.jpg"), 0);
+    // Sidecar required for later director_assets re-ingest / Open Folder registration.
+    let orientation_name = format!("{orientation}.mp4");
+    let trim_path = path.with_file_name(format!("{orientation_name}.trim.json"));
+    let _ = crate::atomic::write_json(&trim_path, &json!({
+        "encounterId": row.id,
+        "orientation": orientation,
+        "sourcePath": item.source_path,
+        "startSec": start,
+        "endSec": end,
+    }));
     let probe = state.engine.probe(&path).map_err(|error| DesktopError::Message(error.to_string()))?;
     lock(&state.library).ingest_scanner(&item.source_path, Vec::new(),
         vec![(row.id.clone(), path.to_string_lossy().into_owned(), probe)])
@@ -2549,6 +3676,12 @@ pub fn list_library(state: &AppState) -> DesktopResult<LibrarySnapshot> {
     let store = lock(&state.store);
     let mut library = lock(&state.library);
     crate::library::index_all(&store, &mut library)
+}
+
+pub fn reveal_library_asset(state: &AppState, source_path: &str) -> DesktopResult<()> {
+    let snapshot = list_library(state)?;
+    let path = crate::director_output::registered_reveal_path(&snapshot.items, source_path)?;
+    crate::director_output::reveal_in_folder(&path)
 }
 
 pub fn create_library_folder(
@@ -3005,6 +4138,88 @@ fn render_short_pair(
         .map_err(|err| err.to_string())
 }
 
+fn load_creator_composition(state: &AppState, project_id: &str) -> Option<serde_json::Value> {
+    let store = lock(&state.store);
+    let project = store.load_project(project_id).ok()?;
+    if let Some(sequence) = project.sequences.iter().find(|sequence| sequence.variation.is_empty()) {
+        if let Some(layout) = sequence.assembly_layout.clone() {
+            return Some(layout);
+        }
+    }
+    let path = store
+        .project_dir(project_id)
+        .ok()?
+        .join("derived/director/creator-composition.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+}
+
+fn vertical_plan_from_composition_value(value: &serde_json::Value) -> crate::media::VerticalShortPlan {
+    use crate::media::{VerticalShortLayout, VerticalShortPlan};
+    let fitted = VerticalShortPlan::default();
+    let layout = value
+        .get("desktopLayout")
+        .or_else(|| value.get("layout"))
+        .and_then(|item| item.as_str())
+        .unwrap_or("full");
+    let facecam_str = value
+        .get("facecam")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let facecam = parse_percent_rect_str(facecam_str).or_else(|| {
+        parse_ratio_rect(value.get("webcam").and_then(|webcam| webcam.get("crop")))
+    });
+    let gameplay = parse_percent_rect_str(
+        value
+            .get("gameplay")
+            .and_then(|item| item.as_str())
+            .unwrap_or(""),
+    )
+    .or_else(|| parse_ratio_rect(value.get("gameplayCrop")));
+    let safe_fallback = value
+        .get("safeFallback")
+        .and_then(|item| item.as_bool())
+        .unwrap_or(false);
+    let Some(facecam) = facecam else {
+        return VerticalShortPlan {
+            layout: if layout == "blurred" || safe_fallback {
+                VerticalShortLayout::Blurred
+            } else {
+                VerticalShortLayout::Fitted
+            },
+            facecam: None,
+            gameplay: None,
+            facecam_stack: None,
+            camera_shape: None,
+        };
+    };
+    let vertical_layout = match layout {
+        "reaction" => VerticalShortLayout::Reaction,
+        "gameplay" | "gaming" | "gameplay-heavy" => VerticalShortLayout::GameplayFacecam,
+        "balanced" => VerticalShortLayout::Split,
+        "floating" => VerticalShortLayout::GameplayFacecam,
+        "blurred" => VerticalShortLayout::Blurred,
+        _ => VerticalShortLayout::Fitted,
+    };
+    let facecam_stack = value
+        .get("webcamPlacement")
+        .and_then(|item| item.as_str())
+        .filter(|placement| *placement == "top" || *placement == "bottom")
+        .map(str::to_string);
+    let camera_shape = value
+        .get("cameraShape")
+        .and_then(|item| item.as_str())
+        .map(str::to_string);
+    VerticalShortPlan {
+        layout: vertical_layout,
+        facecam: Some(facecam),
+        gameplay,
+        facecam_stack,
+        camera_shape,
+    }
+}
+
 /// Resolve vertical Short framing from cached Intelligent Director composition.
 /// Missing/uncertain facecam → fitted (never aggressive center crop).
 fn vertical_plan_from_director_composition(
@@ -3013,6 +4228,9 @@ fn vertical_plan_from_director_composition(
     claimed: &Claimed,
 ) -> crate::media::VerticalShortPlan {
     use crate::media::{VerticalShortLayout, VerticalShortPlan};
+    if let Some(creator) = load_creator_composition(state, project_id) {
+        return vertical_plan_from_composition_value(&creator);
+    }
     let fitted = VerticalShortPlan::default();
     let root = lock(&state.store).root().to_path_buf();
     let jobs = crate::canonical::scanner_work_dir(&root, project_id, &claimed.media_id).join("jobs");
@@ -3054,6 +4272,8 @@ fn vertical_plan_from_director_composition(
                 },
                 facecam: None,
                 gameplay: None,
+                facecam_stack: None,
+                camera_shape: None,
             };
         }
         let crop = parse_ratio_rect(webcam.get("crop"));
@@ -3090,6 +4310,8 @@ fn vertical_plan_from_director_composition(
             layout: vertical_layout,
             facecam: Some(facecam),
             gameplay,
+            facecam_stack: None,
+            camera_shape: None,
         };
     }
     fitted
@@ -3567,6 +4789,41 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_probe_before_finish_requeues_on_open_without_probe_metadata() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Probe interrupt").unwrap();
+        import_video(&state, &project.project_id, &source).unwrap();
+        {
+            let store = lock(&state.store);
+            let mut saved = store.load_project(&project.project_id).unwrap();
+            crate::runtime::settle_interrupted(&mut saved);
+            store.save_project(&saved, true).unwrap();
+        }
+        let reopened = open_project(&state, &project.project_id).unwrap();
+        assert!(reopened.media[0].probe.is_none());
+        assert!(reopened.sequences[0]
+            .editor
+            .clips
+            .iter()
+            .all(|clip| clip.source_out_ms == 0));
+        assert!(reopened.jobs.iter().any(|job| {
+            job.job_type == "probe_media"
+                && matches!(job.state, JobState::Retrying | JobState::Queued | JobState::Ready)
+        }));
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        let probed = open_project(&state, &project.project_id).unwrap();
+        assert_eq!(probed.media[0].probe.as_ref().unwrap().duration_ms, 2000);
+        assert!(probed.sequences[0]
+            .editor
+            .clips
+            .iter()
+            .any(|clip| clip.source_out_ms > 0));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn interrupted_running_job_is_cancelled_on_relaunch() {
         let (root, state) = state();
         let source = root.join("clip.mp4");
@@ -3588,15 +4845,17 @@ mod tests {
         .unwrap();
         let ids = recover_all(&relaunched);
         assert_eq!(ids, vec![project.project_id.clone()]);
-        let recovered = open_project(&relaunched, &project.project_id).unwrap();
-        assert!(recovered
-            .jobs
-            .iter()
-            .any(|job| job.state == JobState::Cancelled && job.message.contains("Tippy closed")));
-        assert!(!recovered
-            .jobs
-            .iter()
-            .any(|job| job.state.is_runnable() || job.state == JobState::Paused || job.state == JobState::Running));
+        let settled = lock(&relaunched.store)
+            .load_project(&project.project_id)
+            .unwrap();
+        assert!(settled.jobs.iter().any(|job| {
+            job.state == JobState::Cancelled && job.message.contains("Tippy closed")
+        }));
+        let opened = open_project(&relaunched, &project.project_id).unwrap();
+        assert!(opened.jobs.iter().any(|job| {
+            job.job_type == "probe_media" && job.state == JobState::Retrying
+        }));
+        assert!(opened.media[0].probe.is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3738,6 +4997,550 @@ mod tests {
             .versions
             .iter()
             .any(|version| version.label == "Saved this edit"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn balanced_export_composition_spec_carries_webcam_controls() {
+        let settings = AssemblyLayout {
+            layout: "balanced".into(),
+            facecam: "75,0,25,25".into(),
+            gameplay: "0,0,75,100".into(),
+            placement_mode: Some("manual".into()),
+            webcam_placement: Some("bottom".into()),
+            camera_shape: Some("circular".into()),
+            camera_size: Some(40.0),
+            camera_x: Some(90.0),
+            camera_y: Some(10.0),
+            caption_font: None,
+            caption_color: None,
+            caption_position: None,
+            caption_outline: None,
+            caption_shadow: None,
+            audio_gain: None,
+            audio_muted: None,
+            fade_in_ms: None,
+            fade_out_ms: None,
+            audio_track: None,
+            camera_source: None,
+            audio_source: None,
+        };
+        let spec = build_export_composition_spec(&settings);
+        assert_eq!(spec["contractVersion"], "directorCompositionContract.v1");
+        assert_eq!(spec["desktopLayout"], "balanced");
+        assert_eq!(spec["webcamPlacement"], "bottom");
+        assert_eq!(spec["cameraShape"], "circular");
+        assert_eq!(spec["facecam"], "75,0,25,25");
+        assert_eq!(spec["gameplay"], "0,0,75,100");
+        assert_eq!(spec["vertical"]["webcamPanelShare"], 0.35);
+        let plan = vertical_plan_from_composition_value(&spec);
+        assert_eq!(plan.facecam_stack.as_deref(), Some("bottom"));
+    }
+
+    #[test]
+    fn automatic_facecam_does_not_invent_generic_top_right() {
+        let settings = AssemblyLayout {
+            layout: "floating".into(),
+            facecam: String::new(),
+            gameplay: String::new(),
+            placement_mode: Some("automatic".into()),
+            webcam_placement: Some("automatic".into()),
+            camera_shape: Some("circular".into()),
+            camera_size: Some(35.0),
+            camera_x: Some(92.0),
+            camera_y: Some(8.0),
+            caption_font: None,
+            caption_color: None,
+            caption_position: None,
+            caption_outline: None,
+            caption_shadow: None,
+            audio_gain: None,
+            audio_muted: None,
+            fade_in_ms: None,
+            fade_out_ms: None,
+            audio_track: None,
+            camera_source: None,
+            audio_source: None,
+        };
+        let spec = build_export_composition_spec(&settings);
+        assert_eq!(spec["facecam"], "");
+        assert_ne!(spec["facecam"], GENERIC_TOP_RIGHT_CROP);
+        assert_eq!(spec["webcam"]["hasFacecam"], false);
+    }
+
+    #[test]
+    fn generate_refuses_when_engine_sha_mismatches_pin() {
+        let flags = crate::flags::FeatureFlags::default();
+        let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
+        assert!(err.contains("Generate refused"));
+        assert!(err.contains("expected: fc63404b"));
+        assert!(!err.contains("expected: 352a423f"));
+        assert!(!err.contains("expected: 29cffe26"));
+        assert!(!err.contains("expected: af50ef84"));
+        assert!(!err.contains("expected: 5edfed96"));
+        assert!(!err.contains("expected: d170b1d0"));
+        assert!(!err.contains("expected: 9d0b6b61"));
+        assert!(!err.contains("expected: d19f4ca5"));
+        assert!(!err.contains("expected: c8128e51"));
+        assert!(!err.contains("expected: ef6d8bc4"));
+        assert!(!err.contains("expected: 89d3db5c"));
+        assert!(!err.contains("expected: ffc04213"));
+        assert!(!err.contains("expected: 4500291c"));
+    }
+
+    #[test]
+    fn floating_assembly_json_keeps_circular_mask_shape() {
+        let settings = AssemblyLayout {
+            layout: "floating".into(),
+            facecam: "82.5000,3.3333,15.0000,20.0000".into(),
+            gameplay: String::new(),
+            placement_mode: Some("manual".into()),
+            webcam_placement: Some("automatic".into()),
+            camera_shape: Some("rectangular".into()),
+            camera_size: Some(35.0),
+            camera_x: Some(92.0),
+            camera_y: Some(8.0),
+            caption_font: None,
+            caption_color: None,
+            caption_position: None,
+            caption_outline: None,
+            caption_shadow: None,
+            audio_gain: None,
+            audio_muted: None,
+            fade_in_ms: None,
+            fade_out_ms: None,
+            audio_track: None,
+            camera_source: None,
+            audio_source: None,
+        };
+        let spec = build_export_composition_spec(&settings);
+        assert_eq!(spec["maskShape"], "circular");
+        assert_eq!(spec["cameraShape"], "circular");
+        assert_eq!(spec["webcam"]["maskShape"], "circular");
+        assert_eq!(spec["webcam"]["hasFacecam"], true);
+        let request = json!({ "compositionSpec": spec });
+        assert_eq!(request["compositionSpec"]["maskShape"], "circular");
+        assert_eq!(request["compositionSpec"]["webcam"]["maskShape"], "circular");
+    }
+
+    #[test]
+    fn scanner_export_routes_floating_through_assembly() {
+        assert_eq!(canonical_scanner_layout("floating"), Some("floating"));
+        assert_eq!(canonical_scanner_layout("gameplay-only"), Some("gameplay"));
+        assert_eq!(canonical_scanner_layout("reaction"), None);
+        assert!(is_forbidden_generic_facecam("70,5,28,32"));
+        assert!(is_forbidden_generic_facecam("70, 5, 28, 32"));
+        assert!(!is_forbidden_generic_facecam("75,0,25,25"));
+        let worker = director_assembly_worker(Path::new("/tmp/engine"));
+        assert_eq!(worker.file_name().and_then(|name| name.to_str()), Some("desktopAssembly.ts"));
+        assert_ne!(worker.file_name().and_then(|name| name.to_str()), Some("desktopDirector.ts"));
+    }
+
+    #[test]
+    fn close_and_reopen_after_cancel_is_not_crash_recovery() {
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Cancel close").unwrap();
+        let imported = import_video(&state, &project.project_id, &source).unwrap();
+        let media_id = imported.media[0].media_id.clone();
+        let work = crate::canonical::scanner_work_dir(&root, &project.project_id, &media_id);
+        let job = work.join("jobs").join("closehash");
+        std::fs::create_dir_all(job.join("analysis-cache").join("key")).unwrap();
+        crate::atomic::write_json(
+            &work.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 0,
+                "startedAt": "2026-12-18T02:00:00.000Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &job.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 21780,
+                "startedAt": "2026-12-18T02:00:00.000Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &job.join("source-identity.json"),
+            &serde_json::json!({ "id": "closehash" }),
+        )
+        .unwrap();
+        {
+            let store = lock(&state.store);
+            let mut saved = store.load_project(&project.project_id).unwrap();
+            saved.jobs[0].state = JobState::Running;
+            store.save_project(&saved, true).unwrap();
+        }
+        shutdown_cancel_all_work(&state).unwrap();
+        let nested: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(job.join("intensive-work.marker.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nested["exitReason"], "user-cancelled");
+        drop(state);
+        let relaunched = AppState::open(
+            root.clone(),
+            Box::new(FakeEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        let ids = recover_all(&relaunched);
+        assert!(ids.is_empty(), "intentional close already settled jobs");
+        let guard = crate::guard::on_crash_safe_startup(&root, ids.len());
+        assert!(!guard.crash_recovery);
+        assert!(!guard.emergency_active);
+        if crate::guard::runtime_data_dir() != Some(root.as_path()) {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    fn write_checkpoint_fixture(
+        work: &std::path::Path,
+        media: &crate::project::MediaAsset,
+        last_completed: i64,
+        source_path: &str,
+        size_bytes: u64,
+        status: &str,
+        crash_marker: bool,
+    ) {
+        let job = work.join("jobs").join("resumehash");
+        let cache = job.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        crate::atomic::write_json(
+            &job.join("source-identity.json"),
+            &serde_json::json!({ "id": "resumehash" }),
+        )
+        .unwrap();
+        let marker = if crash_marker {
+            serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 2147000111u64,
+                "startedAt": "2026-12-18T02:25:38.840Z",
+                "kind": "analysis",
+                "cleanExit": false
+            })
+        } else {
+            serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 0,
+                "startedAt": "2026-12-18T02:25:38.840Z",
+                "kind": "analysis",
+                "cleanExit": false,
+                "exitReason": "user-cancelled"
+            })
+        };
+        crate::atomic::write_json(&job.join("intensive-work.marker.json"), &marker).unwrap();
+        crate::atomic::write_json(
+            &job.join("longform-stage.json"),
+            &serde_json::json!({
+                "status": status,
+                "lastCompletedIndex": last_completed,
+                "windowCount": 42
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &cache.join("longform-checkpoint.json"),
+            &serde_json::json!({
+                "version": "tippy.longform-checkpoint.v1",
+                "schemaVersion": 3,
+                "status": status,
+                "lastCompletedIndex": last_completed,
+                "identity": {
+                    "sourcePath": source_path,
+                    "sizeBytes": size_bytes
+                }
+            }),
+        )
+        .unwrap();
+        for index in 0..=last_completed {
+            std::fs::write(cache.join(format!("window-{index}.json")), b"{\"index\":0}").unwrap();
+        }
+        let _ = media;
+    }
+
+    fn insert_canonical_job(
+        state: &AppState,
+        project_id: &str,
+        media_id: &str,
+        job_state: JobState,
+        error: Option<&str>,
+    ) -> String {
+        let store = lock(&state.store);
+        let mut project = store.load_project(project_id).unwrap();
+        let job_id = format!("job_canonical_{}", uuid::Uuid::new_v4().simple());
+        project.jobs.push(Job {
+            job_id: job_id.clone(),
+            project_id: project_id.into(),
+            job_type: "canonical_vod_job".into(),
+            agent: "vod_intelligence".into(),
+            state: job_state,
+            progress: 0.45,
+            dependencies: vec![],
+            created_at: crate::project::now_iso(),
+            started_at: Some(crate::project::now_iso()),
+            completed_at: Some(crate::project::now_iso()),
+            error: error.map(|value| value.into()),
+            media_id: media_id.into(),
+            message: if job_state == JobState::Failed {
+                "Failed".into()
+            } else {
+                "Cancelled".into()
+            },
+            subject_id: String::new(),
+            explanation: "Running canonical VOD intelligence on your recording.".into(),
+        });
+        store.save_project(&project, true).unwrap();
+        job_id
+    }
+
+    fn prepared_canonical_project() -> (PathBuf, AppState, String, crate::project::MediaAsset) {
+        crate::guard::record_telemetry_ok();
+        let (root, state) = state();
+        let source = root.join("clip.mp4");
+        std::fs::write(&source, b"bytes").unwrap();
+        let project = create_project(&state, "Resume").unwrap();
+        let imported = import_video(&state, &project.project_id, &source).unwrap();
+        run_pending(&state, &project.project_id, &mut |_, _| {}).unwrap();
+        let media = open_project(&state, &project.project_id)
+            .unwrap()
+            .media[0]
+            .clone();
+        let _ = imported;
+        (root, state, project.project_id, media)
+    }
+
+    #[test]
+    fn failed_canonical_job_with_checkpoint_resumes_same_job() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "cancelled",
+            false,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("canonical session blocked"),
+        );
+        let find_ai = start_media_analysis(&state, &project_id, &media.media_id).unwrap_err();
+        assert!(find_ai.to_string().contains("will not restart"));
+        let resumed = resume_job(&state, &project_id, &job_id).unwrap();
+        let job = resumed.jobs.iter().find(|job| job.job_id == job_id).unwrap();
+        assert_eq!(job.job_id, job_id);
+        assert_eq!(job.state, JobState::Queued);
+        assert!((job.progress - 0.45).abs() < f64::EPSILON);
+        assert!(work
+            .join("jobs")
+            .join("resumehash")
+            .join("analysis-cache")
+            .join("key")
+            .join("window-7.json")
+            .is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancelled_and_crash_checkpoints_resume_after_guard_allows() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "running",
+            true,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Cancelled,
+            None,
+        );
+        let resumed = resume_job(&state, &project_id, &job_id).unwrap();
+        assert_eq!(
+            resumed
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .state,
+            JobState::Queued
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn missing_or_corrupt_checkpoint_refuses_resume_without_restart() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        std::fs::create_dir_all(work.join("jobs").join("resumehash")).unwrap();
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("provider failed"),
+        );
+        let missing = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(missing.to_string().contains("will not restart"));
+        let cache = work
+            .join("jobs")
+            .join("resumehash")
+            .join("analysis-cache")
+            .join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("longform-checkpoint.json"), b"{not-json").unwrap();
+        let corrupt = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(corrupt.to_string().to_lowercase().contains("unreadable")
+            || corrupt.to_string().contains("will not restart"));
+        let still = open_project(&state, &project_id).unwrap();
+        assert_eq!(
+            still.jobs.iter().find(|job| job.job_id == job_id).unwrap().state,
+            JobState::Failed
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recording_identity_mismatch_refuses_resume() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            r"E:\other\foreign.mp4",
+            media.source_bytes,
+            "cancelled",
+            false,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("failed"),
+        );
+        let err = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(err.to_string().contains("different recording"));
+        let start = start_media_analysis(&state, &project_id, &media.media_id).unwrap_err();
+        assert!(start.to_string().contains("will not restart"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn guard_crash_lock_refuses_resume_until_safe_mode() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "cancelled",
+            true,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Failed,
+            Some("crash"),
+        );
+        let crashed = crate::guard::on_crash_safe_startup(&root, 1);
+        assert!(crashed.crash_recovery);
+        let err = resume_job(&state, &project_id, &job_id).unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("guard")
+                || err.to_string().to_lowercase().contains("crash")
+                || err.to_string().to_lowercase().contains("emergency")
+        );
+        crate::guard::resume_safe_mode(&root).unwrap();
+        crate::guard::record_telemetry_ok();
+        let resumed = resume_job(&state, &project_id, &job_id).unwrap();
+        assert_eq!(
+            resumed
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .state,
+            JobState::Queued
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn computer_restart_settles_running_job_and_keeps_checkpoint_resume() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let work = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id);
+        write_checkpoint_fixture(
+            &work,
+            &media,
+            7,
+            &media.original_path,
+            media.source_bytes,
+            "running",
+            true,
+        );
+        let job_id = insert_canonical_job(
+            &state,
+            &project_id,
+            &media.media_id,
+            JobState::Running,
+            None,
+        );
+        drop(state);
+        let relaunched = AppState::open(
+            root.clone(),
+            Box::new(FakeEngine),
+            Box::new(scripted_speech()),
+        )
+        .unwrap();
+        let ids = recover_all(&relaunched);
+        assert!(ids.iter().any(|id| id == &project_id));
+        let settled = open_project(&relaunched, &project_id).unwrap();
+        assert_eq!(
+            settled
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        crate::guard::record_telemetry_ok();
+        let resumed = resume_job(&relaunched, &project_id, &job_id).unwrap();
+        assert_eq!(
+            resumed
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .unwrap()
+                .job_id,
+            job_id
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

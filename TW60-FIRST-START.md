@@ -1,0 +1,9 @@
+﻿# TW60 first start
+
+P0-WV1 imported the verified 15,855,345,589 byte source with commit_gate=ok. The only jobs were probe_media and create_thumbnail. Automatic discovery stayed deferred under streaming_safe. The user requested explicit analysis. In 2e5cb9f, service.rs start_media_analysis called refuse_if_job_restart_forbidden at line 367 before enqueue. Its >=8,000,000,000 byte restart condition rejected the initial request. Without a separate manual path, the later automatic duration gate would also defer long discovery and oversized resume would remain prohibited.
+
+This candidate keeps automatic discovery, retry, resume, recovery, full proxy, Guard and containment rules intact. A large first analysis requires an explicit launch binding after operator verification of the authorized SHA-256. The binding is project ID, media ID, original absolute path, byte count and UTC last-write Unix milliseconds separated by pipes. It is not a cryptographic verification by the executable. Do not supply it without rehashing the exact approved import. This session is bounded at 15,855,345,589 bytes and 3,605,712 ms. Unbound launches fail closed.
+
+Require a completed probe and thumbnail, no previous analysis, no existing scanner output, no conflicting active work, canonical authorization, matching engine, fresh Normal telemetry, at least 8 GiB available RAM, physical and commit below 70 percent and the existing file plus 8 GB commit reserve. Check again at dispatch. The process-local job tag prevents dispatch on a subsequent launch. Sidecar Guard admission and native suspended-child containment remain mandatory. One explicit request only. On refusal or failure stop and preserve evidence. No automatic retry or new project to evade refusal.
+
+Keep the accepted P0-WV1 binary and E:\TPG3 untouched. This branch includes no provider optimization. PERF-001 OPEN. Release CRITICAL NO-GO.

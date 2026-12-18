@@ -99,15 +99,23 @@ pub fn plan_import_canonical() -> Vec<TaskNode> {
 }
 
 /// Bounded preview window (not full-length proxy). Default window length is applied in the job handler.
-pub const PREVIEW_WINDOW_MS: u64 = 120_000;
+/// On-demand bounded preview length. Kept short so stream-copy prepares stay
+/// in the low-second range (DF-87); was 120_000 when every window re-encoded.
+pub const PREVIEW_WINDOW_MS: u64 = 30_000;
 
 pub fn plan_preview_window_on_demand() -> Vec<TaskNode> {
-    vec![node(
-        "preview_window",
-        "create_preview_window",
-        "media_analyst",
-        vec![],
-    )]
+    plan_preview_window_on_demand_at(0)
+}
+
+/// On-demand bounded preview; `subject_id` carries the aligned window start (ms).
+pub fn plan_preview_window_on_demand_at(start_ms: u64) -> Vec<TaskNode> {
+    vec![TaskNode {
+        key: "preview_window".into(),
+        action_id: "create_preview_window".into(),
+        agent: "media_analyst".into(),
+        depends_on: Vec::new(),
+        subject_id: crate::preview_window_cache::subject_id_for_start(start_ms),
+    }]
 }
 
 pub fn plan_has_scout(plan: &[TaskNode]) -> bool {
@@ -559,6 +567,93 @@ pub fn cancel_all_inflight_jobs(projects: &mut [Project]) -> usize {
     count
 }
 
+fn job_message_forbids_import_restart(message: &str, error: &Option<String>) -> bool {
+    let mut text = message.to_ascii_lowercase();
+    if let Some(err) = error {
+        text.push(' ');
+        text.push_str(&err.to_ascii_lowercase());
+    }
+    text.contains("do not retry")
+        || text.contains("forbidden oversized")
+        || text.contains("too large to retry")
+        || text.contains("too large to resume")
+        || text.contains("will not reopen or process")
+}
+
+fn media_import_restart_forbidden(project: &Project, media_id: &str) -> bool {
+    if project.jobs.iter().any(|job| {
+        job.media_id == media_id && job_message_forbids_import_restart(&job.message, &job.error)
+    }) {
+        return true;
+    }
+    let Some(media) = project.media.iter().find(|item| item.media_id == media_id) else {
+        return false;
+    };
+    let bytes = if media.source_bytes > 0 {
+        media.source_bytes
+    } else {
+        std::fs::metadata(&media.original_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    };
+    bytes >= crate::resources::HEAVY_MEDIA_BYTES
+}
+
+/// Re-queue benign cancelled/failed `probe_media` when metadata never landed.
+/// Prevents a zero-duration assembly from looking like an empty playable timeline.
+pub fn repair_cancelled_media_import(project: &mut Project) -> bool {
+    let mut changed = false;
+    let media_ids: Vec<String> = project.media.iter().map(|item| item.media_id.clone()).collect();
+    for media_id in media_ids {
+        let probe_missing = project
+            .media
+            .iter()
+            .find(|item| item.media_id == media_id)
+            .is_some_and(|media| media.probe.is_none());
+        if !probe_missing || media_import_restart_forbidden(project, &media_id) {
+            continue;
+        }
+        let probe_in_flight = project.jobs.iter().any(|job| {
+            job.media_id == media_id
+                && job.job_type == "probe_media"
+                && !job.state.is_terminal()
+        });
+        if probe_in_flight {
+            continue;
+        }
+        let Some(probe_index) = project.jobs.iter().rposition(|job| {
+            job.media_id == media_id
+                && job.job_type == "probe_media"
+                && matches!(job.state, JobState::Cancelled | JobState::Failed)
+                && !job_message_forbids_import_restart(&job.message, &job.error)
+        }) else {
+            continue;
+        };
+        if crate::team::mark_retried(&mut project.jobs[probe_index]) {
+            changed = true;
+        }
+        for job in project.jobs.iter_mut() {
+            if job.media_id != media_id || job.job_type != "create_thumbnail" {
+                continue;
+            }
+            if !matches!(job.state, JobState::Cancelled | JobState::Failed) {
+                continue;
+            }
+            if job_message_forbids_import_restart(&job.message, &job.error) {
+                continue;
+            }
+            if crate::team::mark_retried(job) {
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        refresh_dependency_states(&mut project.jobs);
+        project.touch();
+    }
+    changed
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CostEntry {
@@ -921,6 +1016,24 @@ mod tests {
         assert_ne!(job.state, JobState::Failed);
         assert!(job.error.as_deref().unwrap_or("").is_empty());
         assert_eq!(job.state, JobState::Queued);
+        assert_eq!(job.subject_id, "0");
+    }
+
+    #[test]
+    fn enqueue_preview_window_at_carries_start_subject() {
+        let mut project = Project::create("Preview", "owner_1");
+        Orchestrator.enqueue(
+            &mut project,
+            "media_1",
+            &plan_preview_window_on_demand_at(180_476),
+        );
+        let job = project
+            .jobs
+            .iter()
+            .find(|job| job.job_type == "create_preview_window")
+            .expect("preview window job");
+        assert_eq!(job.subject_id, "180476");
+        assert_eq!(job.state, JobState::Queued);
     }
 
     #[test]
@@ -970,6 +1083,106 @@ mod tests {
             .find(|job| job.job_type == "extract_audio")
             .unwrap();
         assert_ne!(audio.state, JobState::Paused);
+    }
+
+    #[test]
+    fn cancelled_probe_requeues_on_repair_without_playable_clips() {
+        let mut project = Project::create("Probe cancel", "owner_1");
+        let media_id = "media_1".to_string();
+        project.media.push(crate::project::MediaAsset {
+            media_id: media_id.clone(),
+            original_path: "/tmp/clip.mp4".into(),
+            file_name: "clip.mp4".into(),
+            proxy_path: None,
+            audio_path: None,
+            thumbnail_path: None,
+            preview_path: None,
+            preview_window_start_ms: 0,
+            preview_windows: Vec::new(),
+            waveform: Vec::new(),
+            probe: None,
+            imported_at: now_iso(),
+            source_bytes: 120,
+            scenes: Vec::new(),
+            silences: Vec::new(),
+            webcam_geometry: None,
+        });
+        project.sequences.push(crate::project::Sequence {
+            sequence_id: new_id("seq"),
+            name: "Assembly".into(),
+            clips: vec![crate::project::SequenceClip {
+                media_id: media_id.clone(),
+                start_ms: 0,
+                end_ms: 0,
+            }],
+            moment_id: String::new(),
+            variation: String::new(),
+            aspect_ratio: String::new(),
+            caption_theme: String::new(),
+            export_preset: String::new(),
+            captions: Vec::new(),
+            changes: Vec::new(),
+            preview_path: None,
+            source_start_ms: 0,
+            source_end_ms: 0,
+            editor: crate::editor::seed_assembly(&media_id, 0),
+            assembly_layout: None,
+        });
+        let probe_job_id = new_id("job");
+        project.jobs.push(Job {
+            job_id: probe_job_id.clone(),
+            project_id: project.project_id.clone(),
+            job_type: "probe_media".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Cancelled,
+            progress: 0.2,
+            dependencies: Vec::new(),
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: Some(now_iso()),
+            error: None,
+            media_id: media_id.clone(),
+            message: "Cancelled — Tippy closed.".into(),
+            subject_id: String::new(),
+            explanation: String::new(),
+        });
+        let thumb_job_id = new_id("job");
+        project.jobs.push(Job {
+            job_id: thumb_job_id,
+            project_id: project.project_id.clone(),
+            job_type: "create_thumbnail".into(),
+            agent: "media_analyst".into(),
+            state: JobState::Cancelled,
+            progress: 0.0,
+            dependencies: vec![probe_job_id.clone()],
+            created_at: now_iso(),
+            started_at: None,
+            completed_at: Some(now_iso()),
+            error: None,
+            media_id: media_id.clone(),
+            message: "Cancelled — Tippy closed.".into(),
+            subject_id: String::new(),
+            explanation: String::new(),
+        });
+        assert!(project.media[0].probe.is_none());
+        assert!(project.sequences[0]
+            .editor
+            .clips
+            .iter()
+            .all(|clip| clip.source_out_ms == 0));
+        assert!(repair_cancelled_media_import(&mut project));
+        let probe = project
+            .jobs
+            .iter()
+            .find(|job| job.job_id == probe_job_id)
+            .expect("probe job");
+        assert_eq!(probe.state, JobState::Retrying);
+        assert!(project.media[0].probe.is_none());
+        assert!(project.sequences[0]
+            .editor
+            .clips
+            .iter()
+            .all(|clip| clip.source_out_ms == 0));
     }
 
     #[test]

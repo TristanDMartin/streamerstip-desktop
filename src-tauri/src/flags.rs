@@ -38,13 +38,7 @@ impl Default for FeatureFlags {
 }
 
 pub fn resolved_streamerstip_react_root(flags: &FeatureFlags) -> Option<String> {
-    crate::sidecar::streamerstip_react_root_from_env().or_else(|| {
-            flags
-                .streamerstip_react_root
-                .as_ref()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        })
+    crate::engine_pin::resolve_from_flags(flags).loaded_root
 }
 
 pub fn load_or_create(path: &Path) -> DesktopResult<FeatureFlags> {

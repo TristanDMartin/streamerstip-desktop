@@ -1,6 +1,7 @@
 import { TippyGuardPanel } from "../components/TippyGuardPanel";
 import { BUILD_INFO } from "../lib/buildInfo";
 import type { TippyGuardSnapshot, ResourceProfile } from "../lib/tippyGuard";
+import { normalizeLegacyDeviceLabel } from "../lib/localDeviceLabel";
 import type { AppMeta } from "../types";
 
 function formatBuildDate(value: string): string {
@@ -100,10 +101,30 @@ export function SettingsView({
               <dt>Build</dt>
               <dd className="mono">{BUILD_INFO.commit}</dd>
             </div>
+            <div data-testid="about-data-dir">
+              <dt>Data folder</dt>
+              <dd className="mono">{meta?.dataDir ?? "Unresolved"}</dd>
+            </div>
+            <div data-testid="about-engine-root">
+              <dt>Engine root</dt>
+              <dd className="mono">
+                {meta?.streamerstipReactRoot ??
+                  meta?.engineIdentity?.loadedRoot ??
+                  "Unresolved"}
+              </dd>
+            </div>
+            <div data-testid="about-engine-sha">
+              <dt>Engine pin</dt>
+              <dd className="mono">
+                {meta?.engineIdentity
+                  ? `${meta.engineIdentity.matches ? "match" : "mismatch"} · ${meta.engineIdentity.actualSha?.slice(0, 8) ?? "none"}`
+                  : "Unresolved"}
+              </dd>
+            </div>
           </dl>
           <p className="lede">
-            Preview builds show the abbreviated git commit so you can confirm which
-            Tippy Studio build is running on this PC.
+            Confirm build commit, data folder, and engine pin match the expected
+            founder acceptance identity before long recordings.
           </p>
         </article>
         <article className="panel home-widget">
@@ -112,17 +133,23 @@ export function SettingsView({
             <div>
               <dt>Account</dt>
               <dd>
-                {!meta?.account.label?.trim() ||
-                /identity contract|waiting for the shared/i.test(
-                  meta.account.label,
-                )
-                  ? "Signed in on this PC"
-                  : meta.account.label}
+                {normalizeLegacyDeviceLabel(
+                  meta?.account.label ?? "",
+                  meta?.hostPlatform,
+                )}
               </dd>
             </div>
             <div>
               <dt>Media engine</dt>
               <dd>{meta?.engine.ready ? "Ready" : "Unavailable"}</dd>
+            </div>
+            <div data-testid="engine-identity">
+              <dt>Director engine</dt>
+              <dd className="mono">
+                {meta?.engineIdentity
+                  ? `${meta.engineIdentity.matches ? "pin match" : "SHA mismatch"} · expected ${meta.engineIdentity.expectedSha.slice(0, 8)} · actual ${meta.engineIdentity.actualSha?.slice(0, 8) ?? "none"} · ${meta.engineIdentity.source}`
+                  : "Unresolved"}
+              </dd>
             </div>
           </dl>
           <p className="lede">

@@ -28,6 +28,8 @@ import {
   startMediaAnalysis,
   undoShortChange,
 } from "./api";
+import { defaultAssemblyLayout } from "./lib/exportCompositionSpec";
+import { isCanonicalCheckpointJob } from "./lib/longformCancelResume";
 import { findProjectIdForSource, isVideoFile } from "./lib/library";
 import { EmergencyPausePopup } from "./components/EmergencyPausePopup";
 import { TippyActivityCenter } from "./components/TippyActivityCenter";
@@ -65,6 +67,11 @@ import {
   readLastProjectId,
   writeLastProjectId,
 } from "./lib/lastProject";
+import { parseT1OpenProjectId } from "./lib/t1Automation";
+import {
+  normalizeLegacyDeviceLabel,
+  savedOnDeviceLabel,
+} from "./lib/localDeviceLabel";
 import { useTippyGuard } from "./lib/useTippyGuard";
 import { CaptureView } from "./views/CaptureView";
 import { EditClipView } from "./views/EditClipView";
@@ -432,6 +439,28 @@ export function App() {
 
   useEffect(() => {
     if (!meta?.t1Automation) return;
+    let unlistenOpen: (() => void) | undefined;
+    void listen<string>("tippy://t1/open-project", (event) => {
+      const projectId = parseT1OpenProjectId(String(event.payload ?? ""));
+      if (!projectId) return;
+      setError(null);
+      void openProject(projectId)
+        .then((opened) => {
+          setProject(opened);
+          writeLastProjectId(opened.projectId);
+          setRoute({ name: "home" });
+        })
+        .catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : String(err));
+        });
+    }).then((fn) => {
+      unlistenOpen = fn;
+    });
+    return () => unlistenOpen?.();
+  }, [meta?.t1Automation]);
+
+  useEffect(() => {
+    if (!meta?.t1Automation) return;
     setNavCollapsed(false);
     localStorage.setItem("tippy-nav-collapsed", "0");
     localStorage.setItem(ONBOARDING_KEY, "1");
@@ -562,12 +591,10 @@ export function App() {
     setSeek({ ms, token: Date.now() });
   }
 
+  const hostPlatform = meta?.hostPlatform;
   const rawAccountLabel = meta?.account.label?.trim() ?? "";
-  const accountLabel =
-    !rawAccountLabel ||
-    /identity contract|waiting for the shared/i.test(rawAccountLabel)
-      ? "Signed in on this PC"
-      : rawAccountLabel;
+  const accountLabel = normalizeLegacyDeviceLabel(rawAccountLabel, hostPlatform);
+  const savedOnLabel = savedOnDeviceLabel(hostPlatform);
 
   const projectTitle = project?.name ?? null;
   const showProjectHeader =
@@ -605,7 +632,7 @@ export function App() {
           {showProjectHeader ? (
             <div className="topbar-project">
               <strong>{projectTitle}</strong>
-              <span>Saved on this PC</span>
+              <span>{savedOnLabel}</span>
             </div>
           ) : showStudioWorkspace ? (
             <div className="topbar-project topbar-project-idle">
@@ -645,24 +672,11 @@ export function App() {
                   className="ghost"
                   title="Export"
                   onClick={() => {
-                    void exportAssembly(project.projectId, "horizontal", {
-                      layout: "full",
-                      facecam: "",
-                      gameplay: "",
-                      cameraSize: 31,
-                      cameraX: 92,
-                      cameraY: 8,
-                      captionFont: "Arial",
-                      captionColor: "#ffffff",
-                      captionPosition: "bottom",
-                      captionOutline: 3,
-                      captionShadow: 0,
-                      audioGain: 100,
-                      audioMuted: false,
-                      fadeInMs: 0,
-                      fadeOutMs: 0,
-                      audioTrack: 0,
-                    }).catch((err: unknown) => setError(String(err)));
+                    void exportAssembly(
+                      project.projectId,
+                      "horizontal",
+                      defaultAssemblyLayout(),
+                    ).catch((err: unknown) => setError(String(err)));
                   }}
                 >
                   Export
@@ -744,15 +758,17 @@ export function App() {
               const target = item.target;
               const active =
                 (item.id === "overview" && (route.name === "home" || route.name === "edit-clip")) ||
-                (item.id === "projects" && (route.name === "projects" || route.name === "project")) ||
+                (item.id === "recordings" &&
+                  route.name === "library" &&
+                  route.filter === "recordings") ||
                 (item.id === "capture" && route.name === "capture") ||
                 (item.id === "ai-highlights" && route.name === "highlights") ||
-                (item.id === "planner" && route.name === "planner") ||
-                (item.id === "review" && route.name === "review") ||
-                (item.id === "tippy-ai" && route.name === "tippy") ||
-                (target.kind === "library" &&
+                (target.kind === "placeholder" &&
+                  route.name === "placeholder" &&
+                  route.id === target.id) ||
+                (item.id === "library" &&
                   route.name === "library" &&
-                  route.filter === libraryFilterFromNav(target.filter));
+                  route.filter === "all");
               return (
                 <button
                   key={item.id}
@@ -775,6 +791,9 @@ export function App() {
                         filter: libraryFilterFromNav(target.filter),
                       });
                     }
+                    if (target.kind === "placeholder") {
+                      setRoute({ name: "placeholder", id: target.id });
+                    }
                   }}
                 >
                   <Icon />
@@ -793,6 +812,39 @@ export function App() {
               emergency={tippyGuard.emergency}
               onViewProgress={(projectId) => void openProcessingProject(projectId, "processing")}
               onOpenProject={(projectId) => void handleOpen(projectId)}
+              onResumeAnalysis={(projectId) => {
+                void (async () => {
+                  if (resumeInFlight.current) return;
+                  resumeInFlight.current = true;
+                  try {
+                    const opened =
+                      project?.projectId === projectId
+                        ? project
+                        : await openProject(projectId);
+                    setProject(opened);
+                    const cancelled = opened.jobs.find((job) =>
+                      isCanonicalCheckpointJob(job),
+                    );
+                    if (!cancelled) {
+                      setRoute({ name: "home" });
+                      return;
+                    }
+                    const next = await resumeJob(opened.projectId, cancelled.jobId);
+                    setProject(next);
+                    setRoute({
+                      name: "new-project",
+                      phase: "processing",
+                      projectId: opened.projectId,
+                    });
+                    await refreshWorkspace();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err));
+                    setRoute({ name: "home" });
+                  } finally {
+                    resumeInFlight.current = false;
+                  }
+                })();
+              }}
               onOpenQueue={() => setRoute({ name: "new-project", phase: "queue" })}
               onOpenGuard={() => setRoute({ name: "settings" })}
               onAskTippy={() => setRoute({ name: "tippy" })}
@@ -894,9 +946,11 @@ export function App() {
               project={project}
               projects={projects}
               previewOrigin={meta?.previewOrigin ?? ""}
+              dataDir={meta?.dataDir ?? ""}
+              engineIdentity={meta?.engineIdentity ?? null}
               onOpen={(id) => void handleOpen(id)}
               onEdit={handleEdit}
-              onRequestPreviewWindow={async (mediaId, startMs) => {
+              onRequestPreviewWindow={async (mediaId, startMs, prefetch) => {
                 if (!project) return;
                 setError(null);
                 try {
@@ -904,6 +958,7 @@ export function App() {
                     project.projectId,
                     mediaId,
                     startMs,
+                    prefetch,
                   );
                   setProject(next);
                   await refreshWorkspace();
@@ -942,13 +997,48 @@ export function App() {
                     }
                   : undefined
               }
+              onResumeAnalysis={
+                project
+                  ? async () => {
+                      if (resumeInFlight.current) return;
+                      resumeInFlight.current = true;
+                      try {
+                        const cancelled = project.jobs.find((job) =>
+                          isCanonicalCheckpointJob(job),
+                        );
+                        if (!cancelled) {
+                          throw new Error("No analysis checkpoint to resume.");
+                        }
+                        const next = await resumeJob(
+                          project.projectId,
+                          cancelled.jobId,
+                        );
+                        setProject(next);
+                        setRoute({
+                          name: "new-project",
+                          phase: "processing",
+                          projectId: project.projectId,
+                        });
+                        await refreshWorkspace();
+                      } finally {
+                        resumeInFlight.current = false;
+                      }
+                    }
+                  : undefined
+              }
               onExportAssembly={async (orientation, settings, previewOnly) => {
                 if (!project) {
-                  return;
+                  throw new Error("Open a project before generating.");
                 }
-                await exportAssembly(project.projectId, orientation, settings, previewOnly);
+                const next = await exportAssembly(
+                  project.projectId,
+                  orientation,
+                  settings,
+                  previewOnly,
+                );
                 await refreshOpenProject(project.projectId);
                 await refreshWorkspace();
+                return next;
               }}
               onImport={project ? handleImport : undefined}
               onBrowseFiles={() => handleNewProject("import")}
@@ -1012,9 +1102,13 @@ export function App() {
                 resumeInFlight.current = true;
                 try {
                   const paused = project.jobs.filter((job) => job.state === "paused");
-                  if (paused.length === 0) return;
-                  // Resume the first paused job only; pipeline deps unlock the rest.
-                  const next = await resumeJob(project.projectId, paused[0].jobId);
+                  const cancelledCanonical = project.jobs.filter((job) =>
+                    isCanonicalCheckpointJob(job),
+                  );
+                  const target = paused[0] ?? cancelledCanonical[0];
+                  if (!target) return;
+                  // Resume one job only; pipeline deps unlock the rest. Same job id (no duplicate).
+                  const next = await resumeJob(project.projectId, target.jobId);
                   setProject(next);
                   setRoute({
                     name: "new-project",
@@ -1074,6 +1168,7 @@ export function App() {
                 "FFmpeg was not found. Install the apt package `ffmpeg`."
               }
               previewOrigin={meta?.previewOrigin ?? ""}
+              engineIdentity={meta?.engineIdentity ?? null}
               seekToken={seek?.token ?? 0}
               seekMs={seek?.ms ?? null}
               onSeek={requestSeek}
@@ -1089,7 +1184,7 @@ export function App() {
                   setError(err instanceof Error ? err.message : String(err));
                 }
               }}
-              onRequestPreviewWindow={async (mediaId, startMs) => {
+              onRequestPreviewWindow={async (mediaId, startMs, prefetch) => {
                 if (!project) return;
                 setError(null);
                 try {
@@ -1097,6 +1192,7 @@ export function App() {
                     project.projectId,
                     mediaId,
                     startMs,
+                    prefetch,
                   );
                   setProject(next);
                   await refreshWorkspace();
@@ -1160,9 +1256,15 @@ export function App() {
               onExportShort={handleExportShort}
               onEdit={handleEdit}
               onExportAssembly={async (orientation, settings, previewOnly) => {
-                await exportAssembly(project.projectId, orientation, settings, previewOnly);
+                const next = await exportAssembly(
+                  project.projectId,
+                  orientation,
+                  settings,
+                  previewOnly,
+                );
                 await refreshOpenProject(project.projectId);
                 await refreshWorkspace();
+                return next;
               }}
             />
           ) : null}

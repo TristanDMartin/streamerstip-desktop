@@ -126,7 +126,9 @@ describe("NewProjectView media-only completion", () => {
     );
     expect(screen.getByRole("heading", { name: "Your recording is imported!" })).toBeTruthy();
     expect(
-      screen.getByText("Your recording is ready to edit. Start AI analysis whenever you're ready."),
+      screen.getByText(
+        "Your recording is imported. Confirm playback on Home, then start AI analysis when you are ready.",
+      ),
     ).toBeTruthy();
     expect(screen.getByText("Original recording preserved")).toBeTruthy();
     expect(screen.getByText("AI analysis not started")).toBeTruthy();

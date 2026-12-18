@@ -1,4 +1,5 @@
 import { EditorBoard } from "../components/EditorBoard";
+import { StudioStartupErrorBoundary } from "../components/StudioStartupRecovery";
 import { TippyMascot } from "../components/TippyMascot";
 import {
   IconCapture,
@@ -7,22 +8,25 @@ import {
   IconSparkles,
   IconUpload,
 } from "../components/Icons";
-import type { AssemblyLayout, Project, ProjectCard, TimelineEdit } from "../types";
+import type { AssemblyLayout, EngineIdentity, Project, ProjectCard, TimelineEdit } from "../types";
 
 interface EditClipViewProps {
   project: Project | null;
   projects: ProjectCard[];
   previewOrigin: string;
+  dataDir?: string;
+  engineIdentity?: EngineIdentity | null;
   onOpen: (projectId: string) => void;
   onEdit: (edit: TimelineEdit) => Promise<void>;
-  onRequestPreviewWindow?: (mediaId: string, startMs?: number) => Promise<void>;
+  onRequestPreviewWindow?: (mediaId: string, startMs?: number, prefetch?: boolean) => Promise<void>;
   onRequestPlaybackProxy?: (mediaId: string) => Promise<void>;
   onFindAiHighlights?: () => Promise<void>;
+  onResumeAnalysis?: () => Promise<void>;
   onExportAssembly: (
     orientation: "horizontal" | "vertical",
     settings: AssemblyLayout,
     previewOnly?: boolean,
-  ) => Promise<void>;
+  ) => Promise<Project>;
   onImport?: () => Promise<void>;
   onBrowseFiles?: () => void;
   onConnectObs?: () => void;
@@ -75,10 +79,13 @@ const RAIL_TOOLS = [
 export function EditClipView({
   project,
   previewOrigin,
+  dataDir = "",
+  engineIdentity = null,
   onEdit,
   onRequestPreviewWindow,
   onRequestPlaybackProxy,
   onFindAiHighlights,
+  onResumeAnalysis,
   onExportAssembly,
   onBrowseFiles,
   onConnectObs,
@@ -86,17 +93,22 @@ export function EditClipView({
   return (
     <section className="workspace edit-clip-view edit-clip-fidelity" data-testid="edit-clip-view">
       {project ? (
-        <EditorBoard
-          key={project.projectId}
-          project={project}
-          previewOrigin={previewOrigin}
-          onEdit={onEdit}
-          onRequestPreviewWindow={onRequestPreviewWindow}
-          onRequestPlaybackProxy={onRequestPlaybackProxy}
-          onFindAiHighlights={onFindAiHighlights}
-          onExportAssembly={onExportAssembly}
-          studio
-        />
+        <StudioStartupErrorBoundary scope="editor">
+          <EditorBoard
+            key={project.projectId}
+            project={project}
+            previewOrigin={previewOrigin}
+            dataDir={dataDir}
+            onEdit={onEdit}
+            onRequestPreviewWindow={onRequestPreviewWindow}
+            onRequestPlaybackProxy={onRequestPlaybackProxy}
+            onFindAiHighlights={onFindAiHighlights}
+            onResumeAnalysis={onResumeAnalysis}
+            onExportAssembly={onExportAssembly}
+            engineIdentity={engineIdentity}
+            studio
+          />
+        </StudioStartupErrorBoundary>
       ) : (
         <EmptyStudioBoard onBrowseFiles={onBrowseFiles} onConnectObs={onConnectObs} />
       )}

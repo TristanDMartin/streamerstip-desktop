@@ -36,3 +36,11 @@ Unsigned Mac / Windows / Linux packages exist as a workflow (PR 7). Apple/Window
 - `desktopAutoReframe` is false; face tracking is refused under Local First.
 
 The Windows integration workstation has Rust/Cargo 1.100.1, MSVC 14.44.35207 and Windows SDK 10.0.26100.0. Native Tauri debug build and launch passed. Explorer drag-and-drop and theme switching passed on synthetic media. Real gameplay acceptance remains open.
+
+## 2026-12-14 Windows PR #39
+
+PERF-001 OPEN. Five-minute full-file preparation took 20.715 s against ~1.6 s prior baseline. Bounded preview transitions and eviction unverified. Frozen PR #39 requests session authorization before watchdog telemetry exists. Offline fix awaits separate runtime validation. Release CRITICAL NO-GO.
+
+## Windows PG2 2026-12-14
+
+PERF-001 OPEN. The frozen engine uses an invalid Whisper token field. Ordinary checkpoint continuation skips the failed provider stages. The separate correction needs native validation. Release CRITICAL NO-GO.

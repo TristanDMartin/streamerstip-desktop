@@ -294,7 +294,48 @@ fn terminate_pid_tree(pid: u32) {
     }
 }
 
+static EXPLICIT_CANONICAL_RESUME: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn mark_explicit_canonical_resume() {
+    EXPLICIT_CANONICAL_RESUME.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn take_explicit_canonical_resume() -> bool {
+    EXPLICIT_CANONICAL_RESUME.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(crate) fn kill_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+}
+
 pub fn start(program: &str, args: &[String]) -> Result<String, String> {
+    start_checked(program, args, None, false)
+}
+
+/// User-clicked Resume Analysis. Engine crash markers still require this
+/// explicit authorization; first Find AI must not set it.
+pub fn start_explicit_resume(program: &str, args: &[String]) -> Result<String, String> {
+    start_checked(program, args, None, true)
+}
+
+pub(crate) fn start_recovery(args: &[String], job_id: &str) -> Result<String, String> {
+    if !crate::guard::is_canonical_session_authorized() || args.get(2).map(String::as_str) != Some("job") {
+        return Err("Unauthorized recovery".into());
+    }
+    start_checked("node", args, Some(job_id), true)
+}
+
+fn start_checked(
+    program: &str,
+    args: &[String],
+    recovery: Option<&str>,
+    manual_resume: bool,
+) -> Result<String, String> {
     validate(program, args)?;
     let scanner = if args.get(2).map(String::as_str) == Some("job") {
         let options = parse_job_options(&args[3..])?;
@@ -312,13 +353,28 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     let admit_kind = sidecar_admit_kind(args.get(2).map(String::as_str));
     crate::guard::admit_media_spawn(admit_kind).map_err(|err| format!("guard_refused:{err}"))?;
     let mut command = Command::new(program);
+    if let Some(id) = recovery {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let runner = exe.with_file_name("recover-longform.mjs");
+        let code = std::fs::read(&runner).map_err(|e| e.to_string())?;
+        if code.as_slice() != include_bytes!("../../scripts/windows/recover-longform.mjs") {
+            return Err("Recovery module does not match this build".into());
+        }
+        command.arg(&args[0]).arg(runner).arg(id).args(&args[1..]);
+    } else {
+        command.args(args);
+    }
     command
-        .args(args)
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if manual_resume {
+        command.env("TIPPY_MANUAL_INTENSIVE_RESUME", "1");
+    } else {
+        command.env_remove("TIPPY_MANUAL_INTENSIVE_RESUME");
+    }
     // Windows: hidden + suspended so containment is verified before the worker runs.
     crate::win_cmd::apply_create_no_window_suspended(&mut command);
     let mut child = command.spawn().map_err(|_| "sidecar_failed".to_string())?;
@@ -344,6 +400,21 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     let update = Arc::clone(&progress);
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(event) = crate::longform_progress::parse_longform_progress_line(&line) {
+                let vis = crate::longform_progress::visibility_from_longform_event(&event);
+                if let Ok(mut current) = update.lock() {
+                    *current = vis.stage.clone().or_else(|| Some(line.chars().take(500).collect()));
+                }
+                crate::guard::update_processing_visibility(
+                    vis.provider,
+                    vis.stage,
+                    vis.windows_completed,
+                    vis.windows_total,
+                    vis.checkpoint,
+                    None,
+                );
+                continue;
+            }
             if let Some(stage) = line.strip_prefix("progress ") {
                 let trimmed: String = stage.chars().take(500).collect();
                 if let Ok(mut current) = update.lock() {
@@ -393,10 +464,207 @@ pub fn start(program: &str, args: &[String]) -> Result<String, String> {
     Ok(id)
 }
 
+/// Resolve scanner-work (--out) and nested jobs/<hash>/ folders that may hold
+/// intensive markers / longform checkpoints. Must match engine
+/// `resolveIntensiveArtifactDirs` (DF-86e).
+pub fn resolve_intensive_artifact_dirs(out_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![out_dir.to_path_buf()];
+    let jobs = out_dir.join("jobs");
+    let Ok(entries) = std::fs::read_dir(&jobs) else {
+        return dirs;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let looks_like_job = path.join("intensive-work.marker.json").is_file()
+            || path.join("source-identity.json").is_file()
+            || path.join("analysis-cache").is_dir()
+            || path.join("job.json").is_file();
+        if looks_like_job {
+            dirs.push(path);
+        }
+    }
+    dirs
+}
+
+fn patch_intensive_marker_user_cancelled(job_dir: &std::path::Path, now: &str) {
+    let marker_path = job_dir.join("intensive-work.marker.json");
+    let prior = std::fs::read_to_string(&marker_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let pid = prior
+        .as_ref()
+        .and_then(|value| value.get("pid"))
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0);
+    let started_at = prior
+        .as_ref()
+        .and_then(|value| value.get("startedAt"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| now.to_string());
+    let kind = prior
+        .as_ref()
+        .and_then(|value| value.get("kind"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("analysis")
+        .to_string();
+    let job_id = prior
+        .as_ref()
+        .and_then(|value| value.get("jobId"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let mut marker = serde_json::json!({
+        "schema": "tippy.intensive-marker.v1",
+        "pid": pid,
+        "startedAt": started_at,
+        "kind": kind,
+        "cleanExit": false,
+        "exitReason": "user-cancelled",
+    });
+    if let Some(id) = job_id {
+        marker["jobId"] = serde_json::Value::String(id);
+    }
+    let _ = crate::atomic::write_json(&marker_path, &marker);
+}
+
+/// Replace one JSON string field in the original document bytes.
+/// Cancel must not round-trip identity through serde_json::Value (BTreeMap alphabetizes keys).
+fn replace_json_quoted_field(raw: &str, key: &str, new_value: &str) -> Option<String> {
+    let key_token = format!("\"{key}\"");
+    let mut search_from = 0usize;
+    while let Some(rel) = raw[search_from..].find(&key_token) {
+        let key_at = search_from + rel;
+        let mut idx = key_at + key_token.len();
+        let bytes = raw.as_bytes();
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if idx >= bytes.len() || bytes[idx] != b':' {
+            search_from = key_at + 1;
+            continue;
+        }
+        idx += 1;
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if idx >= bytes.len() || bytes[idx] != b'"' {
+            search_from = key_at + 1;
+            continue;
+        }
+        let value_start = idx;
+        idx += 1;
+        while idx < bytes.len() {
+            if bytes[idx] == b'\\' {
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            if bytes[idx] == b'"' {
+                let value_end = idx + 1;
+                let encoded = serde_json::to_string(new_value).ok()?;
+                let mut out = String::with_capacity(raw.len() + encoded.len());
+                out.push_str(&raw[..value_start]);
+                out.push_str(&encoded);
+                out.push_str(&raw[value_end..]);
+                return Some(out);
+            }
+            idx += 1;
+        }
+        return None;
+    }
+    None
+}
+
+fn patch_checkpoint_cancelled_preserving_identity(raw: &str, now: &str) -> Option<String> {
+    let parsed = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let status = parsed
+        .get("status")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if status == "completed" || status == "cancelled" {
+        return None;
+    }
+    let with_status = replace_json_quoted_field(raw, "status", "cancelled")?;
+    if with_status.contains("\"updatedAt\"") {
+        replace_json_quoted_field(&with_status, "updatedAt", now)
+    } else {
+        Some(with_status)
+    }
+}
+
+fn patch_longform_checkpoints_cancelled(job_dir: &std::path::Path, now: &str) {
+    let cache_root = job_dir.join("analysis-cache");
+    let Ok(entries) = std::fs::read_dir(&cache_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let checkpoint = entry.path().join("longform-checkpoint.json");
+        if !checkpoint.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&checkpoint) else {
+            continue;
+        };
+        let Some(patched) = patch_checkpoint_cancelled_preserving_identity(&raw, now) else {
+            continue;
+        };
+        let _ = crate::atomic::atomic_write(&checkpoint, patched.as_bytes());
+    }
+}
+
+/// Windows can end the worker before its abort handler updates the stage summary.
+/// Only reconcile the running window stage and never infer progress across cache keys.
+fn settle_cancelled_stage(dir: &std::path::Path, now: &str) {
+    let path = dir.join("longform-stage.json");
+    let Some(mut stage) = std::fs::read(&path).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else { return };
+    if stage["stage"] != "windows" || stage["status"] != "running" {
+        return;
+    }
+    let checkpoints: Vec<_> = std::fs::read_dir(dir.join("analysis-cache"))
+        .into_iter().flatten().flatten()
+        .filter_map(|entry| {
+            let bytes = std::fs::read(entry.path().join("longform-checkpoint.json")).ok()?;
+            let cp = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+            if cp["status"] != "cancelled" || cp["cacheKey"].as_str().is_none()
+                || (!stage["cacheKey"].is_null() && stage["cacheKey"] != cp["cacheKey"]) {
+                return None;
+            }
+            Some(cp)
+        }).collect();
+    if let [cp] = checkpoints.as_slice() {
+        if let Some(index) = cp["lastCompletedIndex"].as_i64() {
+            stage["lastCompletedIndex"] = index.into();
+            stage["cacheKey"] = cp["cacheKey"].clone();
+        }
+    }
+    stage["status"] = "cancelled".into();
+    stage["updatedAt"] = now.into();
+    let _ = crate::atomic::write_json(&path, &stage);
+}
+
+/// Mark intentional cancel on every intensive artifact dir before hard-kill.
+/// Distinguishes user cancel from a dead-process crash marker (DF-86d/e).
+/// Patches scanner-work/ and nested jobs/<hash>/ so engine admission sees exitReason.
+pub fn mark_scanner_job_user_cancelled(out_dir: &std::path::Path) {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    for dir in resolve_intensive_artifact_dirs(out_dir) {
+        patch_intensive_marker_user_cancelled(&dir, &now);
+        patch_longform_checkpoints_cancelled(&dir, &now);
+        settle_cancelled_stage(&dir, &now);
+    }
+}
+
 pub fn cancel(id: &str) -> Result<(), String> {
     let mut map = jobs().lock().map_err(|_| "sidecar_busy".to_string())?;
     let mut running = map.remove(id).ok_or_else(|| "sidecar_missing".to_string())?;
     drop(map);
+    if let Some(scanner) = running.scanner.as_ref() {
+        mark_scanner_job_user_cancelled(&scanner.root);
+    }
     terminate_tree(&mut running.child);
     Ok(())
 }
@@ -678,6 +946,11 @@ fn parse_job_options(options: &[String]) -> Result<JobOptions, String> {
                     return Err("bad_desktop_job".to_string());
                 }
             }
+            "--fresh-analysis" => {
+                if value != "true" {
+                    return Err("bad_desktop_job".to_string());
+                }
+            }
             _ => return Err("bad_desktop_job".to_string()),
         }
         index += 2;
@@ -726,17 +999,28 @@ mod tests {
 
     #[test]
     fn harmless_dummy_is_terminated_by_emergency_stop_all() {
+        let _guard = super::kill_test_lock();
+        let _ = super::emergency_stop_all();
         let (id, pid) = super::spawn_harmless_dummy().expect("dummy");
         assert!(
             super::process_is_alive(pid),
             "dummy should start alive pid={pid}"
         );
-        assert!(super::any_worker_alive());
+        assert!(
+            super::any_worker_alive(),
+            "dummy should register in the sidecar job map before kill pid={pid}"
+        );
         let kills = super::emergency_stop_all();
         assert!(
             kills.iter().any(|kill| kill.pid == pid && kill.verified_dead),
             "expected verified kill for {id} pid={pid}, got {kills:?}"
         );
+        for _ in 0..20 {
+            if !super::any_worker_alive() && !super::process_is_alive(pid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         assert!(!super::any_worker_alive());
         assert!(!super::process_is_alive(pid));
     }
@@ -744,7 +1028,7 @@ mod tests {
     #[test]
     fn shutdown_path_kills_spawned_job_with_no_leftover_workers() {
         // M1: close/quit uses the same kill path as Guard emergency_stop_all.
-        // Serialize with the other dummy kill test via a process-global stop first.
+        let _guard = super::kill_test_lock();
         let _ = super::emergency_stop_all();
         let (_id, pid) = super::spawn_harmless_dummy().expect("dummy");
         assert!(super::process_is_alive(pid));
@@ -859,6 +1143,46 @@ mod tests {
     }
 
     #[test]
+    fn accepts_desktop_job_with_explicit_fresh_analysis() {
+        let (cli, file, out) = if cfg!(windows) {
+            (
+                "E:/tippy-vod-guard/services/tippy-vod-scanner/src/cli.ts",
+                "E:/media/clip.mp4",
+                "E:/jobs/out",
+            )
+        } else {
+            (
+                "/opt/streamerstipReact/services/tippy-vod-scanner/src/cli.ts",
+                "/tmp/media/clip.mp4",
+                "/tmp/jobs/out",
+            )
+        };
+        let args = vec![
+            "--experimental-strip-types".into(),
+            cli.into(),
+            "job".into(),
+            "--file".into(),
+            file.into(),
+            "--out".into(),
+            out.into(),
+            "--owner".into(),
+            "owner_1".into(),
+            "--desktop-local".into(),
+            "true".into(),
+            "--consent".into(),
+            "creator_authorized_local_file".into(),
+            "--audio-track".into(),
+            "0".into(),
+            "--face".into(),
+            "yunet".into(),
+            "--fresh-analysis".into(),
+            "true".into(),
+        ];
+        assert!(validate("node", &args).is_ok());
+        assert!(parse_job_options(&args[3..]).is_ok());
+    }
+
+    #[test]
     fn rejects_desktop_job_with_unknown_face_mode() {
         let (cli, file, out) = if cfg!(windows) {
             (
@@ -904,5 +1228,368 @@ mod tests {
         assert_eq!(super::sidecar_admit_kind(Some("review")), "sidecar_meta");
         assert_eq!(super::sidecar_admit_kind(Some("label")), "sidecar_meta");
         assert_eq!(super::sidecar_admit_kind(None), "sidecar_job");
+    }
+
+    #[test]
+    fn cancel_reconciles_progress_without_overwriting_completed_stage() {
+        let dir = std::env::temp_dir().join(format!("tippy-stage-{}", uuid::Uuid::new_v4()));
+        let cache = dir.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        let stage = dir.join("longform-stage.json");
+        crate::atomic::write_json(&stage, &serde_json::json!({
+            "stage":"windows", "status":"running", "lastCompletedIndex":-1, "windowCount":42
+        })).unwrap();
+        crate::atomic::write_json(&cache.join("longform-checkpoint.json"), &serde_json::json!({
+            "status":"running", "cacheKey":"key", "lastCompletedIndex":1
+        })).unwrap();
+        super::mark_scanner_job_user_cancelled(&dir);
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&stage).unwrap()).unwrap();
+        assert_eq!(value["status"], "cancelled");
+        assert_eq!(value["lastCompletedIndex"], 1);
+        assert_eq!(value["windowCount"], 42);
+        let done = serde_json::json!({"stage":"done","status":"completed"});
+        crate::atomic::write_json(&stage, &done).unwrap();
+        super::mark_scanner_job_user_cancelled(&dir);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(stage).unwrap()).unwrap(), done);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mark_scanner_job_user_cancelled_patches_marker_and_checkpoint() {
+        let root = std::env::temp_dir().join(format!(
+            "tippy-df86d-cancel-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        let cache = root.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        crate::atomic::write_json(
+            &root.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 424242,
+                "startedAt": "2026-12-13T06:45:00.000Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &cache.join("longform-checkpoint.json"),
+            &serde_json::json!({
+                "version": "tippy.longform-checkpoint.v1",
+                "status": "running",
+                "lastCompletedIndex": 0,
+                "completed": [{ "index": 0 }]
+            }),
+        )
+        .unwrap();
+        super::mark_scanner_job_user_cancelled(&root);
+        let marker: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("intensive-work.marker.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(marker["exitReason"], "user-cancelled");
+        assert_eq!(marker["cleanExit"], false);
+        let checkpoint: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(cache.join("longform-checkpoint.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(checkpoint["status"], "cancelled");
+        assert_eq!(checkpoint["lastCompletedIndex"], 0);
+        assert_eq!(checkpoint["completed"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// DF-86e live miss: desktop --out is scanner-work/; engine reads jobs/<hash>/.
+    #[test]
+    fn mark_scanner_job_user_cancelled_patches_nested_job_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "tippy-df86e-nested-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        let job = root.join("jobs").join("abc123deadbeef");
+        let cache = job.join("analysis-cache").join("cachekey");
+        std::fs::create_dir_all(&cache).unwrap();
+        // Parent may also get a cancel patch (live wrote exitReason here only).
+        crate::atomic::write_json(
+            &root.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 0,
+                "startedAt": "2026-12-13T07:12:36.930Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        // Engine Guard reads this nested marker — was left without exitReason live.
+        crate::atomic::write_json(
+            &job.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 21780,
+                "startedAt": "2026-12-13T07:09:50.553Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &job.join("source-identity.json"),
+            &serde_json::json!({ "id": "nested" }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &cache.join("longform-checkpoint.json"),
+            &serde_json::json!({
+                "version": "tippy.longform-checkpoint.v1",
+                "status": "running",
+                "lastCompletedIndex": 0,
+                "completed": [{ "index": 0 }]
+            }),
+        )
+        .unwrap();
+        super::mark_scanner_job_user_cancelled(&root);
+        let nested: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(job.join("intensive-work.marker.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nested["exitReason"], "user-cancelled");
+        assert_eq!(nested["cleanExit"], false);
+        assert_eq!(nested["pid"], 21780);
+        let parent: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("intensive-work.marker.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parent["exitReason"], "user-cancelled");
+        let checkpoint: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(cache.join("longform-checkpoint.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(checkpoint["status"], "cancelled");
+        assert_eq!(checkpoint["lastCompletedIndex"], 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancel_preserves_engine_checkpoint_identity_key_order() {
+        let root = std::env::temp_dir().join(format!(
+            "tippy-cancel-identity-order-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cache = root.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        let checkpoint = cache.join("longform-checkpoint.json");
+        let original = concat!(
+            "{\n",
+            "  \"version\": \"tippy.longform-checkpoint.v1\",\n",
+            "  \"schemaVersion\": 3,\n",
+            "  \"cacheKey\": \"key\",\n",
+            "  \"identity\": {\n",
+            "    \"schemaVersion\": 3,\n",
+            "    \"sourcePath\": \"E:\\\\clip.mp4\",\n",
+            "    \"sizeBytes\": 12,\n",
+            "    \"mtimeMs\": 1.5,\n",
+            "    \"sampledHash\": \"abc\",\n",
+            "    \"durationSec\": 1802.856,\n",
+            "    \"audioTrack\": 0,\n",
+            "    \"category\": \"universal\",\n",
+            "    \"faceMode\": \"yunet\",\n",
+            "    \"providerVersions\": {\n",
+            "      \"fasterWhisper\": \"faster-whisper-small.en\",\n",
+            "      \"ocr\": \"rapidocr\",\n",
+            "      \"siglip\": \"siglip-base-patch16-224\",\n",
+            "      \"qwen\": \"qwen3-vl\",\n",
+            "      \"yunet\": \"yunet.onnx\"\n",
+            "    }\n",
+            "  },\n",
+            "  \"status\": \"running\",\n",
+            "  \"lastCompletedIndex\": 7,\n",
+            "  \"updatedAt\": \"2026-12-18T02:00:00.000Z\"\n",
+            "}\n"
+        );
+        std::fs::write(&checkpoint, original).unwrap();
+        super::mark_scanner_job_user_cancelled(&root);
+        let patched = std::fs::read_to_string(&checkpoint).unwrap();
+        assert!(patched.contains("\"status\": \"cancelled\""));
+        assert!(patched.contains("\"siglip\": \"siglip-base-patch16-224\",\n      \"qwen\": \"qwen3-vl\""));
+        assert!(!patched.contains("\"qwen\": \"qwen3-vl\",\n      \"siglip\": \"siglip-base-patch16-224\""));
+        let identity_start = original.find("\"identity\"").unwrap();
+        let identity_end = original.find("\"status\"").unwrap();
+        assert_eq!(
+            &patched[patched.find("\"identity\"").unwrap()..patched.find("\"status\"").unwrap()],
+            &original[identity_start..identity_end]
+        );
+        let value: serde_json::Value = serde_json::from_str(&patched).unwrap();
+        assert_eq!(value["status"], "cancelled");
+        assert_eq!(value["lastCompletedIndex"], 7);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Real desktop cancel → real engine beginCanonicalProductionGuard (admission-only).
+    #[test]
+    fn df86e_desktop_cancel_then_engine_admission_probe() {
+        let engine = std::env::var("TIPPY_STREAMERSTIP_REACT_ROOT").unwrap_or_else(|_| {
+            r"E:\streamerstipReact-longform-resume-pin-fc63404b".to_string()
+        });
+        let probe = std::path::Path::new(&engine)
+            .join("services")
+            .join("tippy-vod-scanner")
+            .join("scripts")
+            .join("df86e-admission-probe.mjs");
+        if !probe.is_file() {
+            eprintln!("skip: missing admission probe at {}", probe.display());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "tippy-df86e-xbound-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        let job = root.join("jobs").join("crossboundaryhash");
+        let cache = job.join("analysis-cache").join("key");
+        std::fs::create_dir_all(&cache).unwrap();
+        crate::atomic::write_json(
+            &job.join("source-identity.json"),
+            &serde_json::json!({ "id": "xbound" }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &job.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 21780,
+                "startedAt": "2026-12-13T07:09:50.553Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        crate::atomic::write_json(
+            &cache.join("longform-checkpoint.json"),
+            &serde_json::json!({
+                "version": "tippy.longform-checkpoint.v1",
+                "status": "running",
+                "lastCompletedIndex": 0,
+                "completed": [{ "index": 0 }]
+            }),
+        )
+        .unwrap();
+
+        // Stale crash must refuse before cancel.
+        let blocked = std::process::Command::new("node")
+            .args([
+                "--experimental-strip-types",
+                probe.to_str().unwrap(),
+                job.to_str().unwrap(),
+            ])
+            .output()
+            .expect("spawn admission probe");
+        assert_ne!(blocked.status.code(), Some(0), "stale crash must refuse admission");
+
+        // Real desktop cancel path patches nested job.
+        super::mark_scanner_job_user_cancelled(&root);
+        let nested: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(job.join("intensive-work.marker.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nested["exitReason"], "user-cancelled");
+
+        let admitted = std::process::Command::new("node")
+            .args([
+                "--experimental-strip-types",
+                probe.to_str().unwrap(),
+                job.to_str().unwrap(),
+            ])
+            .output()
+            .expect("spawn admission probe after cancel");
+        assert_eq!(
+            admitted.status.code(),
+            Some(0),
+            "user-cancel must admit: {}",
+            String::from_utf8_lossy(&admitted.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Crash marker stays refused until explicit manual resume; user-cancel admits.
+    #[test]
+    fn crash_marker_requires_manual_resume_engine_admission() {
+        let probe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("scripts")
+            .join("windows")
+            .join("guard-session-admission-probe.mjs");
+        if !probe.is_file() {
+            eprintln!("skip: missing admission probe at {}", probe.display());
+            return;
+        }
+        let engine = std::env::var("TIPPY_STREAMERSTIP_REACT_ROOT").unwrap_or_else(|_| {
+            r"E:\streamerstipReact-longform-resume-pin-fc63404b".to_string()
+        });
+        let engine_guard = std::path::Path::new(&engine)
+            .join("services")
+            .join("tippy-vod-scanner")
+            .join("src")
+            .join("intensiveGuard.ts");
+        if !engine_guard.is_file() {
+            eprintln!("skip: missing engine Guard at {}", engine_guard.display());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "tippy-crash-manual-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        crate::atomic::write_json(
+            &root.join("intensive-work.marker.json"),
+            &serde_json::json!({
+                "schema": "tippy.intensive-marker.v1",
+                "pid": 2147000111u64,
+                "startedAt": "2026-12-18T02:25:38.840Z",
+                "kind": "analysis",
+                "cleanExit": false
+            }),
+        )
+        .unwrap();
+        let blocked = std::process::Command::new("node")
+            .args([
+                "--experimental-strip-types",
+                probe.to_str().unwrap(),
+                root.to_str().unwrap(),
+            ])
+            .env("TIPPY_STREAMERSTIP_REACT_ROOT", &engine)
+            .env_remove("TIPPY_MANUAL_INTENSIVE_RESUME")
+            .output()
+            .expect("spawn crash admission probe");
+        assert_ne!(blocked.status.code(), Some(0), "crash must refuse auto-resume");
+        let admitted = std::process::Command::new("node")
+            .args([
+                "--experimental-strip-types",
+                probe.to_str().unwrap(),
+                root.to_str().unwrap(),
+            ])
+            .env("TIPPY_STREAMERSTIP_REACT_ROOT", &engine)
+            .env("TIPPY_MANUAL_INTENSIVE_RESUME", "1")
+            .output()
+            .expect("spawn manual resume admission probe");
+        assert_eq!(
+            admitted.status.code(),
+            Some(0),
+            "explicit manual resume must admit crash marker: {}",
+            String::from_utf8_lossy(&admitted.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

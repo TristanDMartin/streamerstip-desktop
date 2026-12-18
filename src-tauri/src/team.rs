@@ -46,6 +46,24 @@ pub fn mark_resumed(job: &mut Job, dependencies_met: bool) -> bool {
     true
 }
 
+/// Cancelled or failed long-form: requeue the same job id without wiping progress.
+/// Does not treat ED-031 forbidden jobs (caller must refuse those first).
+pub fn mark_resumed_from_user_cancel(job: &mut Job, dependencies_met: bool) -> bool {
+    if !matches!(job.state, JobState::Cancelled | JobState::Failed) {
+        return false;
+    }
+    job.state = if dependencies_met {
+        JobState::Queued
+    } else {
+        JobState::WaitingForDependency
+    };
+    job.message = "Resuming from checkpoint…".into();
+    job.error = None;
+    job.completed_at = None;
+    // Keep job.progress so the UI still shows prior window coverage.
+    true
+}
+
 pub fn mark_retried(job: &mut Job) -> bool {
     if !matches!(job.state, JobState::Failed | JobState::Cancelled) {
         return false;
@@ -182,6 +200,7 @@ mod tests {
             source_start_ms: 0,
             source_end_ms: 4000,
             editor: crate::project::EditorState::default(),
+            assembly_layout: None,
         }
     }
 
@@ -222,6 +241,25 @@ mod tests {
         assert!(failed.error.is_none());
         assert_eq!(failed.progress, 0.0);
         assert!(!mark_paused(&mut bare_job(JobState::Completed)));
+
+        let mut cancelled = bare_job(JobState::Cancelled);
+        cancelled.progress = 0.45;
+        cancelled.message = "Cancelled".into();
+        assert!(mark_resumed_from_user_cancel(&mut cancelled, true));
+        assert_eq!(cancelled.state, JobState::Queued);
+        assert!((cancelled.progress - 0.45).abs() < f64::EPSILON);
+        assert!(cancelled.message.contains("checkpoint"));
+        assert!(!mark_resumed_from_user_cancel(
+            &mut bare_job(JobState::Paused),
+            true
+        ));
+        let mut failed = bare_job(JobState::Failed);
+        failed.progress = 0.45;
+        failed.error = Some("canonical session blocked".into());
+        assert!(mark_resumed_from_user_cancel(&mut failed, true));
+        assert_eq!(failed.state, JobState::Queued);
+        assert!((failed.progress - 0.45).abs() < f64::EPSILON);
+        assert!(failed.error.is_none());
     }
 
     #[test]

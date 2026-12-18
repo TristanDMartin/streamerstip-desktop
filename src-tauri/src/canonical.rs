@@ -323,6 +323,7 @@ pub fn job_argv(cli: &str, source: &Path, out_dir: &Path, owner: &str, audio_tra
         // Falls back to motion inside the engine when YuNet is unavailable.
         "--face".into(),
         "yunet".into(),
+        // Never pass --claude-mock. --fresh-analysis is opt-in; default is cache identity.
     ]
 }
 
@@ -333,6 +334,9 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
     let mut moments = Vec::new();
     for row in rows {
         if !matches!(row.outcome.as_str(), "recommended" | "needs-review") {
+            continue;
+        }
+        if menu_or_loading_should_stay_library_only(row) {
             continue;
         }
         let (start_sec, end_sec) = editorial_bounds(row).unwrap_or((row.start_sec, row.end_sec));
@@ -385,6 +389,22 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
         });
     }
     moments
+}
+
+fn menu_or_loading_should_stay_library_only(row: &ScannerEncounter) -> bool {
+    let reason = row
+        .diagnosis
+        .as_ref()
+        .and_then(|value| value.get("reason"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    row.diagnosis
+        .as_ref()
+        .and_then(|value| value.get("blocker"))
+        .and_then(|value| value.as_str())
+        == Some("insufficient-editorial-significance")
+        && reason.contains("menu")
 }
 
 fn editorial_bounds(row: &ScannerEncounter) -> Option<(f64, f64)> {
@@ -452,7 +472,6 @@ pub fn transcript_segments_from_scanner_work(
     };
     let raw = std::fs::read_to_string(transcript_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let passages = value.get("passages")?.as_array()?;
     // Desktop scanner writes word timestamps under sourceWords; `words` is often a count.
     let words = value
         .get("sourceWords")
@@ -460,6 +479,54 @@ pub fn transcript_segments_from_scanner_work(
         .or_else(|| value.get("words").and_then(|item| item.as_array()))
         .cloned()
         .unwrap_or_default();
+    // Longform jobs may omit passages while still carrying Whisper sourceWords.
+    let passages = value
+        .get("passages")
+        .and_then(|item| item.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if passages.is_empty() && !words.is_empty() {
+        let passage_words = words
+            .iter()
+            .filter_map(|word| {
+                let w_start = word.get("startSec")?.as_f64()?;
+                let w_end = word.get("endSec")?.as_f64()?;
+                let w_text = word
+                    .get("word")
+                    .or_else(|| word.get("text"))
+                    .and_then(|item| item.as_str())?
+                    .trim();
+                if w_text.is_empty() || w_end <= w_start {
+                    return None;
+                }
+                Some(crate::project::TranscriptWord {
+                    start_ms: (w_start * 1000.0).round().max(0.0) as u64,
+                    end_ms: (w_end * 1000.0).round().max(0.0) as u64,
+                    text: w_text.into(),
+                })
+            })
+            .collect::<Vec<_>>();
+        if passage_words.is_empty() {
+            return None;
+        }
+        let start_ms = passage_words[0].start_ms;
+        let end_ms = passage_words.last().map(|word| word.end_ms).unwrap_or(start_ms);
+        let text = passage_words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let profanity = crate::speech::flags_profanity(&text);
+        return Some(vec![crate::project::TranscriptSegment {
+            segment_id: "scan_seg_source_words".into(),
+            start_ms,
+            end_ms,
+            text,
+            speaker: None,
+            profanity,
+            words: passage_words,
+        }]);
+    }
     let mut segments = Vec::new();
     for (index, passage) in passages.iter().enumerate() {
         let start_sec = passage.get("startSec")?.as_f64()?;
@@ -508,6 +575,47 @@ pub fn transcript_segments_from_scanner_work(
         });
     }
     (!segments.is_empty()).then_some(segments)
+}
+
+/// Flatten stored transcript words for Director. Phrase captions are not words.
+pub fn source_words_json(
+    segments: &[crate::project::TranscriptSegment],
+) -> Vec<serde_json::Value> {
+    let mut words = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for segment in segments {
+        for word in &segment.words {
+            let text = word.text.trim();
+            if text.is_empty() || word.end_ms <= word.start_ms {
+                continue;
+            }
+            let key = (word.start_ms, word.end_ms, text.to_string());
+            if !seen.insert(key) {
+                continue;
+            }
+            words.push(serde_json::json!({
+                "word": text,
+                "startSec": word.start_ms as f64 / 1000.0,
+                "endSec": word.end_ms as f64 / 1000.0,
+            }));
+        }
+    }
+    words
+}
+
+pub fn transcript_from_job_dir(job_dir: &Path) -> Option<Vec<crate::project::TranscriptSegment>> {
+    transcript_segments_from_scanner_work(job_dir).or_else(|| {
+        job_dir
+            .parent()
+            .and_then(Path::parent)
+            .and_then(transcript_segments_from_scanner_work)
+    })
+}
+
+pub fn source_words_from_job_dir(job_dir: &Path) -> Vec<serde_json::Value> {
+    transcript_from_job_dir(job_dir)
+        .map(|segments| source_words_json(&segments))
+        .unwrap_or_default()
 }
 
 /// Component readiness labels for operator reports (no inference).
@@ -631,6 +739,23 @@ mod tests {
     }
 
     #[test]
+    fn menu_diagnosis_does_not_become_a_moment() {
+        let mut menu = encounter("menu", "needs-review", 4.0, 12.0, None);
+        menu.diagnosis = Some(json!({
+            "blocker": "insufficient-editorial-significance",
+            "reason": "The sequence was described as a menu and supplies no independently verified gameplay event."
+        }));
+        let mut death = encounter("death", "needs-review", 20.0, 32.0, None);
+        death.diagnosis = Some(json!({
+            "blocker": "insufficient-editorial-significance",
+            "reason": "A death was supported, but the available evidence did not establish a payoff."
+        }));
+        let moments = moments_from_encounters("media_1", &[menu, death]);
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].moment_id, "enc_death");
+    }
+
+    #[test]
     fn social_editorial_bounds_win_over_raw_window() {
         let editorial = json!({
             "versions": [
@@ -690,7 +815,74 @@ mod tests {
         assert_eq!(segments[0].start_ms, 6_180);
         assert_eq!(segments[0].end_ms, 6_820);
         assert_eq!(segments[0].words.len(), 3);
+        let words = source_words_json(&segments);
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[0]["word"], "Ain't");
+        assert_eq!(words[0]["startSec"], 6.18);
+        assert_eq!(source_words_json(&[]).len(), 0);
+        let from_job = transcript_from_job_dir(&job).expect("job-dir transcript");
+        assert_eq!(from_job[0].words.len(), 3);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn longform_source_words_work_without_passages() {
+        let root = std::env::temp_dir().join(format!("tippy-swords-{}", uuid::Uuid::new_v4()));
+        let job = root.join("jobs").join("lf");
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(
+            job.join("transcript.json"),
+            r#"{
+              "provider":"faster-whisper",
+              "words": 7,
+              "sourceWords":[
+                {"word":"What","startSec":189.89,"endSec":190.09},
+                {"word":"you","startSec":190.09,"endSec":190.21},
+                {"word":"mean","startSec":190.21,"endSec":190.35},
+                {"word":"a","startSec":190.35,"endSec":190.51},
+                {"word":"door","startSec":190.51,"endSec":190.67},
+                {"word":"don't","startSec":190.67,"endSec":190.91},
+                {"word":"worky?","startSec":190.91,"endSec":191.35}
+              ]
+            }"#,
+        )
+        .unwrap();
+        let words = source_words_from_job_dir(&job);
+        assert_eq!(words.len(), 7);
+        assert_eq!(words[4]["word"], "door");
+        assert!((words[0]["startSec"].as_f64().unwrap() - 189.89).abs() < 0.001);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn accel_copy_transcript_yields_words_in_187_197() {
+        let job = PathBuf::from(
+            r"E:\Tippy-Test-Media\t3-fixtures\df86e-accel-offline-fix-copy-2026-12-13\scanner-work-post-resume\jobs\5c5702ce4579339d4c21595d0a0c696cbefa0d296ffcd209c1f403d6391a6086",
+        );
+        if !job.join("transcript.json").is_file() {
+            return;
+        }
+        let words = source_words_from_job_dir(&job);
+        assert!(words.len() >= 7, "expected Whisper sourceWords, found {}", words.len());
+        let in_window = words.iter().filter(|word| {
+            let start = word.get("startSec").and_then(|value| value.as_f64()).unwrap_or(-1.0);
+            start >= 187.0 && start < 197.0
+        });
+        assert!(in_window.count() >= 5);
+    }
+
+    #[test]
+    fn phrase_captions_are_not_source_words() {
+        let segments = vec![crate::project::TranscriptSegment {
+            segment_id: "cue".into(),
+            start_ms: 95_330,
+            end_ms: 96_150,
+            text: "Wait, what just happened?".into(),
+            speaker: None,
+            profanity: false,
+            words: Vec::new(),
+        }];
+        assert!(source_words_json(&segments).is_empty());
     }
 
     #[test]
@@ -707,6 +899,8 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair[0] == "--face" && pair[1] == "yunet"));
         assert!(!args.iter().any(|arg| arg == "scout_moments"));
         assert!(!args.iter().any(|arg| arg == "transcribe_media"));
+        assert!(!args.windows(2).any(|pair| pair[0] == "--claude-mock"));
+        assert!(!args.windows(2).any(|pair| pair[0] == "--fresh-analysis"));
     }
 
     fn encounter(
@@ -735,6 +929,7 @@ mod tests {
             thumbnail_path: None,
             evidence_timeline: Vec::new(),
             evidence: None,
+            diagnosis: None,
         }
     }
 }

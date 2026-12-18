@@ -254,3 +254,13 @@ Does not remap founder numbers. See `ROADMAP.md` mapping table.
 - [ ] Phase 8 — Multi-category acceptance (founder 09/13)
 - [ ] Phase 9 — Competitive validation (founder 13)
 - [ ] Phase 10 — Final packaging / clean install (founder 12)
+
+## 2026-12-14 Windows PR #39
+
+- [x] Prime canonical startup with bounded native telemetry before Guard admission. Source tests passed.
+- [ ] Validate a separately identified patched Windows candidate and bounded playback before any long-form session.
+
+## Windows PG2 2026-12-14
+
+- [x] Record native PG2 playback measurements and preserve 30-minute checkpoints.
+- [ ] Validate corrected engine and recover failed evidence with explicit authorization before long-form acceptance.

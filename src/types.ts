@@ -1,3 +1,22 @@
+export type WebcamShape = "circular" | "rectangular" | "none";
+export type WebcamCorner =
+  | "top-right"
+  | "top-left"
+  | "bottom-right"
+  | "bottom-left"
+  | "unknown";
+export type WebcamConfidence = "high" | "medium" | "low" | "none";
+export type WebcamSource = "stored" | "detected" | "manual";
+
+export interface WebcamGeometry {
+  crop: string;
+  shape: WebcamShape;
+  corner: WebcamCorner;
+  confidence: WebcamConfidence;
+  source: WebcamSource;
+  updatedAt?: string;
+}
+
 export interface ProbeInfo {
   durationMs: number;
   width: number;
@@ -15,16 +34,24 @@ export interface MediaAsset {
   proxyPath: string | null;
   audioPath: string | null;
   thumbnailPath: string | null;
-  /** Bounded preview window path (not full-length). */
+  /** Active bounded preview window path (not full-length). */
   previewPath?: string | null;
   /** Source timeline offset (ms) covered by previewPath. */
   previewWindowStartMs?: number;
+  /** On-disk LRU of prepared windows (cap 3; mirrors Rust MediaAsset.previewWindows). */
+  previewWindows?: Array<{
+    windowStartMs: number;
+    path: string;
+    lastUsedAtMs?: number;
+  }>;
   waveform: number[];
   probe: ProbeInfo | null;
   importedAt: string;
   sourceBytes?: number;
   scenes: SceneSpan[];
   silences: SilenceSpan[];
+  /** Stored/detected webcam crop for this recording. Never a generic top-right guess. */
+  webcamGeometry?: WebcamGeometry | null;
 }
 
 export interface SceneSpan {
@@ -130,6 +157,9 @@ export interface AssemblyLayout {
   cameraSize: number;
   cameraX: number;
   cameraY: number;
+  placementMode: "automatic" | "manual";
+  webcamPlacement: "automatic" | "top" | "bottom";
+  cameraShape: "rectangular" | "circular";
   captionFont: string;
   captionColor: string;
   captionPosition: "top" | "bottom";
@@ -185,6 +215,7 @@ export interface Sequence {
   sourceStartMs: number;
   sourceEndMs: number;
   editor: EditorState;
+  assemblyLayout?: AssemblyLayout | null;
 }
 
 export interface ActionRecord {
@@ -343,6 +374,16 @@ export interface CanonicalIntelligenceReadiness {
   blockedReason?: string | null;
 }
 
+export interface EngineIdentity {
+  expectedSha: string;
+  actualSha: string | null;
+  loadedRoot: string | null;
+  canonicalRoot: string | null;
+  source: string;
+  matches: boolean;
+  refuseMessage: string;
+}
+
 export interface AppMeta {
   schemaVersion: number;
   engine: EngineStatus;
@@ -352,9 +393,11 @@ export interface AppMeta {
   previewOrigin: string;
   streamerstipReactRoot?: string | null;
   vodScannerCli?: string | null;
+  engineIdentity?: EngineIdentity;
   canonicalIntelligence?: CanonicalIntelligenceReadiness;
   guardSimulateEnabled?: boolean;
   t1Automation?: boolean;
+  hostPlatform?: string;
 }
 
 export interface TippyEvent {
@@ -419,6 +462,7 @@ export interface LibraryItem {
     bounds: EncounterBounds;
     decidedAt: string;
   } | null;
+  webcamGeometry?: WebcamGeometry | null;
   encounter?: {
     id: string;
     startSec: number;

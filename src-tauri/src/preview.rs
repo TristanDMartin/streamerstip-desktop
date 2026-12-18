@@ -271,4 +271,62 @@ mod tests {
     fn percent_encode(value: &str) -> String {
         value.bytes().map(|byte| format!("%{byte:02X}")).collect()
     }
+
+    #[test]
+    fn loopback_returns_partial_content_for_in_data_dir_media() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!("tippy-loopback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("playback")).unwrap();
+        let media = root.join("playback").join("h264-v1-test.mp4");
+        let payload = b"0123456789abcdef";
+        File::create(&media)
+            .unwrap()
+            .write_all(payload)
+            .unwrap();
+        let origin = serve(root.clone()).unwrap();
+        let port: u16 = origin
+            .rsplit(':')
+            .next()
+            .expect("preview origin port")
+            .parse()
+            .expect("preview port number");
+        let path = format!("/v/{}", percent_encode(&media.display().to_string()));
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: bytes=0-3\r\n\r\n"
+        );
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        let text = String::from_utf8_lossy(&response);
+        assert!(
+            text.starts_with("HTTP/1.1 206 Partial Content"),
+            "expected 206, got: {}",
+            &text[..text.len().min(120)]
+        );
+        assert!(text.contains("Content-Range: bytes 0-3/"));
+        assert!(text.ends_with("0123"));
+        let outside =
+            std::env::temp_dir().join(format!("tippy-loopback-out-{}.mp4", std::process::id()));
+        File::create(&outside).unwrap().write_all(b"x").unwrap();
+        let blocked = format!("/v/{}", percent_encode(&outside.display().to_string()));
+        let forbidden = format!(
+            "GET {blocked} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(forbidden.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 403 Forbidden"));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
+    }
 }

@@ -335,6 +335,7 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         source_start_ms: moment.start_ms,
         source_end_ms: end_ms,
         editor: crate::project::EditorState::default(),
+        assembly_layout: None,
     };
     let tippy = Sequence {
         sequence_id: new_id("seq"),
@@ -351,6 +352,7 @@ pub fn draft_variations(input: DraftInput<'_>) -> (Sequence, Sequence) {
         source_start_ms: moment.start_ms,
         source_end_ms: end_ms,
         editor: crate::project::EditorState::default(),
+        assembly_layout: None,
     };
     (original, tippy)
 }
@@ -489,6 +491,10 @@ mod tests {
         assert_eq!(tippy.name, "Short 2 · Tippy / Gameplay");
         assert_ne!(original.sequence_id, tippy.sequence_id);
         assert_eq!(original.clips.len(), tippy.clips.len());
+        assert_eq!(original.moment_id, tippy.moment_id);
+        assert_eq!(original.source_start_ms, tippy.source_start_ms);
+        assert_eq!(original.source_end_ms, tippy.source_end_ms);
+        assert_eq!(original.captions, tippy.captions);
         assert!(tippy.clips.len() > 1);
         assert_eq!(original.aspect_ratio, "source");
         assert_eq!(tippy.aspect_ratio, "9:16");

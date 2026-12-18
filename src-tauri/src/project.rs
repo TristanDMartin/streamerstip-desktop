@@ -13,6 +13,28 @@ use crate::media::ProbeInfo;
 
 pub const APP_SCHEMA_VERSION: u32 = 1;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebcamGeometry {
+    pub crop: String,
+    pub shape: String,
+    pub corner: String,
+    pub confidence: String,
+    pub source: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+/// One prepared bounded preview window on disk (LRU-tracked).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewWindowEntry {
+    pub window_start_ms: u64,
+    pub path: String,
+    #[serde(default)]
+    pub last_used_at_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaAsset {
@@ -22,12 +44,15 @@ pub struct MediaAsset {
     pub proxy_path: Option<String>,
     pub audio_path: Option<String>,
     pub thumbnail_path: Option<String>,
-    /// Bounded preview window (not full-length); scrub-safe for heavy sources.
+    /// Active bounded preview window (not full-length); scrub-safe for heavy sources.
     #[serde(default)]
     pub preview_path: Option<String>,
     /// Source timeline offset (ms) covered by `preview_path`.
     #[serde(default)]
     pub preview_window_start_ms: u64,
+    /// On-disk LRU of prepared windows (cap 3 for long recordings).
+    #[serde(default)]
+    pub preview_windows: Vec<PreviewWindowEntry>,
     pub waveform: Vec<f32>,
     pub probe: Option<ProbeInfo>,
     pub imported_at: String,
@@ -38,6 +63,8 @@ pub struct MediaAsset {
     pub scenes: Vec<crate::media::SceneSpan>,
     #[serde(default)]
     pub silences: Vec<crate::media::SilenceSpan>,
+    #[serde(default)]
+    pub webcam_geometry: Option<WebcamGeometry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -208,6 +235,8 @@ pub struct Sequence {
     pub source_end_ms: u64,
     #[serde(default)]
     pub editor: EditorState,
+    #[serde(default)]
+    pub assembly_layout: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -392,8 +421,12 @@ fn apply_migration_step(from: u32, _document: Value) -> DesktopResult<Value> {
 pub fn parse_project_bytes(bytes: &[u8]) -> DesktopResult<Project> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| DesktopError::Corrupt)?;
     let migrated = migrate(value)?;
-    serde_json::from_value(migrated)
-        .map_err(|err| DesktopError::Message(format!("project does not match the schema: {err}")))
+    let mut project: Project = serde_json::from_value(migrated)
+        .map_err(|err| DesktopError::Message(format!("project does not match the schema: {err}")))?;
+    for media in &mut project.media {
+        crate::preview_window_cache::invalidate_legacy_offsets(media);
+    }
+    Ok(project)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

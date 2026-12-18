@@ -19,6 +19,8 @@ interface TippyActivityCenterProps {
   emergency?: EmergencyPauseState | null;
   onViewProgress: (projectId: string) => void;
   onOpenProject?: (projectId: string) => void;
+  /** Resume cancelled long-form from the project surface (no View Progress first). */
+  onResumeAnalysis?: (projectId: string) => void;
   onOpenQueue: () => void;
   onOpenGuard?: () => void;
   onAskTippy?: () => void;
@@ -39,6 +41,7 @@ export function TippyActivityCenter({
   emergency = null,
   onViewProgress,
   onOpenProject,
+  onResumeAnalysis,
   onOpenQueue,
   onOpenGuard,
   onAskTippy,
@@ -93,11 +96,26 @@ export function TippyActivityCenter({
         : idleOnly
           ? "Tippy is ready"
           : "Tippy is working on your content";
+  const preferredJobs = preferredProjectId
+    ? jobs.filter((job) => job.projectId === preferredProjectId)
+    : [];
+  const preferredCancelledCanonical = preferredJobs.find(
+    (job) =>
+      (job.state === "cancelled" || job.state === "failed") &&
+      job.jobType === "canonical_vod_job",
+  );
+  const preferredHasStop =
+    preferredJobs.some((job) => job.state === "failed" || job.state === "cancelled") &&
+    !preferredJobs.some((job) => job.state !== "failed" && job.state !== "cancelled" && job.state !== "completed");
   const statusLine = showEmergency
     ? emergency?.issue || "Work stays paused until you resume"
     : summary
       ? summary.projectName
-      : "No active projects";
+      : preferredCancelledCanonical
+        ? "Analysis stopped — Resume Analysis on the project"
+        : preferredHasStop
+          ? "Processing stopped — no active workload"
+          : "No active projects";
 
   function openLeadActivity() {
     if (!summary) {
@@ -218,6 +236,24 @@ export function TippyActivityCenter({
           <span className="tippy-activity-cta">
             {mediaOnlyComplete ? "Open Project" : "Review Highlights"}
           </span>
+        </button>
+      ) : null}
+      {idleOnly && preferredCancelledCanonical && preferredProjectId ? (
+        <button
+          type="button"
+          className="tippy-activity-card"
+          data-testid="tippy-activity-resume-analysis"
+          onClick={() => {
+            if (onResumeAnalysis) onResumeAnalysis(preferredProjectId);
+            else (onOpenProject ?? onViewProgress)(preferredProjectId);
+          }}
+        >
+          <span className="tippy-activity-file">
+            {projects.find((item) => item.projectId === preferredProjectId)?.name ??
+              preferredCancelledCanonical.projectName}
+          </span>
+          <span className="tippy-activity-status">Checkpoint ready</span>
+          <span className="tippy-activity-cta">Resume Analysis</span>
         </button>
       ) : null}
       {!idleOnly && !summary && !showEmergency ? (

@@ -19,6 +19,14 @@ const COPY: Record<string, { title: string; lede: string }> = {
     title: "Processing Jobs",
     lede: "Jobs run per project. A global processing queue view is not wired yet.",
   },
+  "twitch-clips": {
+    title: "Twitch Clips",
+    lede: "Hosted Twitch clips stay link-only for V1. Import a local recording to clip in Tippy Studio.",
+  },
+  "live-clips": {
+    title: "Live Clips",
+    lede: "Replay and live-capture clips from StreamReady land here once connected. Open StreamReady to arm capture.",
+  },
 };
 
 interface EmptyDestinationViewProps {

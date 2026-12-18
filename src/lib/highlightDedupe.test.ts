@@ -36,6 +36,25 @@ function encounter(partial: Partial<LibraryItem> & { id: string; title: string; 
   } as LibraryItem;
 }
 
+function needsReview(
+  partial: Partial<LibraryItem> & {
+    id: string;
+    title: string;
+    startSec: number;
+    endSec: number;
+    description?: string;
+    confidence?: number;
+  },
+): LibraryItem {
+  const item = encounter({ ...partial, outcome: "needs-review" });
+  item.encounter = {
+    ...item.encounter!,
+    description: partial.description,
+    confidence: partial.confidence ?? 0.5,
+  };
+  return item;
+}
+
 describe("highlightDedupe", () => {
   it("keeps distinct nearby speech moments and collapses same-title overlaps", () => {
     const items = [
@@ -50,6 +69,61 @@ describe("highlightDedupe", () => {
     const report = reportDuplicateHighlightOrigins(items);
     expect(report.length).toBeGreaterThanOrEqual(1);
     expect(report[0]?.note).toMatch(/not auto-deleted/i);
+  });
+
+  it("DF-86c: collapses nested SigLIP inside speech and title-anchored adjacent speech", () => {
+    const items = [
+      needsReview({
+        id: "encounter:sarcophagus-speech",
+        title: "Lighting contrast in the scene",
+        startSec: 38.5,
+        endSec: 58.5,
+        description: "That is crazy how dark this is. Compared to just turn around. okay.",
+        confidence: 0.5,
+      }),
+      needsReview({
+        id: "encounter:siglip-nested",
+        title: "Encounter at 39.5s",
+        startSec: 39.5,
+        endSec: 52.5,
+        description: "A sacred sarcophagus is revealed in a dark, ancient chamber.",
+        confidence: 0.4,
+      }),
+      needsReview({
+        id: "encounter:black-wait",
+        title: "Why is it black though?",
+        startSec: 58.5,
+        endSec: 78.5,
+        description: "Why is it black though? Wait, what just happened? Wasn't that a door?",
+        confidence: 0.55,
+      }),
+      needsReview({
+        id: "encounter:door-speech",
+        title: "Wasn't that a door?",
+        startSec: 73.5,
+        endSec: 93.5,
+        description:
+          "Wait, what just happened? Wasn't that a door? Yo, the good old days, with the legend of Zelda, we've been all rolling into these shits and throwing them around.",
+        confidence: 0.5,
+      }),
+      needsReview({
+        id: "encounter:flashlight",
+        title: "Open that door over there.",
+        startSec: 86.5,
+        endSec: 106.5,
+        description:
+          "Visual shift with nearby reaction: Yo, the good old days, with the legend of Zelda, we've been all rolling into these shits and throwing them around.",
+        confidence: 0.76,
+      }),
+    ];
+    const unique = uniqueHighlightItems(items);
+    expect(unique.map((item) => item.id)).toEqual([
+      "encounter:sarcophagus-speech",
+      "encounter:black-wait",
+      "encounter:flashlight",
+    ]);
+    expect(unique.some((item) => item.id === "encounter:siglip-nested")).toBe(false);
+    expect(unique.some((item) => item.id === "encounter:door-speech")).toBe(false);
   });
 
   it("library media view keeps canonical encounters and drops duplicate-linked exports from the list", () => {

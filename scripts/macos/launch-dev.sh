@@ -4,11 +4,16 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 EXE="${TIPPY_EXE:-$ROOT/src-tauri/target/debug/tippy-desktop}"
+DIST_INDEX="$ROOT/dist/index.html"
 DATA_DIR="${TIPPY_DATA_DIR:-$HOME/Library/Application Support/Tippy Studio Dev}"
 SCANNER_ROOT="${TIPPY_STREAMERSTIP_REACT_ROOT:-$(cd "$ROOT/.." && pwd)/tippy-vod-codex-integration}"
 
+if [[ ! -f "$DIST_INDEX" ]]; then
+  echo "Missing bundled frontend ($DIST_INDEX). Run: npm run build && cargo build --manifest-path src-tauri/Cargo.toml" >&2
+  exit 1
+fi
 if [[ ! -x "$EXE" ]]; then
-  echo "Build tippy-desktop first (cargo build --features custom-protocol)." >&2
+  echo "Build tippy-desktop first (npm run build && cargo build --manifest-path src-tauri/Cargo.toml)." >&2
   exit 1
 fi
 if [[ "$DATA_DIR" == *"Tippy Studio Founder"* ]]; then

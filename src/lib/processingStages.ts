@@ -12,7 +12,25 @@ export type ProcessingStageId =
   | "rendering"
   | "approval";
 
-export type StageStatus = "pending" | "active" | "complete" | "failed" | "skipped";
+export type StageStatus =
+  | "pending"
+  | "active"
+  | "complete"
+  | "failed"
+  | "cancelled"
+  | "blocked"
+  | "skipped";
+
+export type ProcessingTone =
+  | "running"
+  | "queued"
+  | "paused"
+  | "failed"
+  | "cancelled"
+  | "blocked"
+  | "complete"
+  | "live"
+  | "recovery";
 
 export interface ProcessingStage {
   id: ProcessingStageId;
@@ -31,10 +49,17 @@ export interface ProjectProcessingSummary {
   etaMs: number | null;
   stageLabel: string;
   statusLabel: string;
-  tone: "running" | "queued" | "paused" | "failed" | "cancelled" | "complete" | "live" | "recovery";
+  tone: ProcessingTone;
   jobs: JobListItem[];
   stages: ProcessingStage[];
   error: string | null;
+  /** True when Tippy Guard blocked admission and no provider work is running. */
+  blockedByGuard: boolean;
+}
+
+export interface SummarizeOptions {
+  guardBlocked?: boolean;
+  guardReason?: string | null;
 }
 
 const STAGE_DEFS: ReadonlyArray<{
@@ -103,7 +128,9 @@ export function isJobTerminal(state: JobState): boolean {
   return state === "completed" || state === "failed" || state === "cancelled";
 }
 
-function stageStatus(jobs: Array<Pick<Job, "type" | "state">>): StageStatus {
+type StageJob = Pick<Job, "type" | "state"> & { startedAt?: string | null };
+
+function stageStatus(jobs: StageJob[], blockedByGuard = false): StageStatus {
   if (jobs.length === 0) {
     return "skipped";
   }
@@ -120,21 +147,109 @@ function stageStatus(jobs: Array<Pick<Job, "type" | "state">>): StageStatus {
     return "active";
   }
   if (jobs.some((job) => job.state === "cancelled") && jobs.every((job) => isJobTerminal(job.state))) {
-    return "failed";
+    // Never-started cancelled jobs are not provider failures.
+    const anyStarted = jobs.some(
+      (job) => job.state === "cancelled" && Boolean(job.startedAt),
+    );
+    if (blockedByGuard && !anyStarted) {
+      return "blocked";
+    }
+    return "cancelled";
+  }
+  if (blockedByGuard && jobs.every((job) => job.state === "completed" || isJobTerminal(job.state))) {
+    return "blocked";
   }
   return "pending";
 }
 
-export function buildStagesFromJobs(jobs: Array<Pick<Job, "type" | "state">>): ProcessingStage[] {
+export function buildStagesFromJobs(
+  jobs: StageJob[],
+  options?: { blockedByGuard?: boolean },
+): ProcessingStage[] {
+  const blockedByGuard = Boolean(options?.blockedByGuard);
   return STAGE_DEFS.map((def) => {
     const matched = jobs.filter((job) => def.jobTypes.includes(job.type));
     return {
       id: def.id,
       label: def.label,
-      status: stageStatus(matched),
+      status: stageStatus(matched, blockedByGuard),
       jobTypes: def.jobTypes,
     };
   }).filter((stage) => stage.status !== "skipped");
+}
+
+export function stageStatusLabel(status: StageStatus): string {
+  switch (status) {
+    case "complete":
+      return "Complete";
+    case "active":
+      return "Processing";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    case "blocked":
+      return "Blocked by resource protection";
+    case "pending":
+      return "Waiting";
+    default:
+      return "Waiting";
+  }
+}
+
+/** Accurate processing headline — never "thinking" when work already stopped. */
+export function processingHeadline(tone: ProcessingTone): string {
+  switch (tone) {
+    case "failed":
+      return "Processing failed";
+    case "cancelled":
+      return "Processing stopped";
+    case "blocked":
+      return "Blocked by resource protection";
+    case "paused":
+    case "recovery":
+      return "Processing paused";
+    case "complete":
+      return "Processing complete";
+    case "queued":
+      return "Preparing…";
+    default:
+      return "Analyzing your recording";
+  }
+}
+
+/** Badge for the progress meta row. */
+export function processingStatusBadge(tone: ProcessingTone, percent: number | null): string {
+  if (percent != null && (tone === "running" || tone === "queued")) {
+    return `${percent}%`;
+  }
+  switch (tone) {
+    case "queued":
+      return "Preparing";
+    case "running":
+      return "Analyzing";
+    case "paused":
+    case "recovery":
+      return "Paused";
+    case "cancelled":
+      return "Cancelled";
+    case "blocked":
+      return "Blocked by resource protection";
+    case "failed":
+      return "Failed";
+    case "complete":
+      return "Completed";
+    default:
+      return "Analyzing";
+  }
+}
+
+/** Continue in Background only when work is active or resumable. */
+export function canContinueInBackground(summary: ProjectProcessingSummary | null): boolean {
+  if (!summary) return false;
+  if (summary.active) return true;
+  if (summary.tone === "paused" || summary.tone === "recovery") return true;
+  return false;
 }
 
 export function aggregateProgress(jobs: Array<Pick<Job, "progress" | "state">>): number | null {
@@ -250,14 +365,28 @@ export function summarizeProjectJobs(
   fileName: string,
   jobs: JobListItem[],
   detailJobs?: Job[],
+  options?: SummarizeOptions,
 ): ProjectProcessingSummary {
   const projectJobs = jobs.filter((job) => job.projectId === projectId);
   const stageSource =
-    detailJobs?.map((job) => ({ type: job.type, state: job.state, progress: job.progress })) ??
-    projectJobs.map((job) => ({ type: job.jobType, state: job.state, progress: job.progress }));
-  const stages = buildStagesFromJobs(stageSource);
+    detailJobs?.map((job) => ({
+      type: job.type,
+      state: job.state,
+      progress: job.progress,
+      startedAt: job.startedAt,
+    })) ??
+    projectJobs.map((job) => ({
+      type: job.jobType,
+      state: job.state,
+      progress: job.progress,
+      startedAt: null as string | null,
+    }));
   const activeJobs = projectJobs.filter((job) => isJobActive(job.state) || job.state === "paused");
   const failed = projectJobs.find((job) => job.state === "failed");
+  const cancelledIdle =
+    projectJobs.some((job) => job.state === "cancelled") && activeJobs.length === 0 && !failed;
+  const blockedByGuard = Boolean(options?.guardBlocked) && activeJobs.length === 0 && !failed;
+  const stages = buildStagesFromJobs(stageSource, { blockedByGuard });
   const percent = aggregateProgress(stageSource);
   const detailForElapsed =
     detailJobs?.map((job) => ({
@@ -278,30 +407,41 @@ export function summarizeProjectJobs(
   const etaMs = estimateEtaMs(progressRatio, elapsedMs);
   const activeStage = stages.find((stage) => stage.status === "active");
   const complete = projectJobs.length > 0 && projectJobs.every((job) => job.state === "completed");
-  let tone: ProjectProcessingSummary["tone"] = "queued";
+  let tone: ProcessingTone = "queued";
   if (failed) tone = "failed";
-  else if (projectJobs.some((job) => job.state === "cancelled") && activeJobs.length === 0) tone = "cancelled";
+  else if (blockedByGuard) tone = "blocked";
+  else if (cancelledIdle) tone = "cancelled";
   else if (projectJobs.some((job) => job.state === "waiting_for_user")) tone = "recovery";
   else if (projectJobs.some((job) => job.state === "paused")) tone = "paused";
   else if (complete) tone = "complete";
   else if (projectJobs.some((job) => job.state === "running" || job.state === "retrying")) tone = "running";
   else if (activeJobs.length > 0) tone = "queued";
 
+  const guardError =
+    blockedByGuard
+      ? options?.guardReason?.trim() ||
+        "Tippy Guard refused intensive processing (no Guard session authorization)."
+      : null;
+
   return {
     projectId,
     projectName,
     fileName,
-    // Failed/cancelled are history — never "active" for Tippy Activity (ED-028/030/031).
+    // Failed/cancelled/blocked are history — never "active" for Tippy Activity (ED-028/030/031).
     active: activeJobs.length > 0,
     percent,
     elapsedMs,
     etaMs,
     stageLabel: activeStage?.label ?? activityStatusLabel(projectJobs),
-    statusLabel: activityStatusLabel(projectJobs),
+    statusLabel:
+      tone === "blocked"
+        ? "Blocked by resource protection"
+        : activityStatusLabel(projectJobs),
     tone,
     jobs: projectJobs,
     stages,
-    error: failed?.error ?? null,
+    error: failed?.error ?? guardError,
+    blockedByGuard,
   };
 }
 

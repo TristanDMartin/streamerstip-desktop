@@ -123,10 +123,20 @@ function cardFrom(id: string, name: string, jobs: Job[]): WorkerCardModel {
           lead.state,
         ),
     ),
-    canResume: lead?.state === "paused" && !jobForbidsRestart(lead),
+    // Paused always; cancelled/failed canonical may Resume from checkpoint.
+    canResume: Boolean(
+      lead &&
+        !jobForbidsRestart(lead) &&
+        (lead.state === "paused" ||
+          ((lead.state === "cancelled" || lead.state === "failed") &&
+            lead.type === "canonical_vod_job")),
+    ),
     canCancel: Boolean(lead && !["completed", "failed", "cancelled"].includes(lead.state)),
-    // Cancelled must never restart (ED-031). Forbidden oversized copy also blocks failed Retry.
-    canRetry: lead?.state === "failed" && !jobForbidsRestart(lead),
+    // Canonical failed jobs Resume from checkpoint. Other failed jobs may Retry.
+    canRetry:
+      lead?.state === "failed" &&
+      lead.type !== "canonical_vod_job" &&
+      !jobForbidsRestart(lead),
   };
 }
 

@@ -21,11 +21,13 @@ export const ClipRangeVideo = forwardRef<HTMLVideoElement, {
   poster?: string;
   muted?: boolean;
   deferRepair?: boolean;
+  startPlaying?: boolean;
+  initialSeek?: number;
   "aria-label"?: string;
   width?: number;
   height?: number;
 }>(function ClipRangeVideo({
-  sourcePath, src, range, className, style, poster, muted = true, deferRepair, width, height, ...rest
+  sourcePath, src, range, className, style, poster, muted = true, deferRepair, startPlaying, initialSeek, width, height, ...rest
 }, ref) {
   const videoRef = useRef<HTMLVideoElement>(null);
   useImperativeHandle(ref, () => videoRef.current as HTMLVideoElement);
@@ -60,13 +62,14 @@ export const ClipRangeVideo = forwardRef<HTMLVideoElement, {
         src={src}
         poster={poster}
         muted={muted}
+        autoPlay={startPlaying}
         playsInline
         preload="metadata"
         width={width}
         height={height}
         aria-label={rest["aria-label"]}
         onLoadedMetadata={(event) => {
-          event.currentTarget.currentTime = clamp(range.startSec, 0, event.currentTarget.duration || range.startSec);
+          event.currentTarget.currentTime = clamp(initialSeek ?? range.startSec, range.startSec, range.endSec);
           setClipCurrent(0);
         }}
         onPlay={(event) => {

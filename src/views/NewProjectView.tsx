@@ -12,14 +12,19 @@ import {
 import {
   buildStagesFromJobs,
   aggregateProgress,
+  canContinueInBackground,
   formatElapsedLabel,
   isJobActive,
+  processingHeadline,
+  processingStatusBadge,
+  stageStatusLabel,
   summarizeProjectJobs,
 } from "../lib/processingStages";
 import {
   jobForbidsRestart,
   projectMediaForbidsRestart,
 } from "../lib/mediaRestartPolicy";
+import { formatFindAiGuardRefusal } from "../lib/longformAnalysisProgress";
 import type { TippyGuardSnapshot } from "../lib/tippyGuard";
 import type { JobListItem, Project } from "../types";
 
@@ -107,6 +112,20 @@ export function NewProjectView({
     [jobs, project],
   );
 
+  const guardBlocked = Boolean(
+    guard &&
+      (guard.intensiveBlocked ||
+        guard.suspendProcessing ||
+        guard.crashRecovery ||
+        guard.restartLoopBlocked),
+  );
+  const guardReason =
+    (guard?.reasons?.length ? guard.reasons.join(" · ") : null) ||
+    guard?.statusMessage ||
+    (guardBlocked
+      ? "Tippy Guard refused intensive processing (no Guard session authorization)."
+      : null);
+
   const summary = useMemo(() => {
     if (!project) {
       return null;
@@ -118,15 +137,29 @@ export function NewProjectView({
       media?.fileName ?? project.name,
       jobs,
       project.jobs,
+      { guardBlocked, guardReason },
     );
-  }, [project, jobs]);
+  }, [project, jobs, guardBlocked, guardReason]);
 
   const stages = useMemo(() => {
-    if (project?.jobs?.length) {
-      return buildStagesFromJobs(project.jobs.map((job) => ({ type: job.type, state: job.state })));
+    if (summary?.stages?.length) {
+      return summary.stages;
     }
-    return buildStagesFromJobs(projectJobs.map((job) => ({ type: job.jobType, state: job.state })));
-  }, [project, projectJobs]);
+    if (project?.jobs?.length) {
+      return buildStagesFromJobs(
+        project.jobs.map((job) => ({
+          type: job.type,
+          state: job.state,
+          startedAt: job.startedAt,
+        })),
+        { blockedByGuard: guardBlocked },
+      );
+    }
+    return buildStagesFromJobs(
+      projectJobs.map((job) => ({ type: job.jobType, state: job.state })),
+      { blockedByGuard: guardBlocked },
+    );
+  }, [summary, project, projectJobs, guardBlocked]);
 
   const percent = useMemo(() => {
     if (project?.jobs?.length) {
@@ -139,7 +172,13 @@ export function NewProjectView({
   const videosReady = project?.exports.filter((item) => Boolean(item.path)).length ?? 0;
   const moments = project?.moments.length ?? 0;
   const needReview = moments;
-  const activeJob = projectJobs.find((job) => isJobActive(job.state) || job.state === "paused");
+  const activeJob = projectJobs.find(
+    (job) =>
+      isJobActive(job.state) ||
+      job.state === "paused" ||
+      ((job.state === "cancelled" || job.state === "failed") &&
+        job.jobType === "canonical_vod_job"),
+  );
   const failedJob = projectJobs.find((job) => job.state === "failed");
   const restartForbidden = Boolean(
     project &&
@@ -152,11 +191,17 @@ export function NewProjectView({
   );
   const canRetryFailed =
     Boolean(failedJob) &&
+    failedJob?.jobType !== "canonical_vod_job" &&
     !restartForbidden &&
     !jobForbidsRestart(failedJob ?? {}) &&
     !(activeJob?.state === "paused" && jobForbidsRestart(activeJob));
   const canResumeActive =
-    activeJob?.state === "paused" && !restartForbidden && !jobForbidsRestart(activeJob);
+    Boolean(activeJob) &&
+    !restartForbidden &&
+    !jobForbidsRestart(activeJob ?? {}) &&
+    (activeJob?.state === "paused" ||
+      ((activeJob?.state === "cancelled" || activeJob?.state === "failed") &&
+        activeJob?.jobType === "canonical_vod_job"));
 
   async function startImport(path: string) {
     if (!isVideoFile(path)) {
@@ -236,7 +281,7 @@ export function NewProjectView({
           <h1>{mediaOnly ? "Your recording is imported!" : "Your content is ready!"}</h1>
           <p className="lede">
             {mediaOnly
-              ? "Your recording is ready to edit. Start AI analysis whenever you're ready."
+              ? "Your recording is imported. Confirm playback on Home, then start AI analysis when you are ready."
               : moments === 1
                 ? "Tippy found 1 highlight ready for review."
                 : `Tippy found ${moments} highlights ready for review.`}
@@ -284,7 +329,8 @@ export function NewProjectView({
                 setLocalError(null);
                 void onFindAiHighlights()
                   .catch((err: unknown) => {
-                    setLocalError(err instanceof Error ? err.message : String(err));
+                    const message = err instanceof Error ? err.message : String(err);
+                    setLocalError(formatFindAiGuardRefusal(message) ?? message);
                   })
                   .finally(() => setFindAiBusy(false));
               }}
@@ -314,13 +360,27 @@ export function NewProjectView({
   }
 
   if (phase === "processing" && project && summary) {
-    const mood = summary.tone === "failed" ? "error" : "thinking";
+    const mood =
+      summary.tone === "failed" || summary.tone === "blocked" || summary.tone === "cancelled"
+        ? "error"
+        : "thinking";
+    const showContinue = canContinueInBackground(summary);
+    const recoveryLabel =
+      summary.tone === "blocked"
+        ? "Open Project"
+        : summary.tone === "cancelled"
+          ? "Open Project"
+          : summary.tone === "failed" && canRetryFailed
+            ? "Retry failed step"
+            : summary.tone === "failed"
+              ? "Open Project"
+              : null;
     return (
       <section className="workspace new-project-view" data-testid="new-project-processing">
         <header className="new-project-head">
           <p className="eyebrow">New Project · Processing</p>
           <TippyMascot mood={mood} size="lg" />
-          <h1>Tippy is thinking...</h1>
+          <h1>{processingHeadline(summary.tone)}</h1>
           <p className="lede">{summary.stageLabel}</p>
         </header>
         <div className="new-project-source panel">
@@ -343,7 +403,9 @@ export function NewProjectView({
         </div>
         <div className="new-project-progress panel">
           <div className="new-project-progress-meta">
-            <strong>{percent != null ? `${percent}%` : summary.tone === "queued" ? "Queued" : summary.tone === "paused" || summary.tone === "recovery" ? "Paused" : "Working"}</strong>
+            <strong data-testid="processing-status-badge">
+              {processingStatusBadge(summary.tone, percent)}
+            </strong>
             <span>
               {summary.statusLabel}
               {formatElapsedLabel(summary.elapsedMs) ? ` · Elapsed ${formatElapsedLabel(summary.elapsedMs)}` : ""}
@@ -359,15 +421,45 @@ export function NewProjectView({
             {stages.map((stage) => (
               <li key={stage.id} data-status={stage.status}>
                 <span>{stage.label}</span>
-                <em>{stage.status === "complete" ? "Complete" : stage.status === "active" ? "Processing" : stage.status === "failed" ? "Failed" : "Waiting"}</em>
+                <em>{stageStatusLabel(stage.status)}</em>
               </li>
             ))}
           </ol>
-          {summary.error ? <p className="banner">{summary.error}</p> : null}
-          {error ? <p className="banner">{error}</p> : null}
+          {summary.error ? (
+            <p className="banner" role="alert" data-testid="processing-failure-reason">
+              {summary.error}
+            </p>
+          ) : null}
+          {error ? <p className="banner" role="alert">{error}</p> : null}
+          {localError ? <p className="banner" role="alert">{localError}</p> : null}
         </div>
         <div className="new-project-actions">
-          <button type="button" className="primary" onClick={onContinueBackground}>Continue in Background</button>
+          {showContinue ? (
+            <button type="button" className="primary" onClick={onContinueBackground}>
+              Continue in Background
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              data-testid="processing-primary-recovery"
+              onClick={
+                summary.tone === "failed" && canRetryFailed
+                  ? () => {
+                      setResumeBusy(true);
+                      setLocalError(null);
+                      void onRetryFailed()
+                        .catch((err: unknown) => {
+                          setLocalError(err instanceof Error ? err.message : String(err));
+                        })
+                        .finally(() => setResumeBusy(false));
+                    }
+                  : onOpenProject
+              }
+            >
+              {recoveryLabel ?? "Open Project"}
+            </button>
+          )}
           {canResumeActive ? (
             <button
               type="button"
@@ -386,9 +478,13 @@ export function NewProjectView({
                   .finally(() => setResumeBusy(false));
               }}
             >
-              {resumeBusy ? "Resuming…" : "Resume"}
+              {resumeBusy
+                ? "Resuming…"
+                : activeJob?.state === "cancelled" || activeJob?.state === "failed"
+                  ? "Resume Analysis"
+                  : "Resume"}
             </button>
-          ) : activeJob && activeJob.state !== "paused" ? (
+          ) : activeJob && activeJob.state !== "paused" && activeJob.state !== "cancelled" && activeJob.state !== "failed" ? (
             <button type="button" className="ghost" onClick={() => void onPauseActive()} disabled={resumeBusy}>
               Pause
             </button>

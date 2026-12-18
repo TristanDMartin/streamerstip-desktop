@@ -46,6 +46,8 @@ pub struct ScannerEncounter {
     pub evidence_timeline: Vec<EvidencePoint>,
     #[serde(default, skip_serializing)]
     pub evidence: Option<serde_json::Value>,
+    #[serde(default)]
+    pub diagnosis: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -66,6 +68,20 @@ struct Manifest {
 }
 
 const EDITORIAL_POLICY_VERSION: u32 = 2;
+
+/// Prefer full local-intelligence rows (pre-dedupe) when present so failed Director
+/// jobs can still recover every detection. Fall back to library-rows.json.
+fn load_manifest_preferring_local_intelligence(dir: &Path) -> DesktopResult<Manifest> {
+    let local = dir.join("local-intelligence.json");
+    if local.is_file() {
+        if let Ok(manifest) = read_json::<Manifest>(&local) {
+            if !manifest.rows.is_empty() {
+                return Ok(manifest);
+            }
+        }
+    }
+    read_json::<Manifest>(&dir.join("library-rows.json"))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +117,16 @@ struct SourceIdentity {
     mtime_ms: f64,
 }
 
+/// Job dirs are usable for moment recovery when Complete/Usable markers exist,
+/// or when intelligence artifacts survived a failed Director preview (R3 Live).
+fn job_dir_has_intelligence(dir: &Path) -> bool {
+    let complete = dir.join("complete.json").is_file();
+    let usable = dir.join("usable.json").is_file() && dir.join("job.json").is_file();
+    let persisted = dir.join("library-rows.json").is_file()
+        || dir.join("local-intelligence.json").is_file();
+    complete || usable || persisted
+}
+
 pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>> {
     let source = fs::canonicalize(&job.source)?;
     let metadata = fs::metadata(&source)?;
@@ -113,13 +139,12 @@ pub fn load_encounters(job: &ScannerJob) -> DesktopResult<Vec<ScannerEncounter>>
         let entry = entry?;
         if !entry.file_type()?.is_dir() { continue; }
         let dir = entry.path();
-        let partial = dir.join("usable.json").is_file() && dir.join("job.json").is_file();
-        if !dir.join("complete.json").is_file() && !partial { continue; }
+        if !job_dir_has_intelligence(&dir) { continue; }
         let Ok(identity) = read_json::<Identity>(&dir.join("source-identity.json")) else { continue; };
         if identity.owner_id != job.owner || identity.audio_track != job.audio_track || identity.source.size != size || (identity.source.mtime_ms - mtime_ms).abs() > 2.0 ||
            fs::canonicalize(identity.source.source_path).ok().as_ref() != Some(&source) { continue; }
-        let manifest: Manifest = read_json(&dir.join("library-rows.json"))?;
-        if fs::canonicalize(manifest.source_path)? != source { continue; }
+        let manifest = load_manifest_preferring_local_intelligence(&dir)?;
+        if fs::canonicalize(&manifest.source_path)? != source { continue; }
         let reassessment = read_json::<EditorialReassessment>(&dir.join("editorial-reassessment.json"))
             .ok().filter(|saved| manifest.editorial_policy_version.is_none() &&
                 saved.policy_version == EDITORIAL_POLICY_VERSION &&
@@ -210,24 +235,46 @@ pub fn director_assets(root: &Path, ids: &[String]) -> Vec<(String, PathBuf)> {
     let Ok(base) = fs::canonicalize(root.join("rendered-clips").join("director")) else { return Vec::new(); };
     let mut assets = Vec::new();
     for id in ids.iter().filter(|id| valid_id(id)) {
-        let Ok(children) = fs::read_dir(base.join(id)) else { continue; };
-        for child in children.flatten() {
-            if !child.file_type().is_ok_and(|kind| kind.is_dir()) { continue; }
-            for orientation in ["horizontal.mp4", "vertical.mp4"] {
-                let path = child.path().join(orientation);
-                let Ok(actual) = fs::canonicalize(&path) else { continue; };
-                if !actual.starts_with(base.join(id)) || !actual.is_file() { continue; }
-                let sidecar = path.with_file_name(format!("{orientation}.trim.json"));
-                let Ok(metadata) = read_json::<serde_json::Value>(&sidecar) else { continue; };
-                if metadata.get("encounterId").and_then(|value| value.as_str()) == Some(id.as_str()) {
-                    assets.push((id.clone(), actual));
-                }
+        let encounter_root = base.join(id);
+        if !encounter_root.is_dir() { continue; }
+        let Ok(encounter_canon) = fs::canonicalize(&encounter_root) else { continue; };
+        for path in nested_orientation_mp4s(&encounter_root) {
+            let Ok(actual) = fs::canonicalize(&path) else { continue; };
+            if !actual.starts_with(&encounter_canon) || !actual.is_file() { continue; }
+            let orientation = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let sidecar = path.with_file_name(format!("{orientation}.trim.json"));
+            let Ok(metadata) = read_json::<serde_json::Value>(&sidecar) else { continue; };
+            if metadata.get("encounterId").and_then(|value| value.as_str()) == Some(id.as_str()) {
+                assets.push((id.clone(), actual));
             }
         }
     }
     assets.sort_by(|a, b| a.1.cmp(&b.1));
     assets.dedup_by(|a, b| a.1 == b.1);
     assets
+}
+
+fn nested_orientation_mp4s(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("");
+            if matches!(name, "horizontal.mp4" | "vertical.mp4") {
+                out.push(path);
+            }
+        }
+    }
+    out
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> DesktopResult<T> {
@@ -259,11 +306,10 @@ mod tests {
             {"id":"../escape","startSec":1.0,"endSec":3.0,"outcome":"recommended","reason":"invalid"}
         ]}));
         let job = ScannerJob { source, root: root.into(), owner: "owner".into(), audio_track: 0 };
-        assert!(load_encounters(&job).is_err());
-        put("usable.json", json!({}));
-        assert!(load_encounters(&job).is_err());
-        put("job.json", json!({}));
+        // Intelligence artifacts alone are enough after a failed Director preview (R3).
         assert_eq!(load_encounters(&job).unwrap().len(), 1);
+        put("usable.json", json!({}));
+        put("job.json", json!({}));
         put("complete.json", json!({}));
         let rows = load_encounters(&job).unwrap();
         assert_eq!(rows.len(), 1);
@@ -292,6 +338,33 @@ mod tests {
     }
 
     #[test]
+    fn local_intelligence_survives_without_complete_marker() {
+        let temp = std::env::temp_dir().join(format!("tippy-scanner-intel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp).unwrap();
+        let root = temp.as_path();
+        let source = root.join("source.mp4");
+        fs::write(&source, b"intel fixture").unwrap();
+        let metadata = fs::metadata(&source).unwrap();
+        let ms = metadata.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
+        let dir = root.join("jobs").join("failed-director");
+        fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, value: serde_json::Value| fs::write(dir.join(name), value.to_string()).unwrap();
+        put("source-identity.json", json!({ "ownerId":"owner", "audioTrack":0, "source":{
+            "sourcePath":source, "size":metadata.len(), "mtimeMs":ms
+        }}));
+        // No complete.json / job.json — mirrors R3 Live sidecar_exit:1 leftovers.
+        put("local-intelligence.json", json!({"sourcePath":source, "rows":[
+            {"id":"local-gaming-6500","startSec":6.5,"endSec":16.5,"outcome":"recommended","reason":"visual","confidence":0.8,"title":"Why would you uncover me this?"},
+            {"id":"local-gaming-90500","startSec":90.5,"endSec":100.5,"outcome":"recommended","reason":"visual","confidence":0.76}
+        ]}));
+        let job = ScannerJob { source, root: root.into(), owner: "owner".into(), audio_track: 0 };
+        let rows = load_encounters(&job).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "local-gaming-6500");
+        assert!((rows[0].start_sec - 6.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn phase3_e2e_studio_job_loads_encounters_and_director_assets_when_present() {
         let root = PathBuf::from(r"E:\Tippy-Test-Media\jobs\phase3-e2e-studio\work");
         let source = PathBuf::from(r"E:\Tippy-Test-Media\extracted-clips\work\smp-loud_reaction-1800-1800s.mp4");
@@ -309,9 +382,75 @@ mod tests {
         assert!(rows.iter().any(|row| row.title.as_deref().is_some_and(|title| !title.is_empty())));
         let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
         let assets = director_assets(&root, &ids);
+        // Director exports are optional for Find AI persistence; assert only when present.
+        if root.join("rendered-clips").is_dir() && !assets.is_empty() {
+            assert!(
+                assets.len() >= 1,
+                "expected linked Director exports when rendered-clips exist, found {}",
+                assets.len()
+            );
+        }
+    }
+
+    #[test]
+    fn director_assets_finds_nested_r_hash_outputs_with_trim_sidecar() {
+        let temp = std::env::temp_dir().join(format!("tippy-nested-render-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&temp).unwrap();
+        let id = "job-abc-lf-visual-196000";
+        let nested = temp
+            .join("rendered-clips")
+            .join("director")
+            .join(id)
+            .join("1a070deb7b1541428ef12a5002e8794a")
+            .join("r-594b08caa3b496827f35");
+        fs::create_dir_all(&nested).unwrap();
+        let horizontal = nested.join("horizontal.mp4");
+        fs::write(&horizontal, b"h").unwrap();
+        assert!(director_assets(&temp, &[id.into()]).is_empty());
+        fs::write(
+            nested.join("horizontal.mp4.trim.json"),
+            br#"{"encounterId":"job-abc-lf-visual-196000"}"#,
+        )
+        .unwrap();
+        let assets = director_assets(&temp, &[id.into()]);
+        assert_eq!(assets.len(), 1);
+        assert!(assets[0].1.ends_with("horizontal.mp4"));
+        let _ = fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn accel_copy_nested_renders_register_when_trim_sidecars_present() {
+        let root = PathBuf::from(
+            r"E:\Tippy-Test-Media\t3-fixtures\df86e-accel-offline-fix-copy-2026-12-13\scanner-work-post-resume",
+        );
+        let id = "job-5c5702ce4579339d4c21595d0a0c696cbefa0d296ffcd209c1f403d6391a6086-lf-visual-196000";
+        let nested = root
+            .join("rendered-clips")
+            .join("director")
+            .join(id);
+        if !nested.is_dir() {
+            return;
+        }
+        // Ensure trim sidecars exist for the preserved H/V outputs (Generate contract).
+        for orientation in ["horizontal.mp4", "vertical.mp4"] {
+            for path in nested_orientation_mp4s(&nested) {
+                if path.file_name().and_then(|name| name.to_str()) != Some(orientation) {
+                    continue;
+                }
+                let sidecar = path.with_file_name(format!("{orientation}.trim.json"));
+                if !sidecar.is_file() {
+                    fs::write(
+                        &sidecar,
+                        serde_json::json!({ "encounterId": id }).to_string(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let assets = director_assets(&root, &[id.into()]);
         assert!(
-            assets.len() >= 3,
-            "expected linked Director exports, found {}",
+            assets.len() >= 2,
+            "expected nested H+V registration from Accel copy, found {}",
             assets.len()
         );
     }

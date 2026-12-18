@@ -1,6 +1,12 @@
 import { ClipRangeVideo } from "../components/ClipRangeVideo";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
+  highlightClassification,
+  HIGHLIGHT_CLASSIFICATION_FILTERS,
+  isBoilerplateEditorialExplanation,
+  shouldShowWhyWorthClipping,
+} from "../lib/highlightClassification";
+import {
   applyCanonicalMediaContract,
   reportDuplicateHighlightOrigins,
 } from "../lib/highlightDedupe";
@@ -22,6 +28,7 @@ import {
   renameFolder,
   renameLibraryItem,
   restoreItem,
+  revealLibraryAsset,
   saveHighlightBounds,
   recordHighlightFeedback,
   trashItem,
@@ -144,6 +151,30 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     // One shared media contract for AI Highlights, All Videos, folders, and filters.
     return applyCanonicalMediaContract(sorted);
   }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
+
+  // Keep bulk selection and filtering over the full catalog. Only materialize
+  // one page of variable-height cards and one explicitly requested decoder.
+  const pageSize = 24;
+  const [page, setPage] = useState(0);
+  const [preview, setPreview] = useState<{ id: string; seek?: number } | null>(null);
+  const pages = Math.max(1, Math.ceil(items.length / pageSize));
+  const current = Math.min(page, pages - 1);
+  const offset = current * pageSize;
+  const grid = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    setPage(0);
+    setPreview(null);
+  }, [filter, query, sort, highlights, classificationFilter]);
+  useEffect(() => {
+    if (preview && !items.slice(offset, offset + pageSize).some(item => item.id === preview.id)) {
+      setPreview(null);
+    }
+  }, [items, offset, preview]);
+  function changePage(next: number) {
+    setPreview(null);
+    setPage(next);
+    grid.current?.scrollIntoView?.({ block: "start" });
+  }
 
   async function consolidateDuplicateHighlights() {
     if (!duplicateOrigins.length) {
@@ -423,7 +454,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
             Classification
             <select value={classificationFilter} onChange={(event) => setClassificationFilter(event.target.value)}>
               <option value="">All classifications</option>
-              {["Top Highlight", "Historical Highlight", "Potential Highlight", "Needs Review", "Rejected"].map((label) => (
+              {HIGHLIGHT_CLASSIFICATION_FILTERS.map((label) => (
                 <option key={label}>{label}</option>
               ))}
             </select>
@@ -519,12 +550,16 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
               </p>
             </div>
           ) : (
-            <ul className="library-grid" data-testid="library-grid">
-              {items.map((item, index) => (
+            <>
+            <ul ref={grid} className="library-grid" data-testid="library-grid">
+              {items.slice(offset, offset + pageSize).map((item, index) => (
                 <LibraryCard
                   key={item.id}
                   item={item}
                   showEvidence={highlights}
+                  active={preview?.id === item.id}
+                  initialSeek={preview?.id === item.id ? preview.seek : undefined}
+                  activate={(seek) => setPreview({ id: item.id, seek })}
                   useApprovedRange={filter === "approved"}
                   folders={folders}
                   onOpenEditor={
@@ -541,7 +576,7 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
                   onExport={(options) => run(() => exportScannerEncounter({ ...options, itemId: item.id }))}
                   selected={selectedIds.has(item.id)}
-                  onSelect={(event) => toggleSelect(event, index, item.id)}
+                  onSelect={(event) => toggleSelect(event, offset + index, item.id)}
                   onRename={() =>
                     void run(async () => {
                       const title = window.prompt("Rename media", item.title);
@@ -583,9 +618,22 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                     void navigator.clipboard?.writeText(item.sourcePath);
                     setNotice(item.sourcePath);
                   }}
+                  onOpenFolder={() => {
+                    void revealLibraryAsset(item.sourcePath).catch((err: unknown) => {
+                      setError(err instanceof Error ? err.message : String(err));
+                    });
+                  }}
                 />
               ))}
             </ul>
+            {pages > 1 && (
+              <nav aria-label="Media pages" className="clip-range-controls">
+                <button type="button" className="ghost" disabled={!current} onClick={() => changePage(current - 1)}>Previous</button>
+                <span aria-live="polite">{current + 1} / {pages}</span>
+                <button type="button" className="ghost" disabled={current + 1 >= pages} onClick={() => changePage(current + 1)}>Next</button>
+              </nav>
+            )}
+            </>
           )}
         </div>
       </div>
@@ -795,13 +843,8 @@ function FolderNode({
   );
 }
 
-function highlightClassification(encounter: NonNullable<LibraryItem["encounter"]>): string {
-  if (encounter.outcome === "recommended") return encounter.editorialPolicyVersion === 2 ? "Top Highlight" : "Historical Highlight";
-  if (encounter.outcome === "false-positive") return "Rejected";
-  return encounter.editorial?.tier === "potential-highlight" ? "Potential Highlight" : "Needs Review";
-}
-
 function LibraryCard({
+  active, activate, initialSeek,
   onExport,
   item,
   showEvidence,
@@ -820,8 +863,12 @@ function LibraryCard({
   onRelink,
   onDeleteForever,
   onCopyPath,
+  onOpenFolder,
 }: {
   item: LibraryItem;
+  active: boolean;
+  activate: (seek?: number) => void;
+  initialSeek?: number;
   showEvidence: boolean;
   useApprovedRange: boolean;
   folders: LibraryFolder[];
@@ -839,6 +886,7 @@ function LibraryCard({
   onRelink: () => void;
   onDeleteForever: () => void;
   onCopyPath: () => void;
+  onOpenFolder: () => void;
 }) {
   const trashed = Boolean(item.trashedAt);
   const sizeLabel =
@@ -847,16 +895,25 @@ function LibraryCard({
   const aspectRatio = portrait ? "9 / 16" : item.aspect === "square" ? "1 / 1" : "16 / 9";
   const heavySource = isHeavyLibraryPreviewSource(item);
   const canPreview = !item.missing && isVideoFile(item.sourcePath) && !heavySource;
-  const previewSrc = canPreview ? convertFileSrc(item.sourcePath) : "";
+  const previewSrc = active && canPreview ? convertFileSrc(item.sourcePath) : "";
   const video = useRef<HTMLVideoElement>(null);
   const [versionId, setVersionId] = useState("");
   const [exporting, setExporting] = useState(false);
-  const [layout, setLayout] = useState<"full" | "balanced" | "reaction">("full");
-  const [region, setRegion] = useState("");
+  const [layout, setLayout] = useState<"full" | "balanced" | "floating" | "gameplay">("full");
+  const [region, setRegion] = useState(item.webcamGeometry?.crop ?? "");
   const [captions, setCaptions] = useState(true);
   const exportAs = async (orientation: "horizontal" | "vertical") => {
     setExporting(true);
-    try { await onExport({ orientation, layout, region, captions, version: versionId && versionId !== "evidence" ? versionId : null }); }
+    try {
+      const stored = item.webcamGeometry?.crop ?? "";
+      await onExport({
+        orientation,
+        layout: orientation === "horizontal" ? "full" : layout,
+        region: region.trim() || stored,
+        captions,
+        version: versionId && versionId !== "evidence" ? versionId : null,
+      });
+    }
     finally { setExporting(false); }
   };
   const encounter = item.encounter;
@@ -906,8 +963,17 @@ function LibraryCard({
         event.dataTransfer.effectAllowed = "move";
       }}
     >
-      {canPreview ? (
+      {canPreview && !active ? (
+        <button type="button" className="library-preview library-play" style={{ aspectRatio }}
+          aria-label={"Play " + item.title}
+          onClick={(event) => { event.stopPropagation(); activate(); }}>
+          {item.thumbnailPath && <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />}
+          <span>Play</span>
+        </button>
+      ) : canPreview ? (
         <ClipRangeVideo
+          startPlaying={initialSeek == null}
+          initialSeek={initialSeek}
           key={`${item.sourcePath}:${range.startSec}:${range.endSec}:${playback.isSourceView ? "source" : "clip"}`}
           sourcePath={item.sourcePath}
           deferRepair
@@ -925,7 +991,7 @@ function LibraryCard({
       ) : heavySource && !item.missing ? (
         <div className="library-preview" style={{ aspectRatio }} data-testid="library-heavy-offline">
           {item.thumbnailPath ? (
-            <img src={convertFileSrc(item.thumbnailPath)} alt="" />
+            <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />
           ) : null}
           <p className="empty">
             Large recording kept offline until a Guard-admitted playback copy exists.
@@ -942,15 +1008,27 @@ function LibraryCard({
       </div>
       {encounter && (
         <div onClick={(event) => event.stopPropagation()}>
-          <p><strong>{highlightClassification(encounter)}</strong> · {(range ?? encounter).startSec.toFixed(2)}–{(range ?? encounter).endSec.toFixed(2)} s
-            {" "}({formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))})</p>
+          <p data-testid="highlight-classification">
+            <strong>{highlightClassification(encounter)}</strong>
+            {" · "}
+            {(range ?? encounter).startSec.toFixed(2)}–{(range ?? encounter).endSec.toFixed(2)} s
+            {" "}({formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))})
+          </p>
           <p>{encounter.reason}</p>
-          {encounter.editorial?.explanation && encounter.editorial.explanation !== encounter.reason && (
+          {shouldShowWhyWorthClipping(encounter) ? (
+            <p className="notice">{encounter.whyWorthClipping}</p>
+          ) : null}
+          {encounter.editorial?.explanation
+            && encounter.editorial.explanation !== encounter.reason
+            && !isBoilerplateEditorialExplanation(encounter.editorial.explanation) ? (
             <p className="notice">{encounter.editorial.explanation}</p>
-          )}
-          {encounter.historicalReason && <p>Original recommendation: {encounter.historicalReason}</p>}
-          {highlightClassification(encounter) === "Historical Highlight" && <p>Saved recommendation from an earlier editorial policy.</p>}
-          {encounter.editorial?.factual && <p>Factual evidence: {encounter.editorial.factual}</p>}
+          ) : null}
+          {encounter.outcome === "recommended" && encounter.historicalReason ? (
+            <p>Original recommendation: {encounter.historicalReason}</p>
+          ) : null}
+          {highlightClassification(encounter) === "Historical Highlight" ? (
+            <p>Saved recommendation from an earlier editorial policy.</p>
+          ) : null}
           {onOpenEditor && canPreview && !trashed && (
             <button type="button" className="secondary" onClick={() => void onOpenEditor(versionId && versionId !== "evidence" ? versionId : null)}>Open in editor</button>
           )}
@@ -1008,6 +1086,7 @@ function LibraryCard({
                     <li key={index}>
                       <button type="button" className="ghost" disabled={!canPreview} onClick={() => {
                         setVersionId("evidence");
+                        activate(point.atSec);
                         const player = video.current;
                         if (player && Number.isFinite(player.duration)) {
                           player.pause();
@@ -1024,7 +1103,10 @@ function LibraryCard({
           {canPreview && !trashed && encounter.outcome !== "false-positive" && (
             <div>
               <label>Director layout <select value={layout} onChange={(event) => setLayout(event.target.value as typeof layout)}>
-                <option value="full">Full frame</option><option value="balanced">Balanced</option><option value="reaction">Facecam</option>
+                <option value="floating">Floating Webcam</option>
+                <option value="balanced">Balanced Split</option>
+                <option value="gameplay">Gameplay Only</option>
+                <option value="full">Horizontal Full</option>
               </select></label>
               {layout !== "full" && <label>Facecam region (%) <input value={region} placeholder="x,y,width,height"
                 onChange={(event) => setRegion(event.target.value)} /></label>}
@@ -1036,6 +1118,7 @@ function LibraryCard({
           {item.encounterBounds && (
             <button type="button" className="secondary" aria-pressed={!versionId} onClick={() => {
               setVersionId("");
+              activate(item.encounterBounds!.startSec);
               const player = video.current;
               if (player && Number.isFinite(player.duration)) {
                 player.pause();
@@ -1046,6 +1129,7 @@ function LibraryCard({
           {versions.map((version) => (
             <button key={version.id} type="button" className="secondary" aria-pressed={version.id === versionId} onClick={() => {
               setVersionId(version.id);
+              activate(version.startSec);
               if (video.current && Number.isFinite(video.current.duration)) {
                 video.current.pause();
                 video.current.currentTime = Math.min(version.startSec, video.current.duration);
@@ -1148,6 +1232,19 @@ function LibraryCard({
             Copy path
           </button>
         )}
+        {!item.missing && !trashed ? (
+          <button
+            type="button"
+            className="ghost"
+            data-testid="library-open-folder"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenFolder();
+            }}
+          >
+            Open Folder
+          </button>
+        ) : null}
         {trashed && !isOriginalLibraryItem(item) ? (
           <button
             type="button"
