@@ -188,4 +188,23 @@ describe("highlightDedupe", () => {
     expect(view.some((item) => item.id === "export:dup")).toBe(true);
     expect(view.find((item) => item.id === "export:dup")?.encounterId).toBe("wide");
   });
+
+  it("canonicalizes a thousand distinct library moments without a quadratic stall", () => {
+    const items = Array.from({ length: 1000 }, (_, n) =>
+      encounter({
+        id: "encounter:" + n,
+        title: "Moment " + n,
+        startSec: n * 20,
+        endSec: n * 20 + 5,
+        outcome: "needs-review",
+      }),
+    );
+    const started = performance.now();
+    const unique = uniqueLibraryMediaItems(items);
+    const reports = reportDuplicateHighlightOrigins(items);
+    const elapsed = performance.now() - started;
+    expect(unique.filter((item) => item.encounter)).toHaveLength(1000);
+    expect(reports).toHaveLength(0);
+    expect(elapsed).toBeLessThan(1500);
+  });
 });

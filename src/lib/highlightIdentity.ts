@@ -501,6 +501,9 @@ export function matchHighlightIdentity(
     }
   }
   if (gap > CROSS_WINDOW_GAP_MS && similarDuration(left, right)) {
+    if (!canMatchDistantFootage(left) || !canMatchDistantFootage(right)) {
+      return { duplicate: false, reason: null };
+    }
     if (visualConflict(left, right) || distinctCreatorEvents(left, right)) {
       return { duplicate: false, reason: null };
     }
@@ -710,16 +713,41 @@ export function candidateFromMoment(
   };
 }
 
+const libraryCandidateCache = new WeakMap<
+  LibraryItem,
+  {
+    encounter: NonNullable<LibraryItem["encounter"]>;
+    evidenceTimeline: NonNullable<LibraryItem["encounter"]>["evidenceTimeline"];
+    title: string;
+    sourcePath: string;
+    mediaId: string | null | undefined;
+    decision: LibraryItem["encounterDecision"];
+    candidate: HighlightIdentityCandidate;
+  }
+>();
+
 export function candidateFromLibraryItem(item: LibraryItem): HighlightIdentityCandidate | null {
   const encounter = item.encounter;
   if (!encounter) {
     return null;
   }
+  const cached = libraryCandidateCache.get(item);
+  if (
+    cached &&
+    cached.encounter === encounter &&
+    cached.evidenceTimeline === encounter.evidenceTimeline &&
+    cached.title === item.title &&
+    cached.sourcePath === item.sourcePath &&
+    cached.mediaId === item.mediaId &&
+    cached.decision === item.encounterDecision
+  ) {
+    return cached.candidate;
+  }
   const evidenceSequence = (encounter.evidenceTimeline ?? [])
     .filter((point) => /frame|hash|embed|visual/i.test(point.kind))
     .map((point) => point.text.trim())
     .filter((value) => value.length > 1);
-  return {
+  const candidate: HighlightIdentityCandidate = {
     id: item.id,
     mediaId: item.mediaId ?? item.sourcePath,
     sourcePath: item.sourcePath,
@@ -747,6 +775,24 @@ export function candidateFromLibraryItem(item: LibraryItem): HighlightIdentityCa
       ? 1
       : 0,
   };
+  libraryCandidateCache.set(item, {
+    encounter,
+    evidenceTimeline: encounter.evidenceTimeline,
+    title: item.title,
+    sourcePath: item.sourcePath,
+    mediaId: item.mediaId,
+    decision: item.encounterDecision,
+    candidate,
+  });
+  return candidate;
+}
+
+function canMatchDistantFootage(
+  candidate: HighlightIdentityCandidate,
+): boolean {
+  return Boolean(
+    visualSequence(candidate)?.length || candidate.visualEmbedding?.length,
+  );
 }
 
 export function sameLibraryHighlight(left: LibraryItem, right: LibraryItem): boolean {

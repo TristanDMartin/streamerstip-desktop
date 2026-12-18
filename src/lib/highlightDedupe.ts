@@ -82,42 +82,61 @@ function rank(item: LibraryItem): number {
   return candidate ? representativeScore(candidate) : 0;
 }
 
+function sourceKey(path: string | null | undefined): string {
+  return (path ?? "").replace(/\\/g, "/").toLowerCase();
+}
+
 function sameCanonicalMoment(left: LibraryItem, right: LibraryItem): boolean {
-  const leftCandidate = candidateFromLibraryItem(left);
-  const rightCandidate = candidateFromLibraryItem(right);
-  if (
-    leftCandidate &&
-    rightCandidate &&
-    visualConflict(leftCandidate, rightCandidate)
-  ) {
-    return false;
-  }
-  if (sameMoment(left, right)) {
-    return true;
-  }
-  if (left.sourcePath.replace(/\\/g, "/").toLowerCase() !== right.sourcePath.replace(/\\/g, "/").toLowerCase()) {
-    return false;
-  }
   const a = left.encounter;
   const b = right.encounter;
   if (!a || !b) {
     return false;
   }
-  const shared = overlap(a.startSec, a.endSec, b.startSec, b.endSec);
-  if (shared > 0) {
+  if (sourceKey(left.sourcePath) !== sourceKey(right.sourcePath)) {
     return false;
   }
+  const shared = overlap(a.startSec, a.endSec, b.startSec, b.endSec);
+  if (shared > 0) {
+    const leftCandidate = candidateFromLibraryItem(left);
+    const rightCandidate = candidateFromLibraryItem(right);
+    if (
+      leftCandidate &&
+      rightCandidate &&
+      visualConflict(leftCandidate, rightCandidate)
+    ) {
+      return false;
+    }
+    return sameMoment(left, right);
+  }
   return sameLibraryHighlight(left, right);
+}
+
+function groupBySource(items: LibraryItem[]): LibraryItem[][] {
+  const groups = new Map<string, LibraryItem[]>();
+  for (const item of items) {
+    const key = sourceKey(item.sourcePath);
+    const group = groups.get(key);
+    if (group) {
+      group.push(item);
+    } else {
+      groups.set(key, [item]);
+    }
+  }
+  return [...groups.values()];
 }
 
 /** One canonical highlight card per unique moment for Approvals / AI Highlights lists. */
 export function uniqueHighlightItems(items: LibraryItem[]): LibraryItem[] {
   const encounters = items.filter((item) => item.encounter && !item.trashedAt);
-  const ordered = [...encounters].sort((left, right) => rank(right) - rank(left));
   const kept: LibraryItem[] = [];
-  for (const item of ordered) {
-    if (kept.some((existing) => sameCanonicalMoment(existing, item))) continue;
-    kept.push(item);
+  for (const sourceItems of groupBySource(encounters)) {
+    const ordered = [...sourceItems].sort((left, right) => rank(right) - rank(left));
+    const sourceKept: LibraryItem[] = [];
+    for (const item of ordered) {
+      if (sourceKept.some((existing) => sameCanonicalMoment(existing, item))) continue;
+      sourceKept.push(item);
+    }
+    kept.push(...sourceKept);
   }
   return kept.sort((left, right) =>
     (left.encounter?.startSec ?? 0) - (right.encounter?.startSec ?? 0));
@@ -137,20 +156,22 @@ export function reportDuplicateHighlightOrigins(items: LibraryItem[]): Duplicate
   const encounters = items.filter((item) => item.encounter && !item.trashedAt);
   const reports: DuplicateOriginReport[] = [];
   const seen = new Set<string>();
-  for (const item of encounters) {
-    if (seen.has(item.id)) continue;
-    const group = encounters.filter((other) => other.id === item.id || sameCanonicalMoment(item, other));
-    if (group.length < 2) continue;
-    group.forEach((entry) => seen.add(entry.id));
-    const canonical = [...group].sort((left, right) => rank(right) - rank(left))[0];
-    reports.push({
-      canonicalId: canonical.id,
-      duplicateIds: group.filter((entry) => entry.id !== canonical.id).map((entry) => entry.id),
-      sourcePath: canonical.sourcePath,
-      startSec: canonical.encounter!.startSec,
-      endSec: canonical.encounter!.endSec,
-      note: "Same-event detections, including repeated footage at distant timestamps, can hide duplicates; files are not auto-deleted.",
-    });
+  for (const sourceItems of groupBySource(encounters)) {
+    for (const item of sourceItems) {
+      if (seen.has(item.id)) continue;
+      const group = sourceItems.filter((other) => other.id === item.id || sameCanonicalMoment(item, other));
+      if (group.length < 2) continue;
+      group.forEach((entry) => seen.add(entry.id));
+      const canonical = [...group].sort((left, right) => rank(right) - rank(left))[0];
+      reports.push({
+        canonicalId: canonical.id,
+        duplicateIds: group.filter((entry) => entry.id !== canonical.id).map((entry) => entry.id),
+        sourcePath: canonical.sourcePath,
+        startSec: canonical.encounter!.startSec,
+        endSec: canonical.encounter!.endSec,
+        note: "Same-event detections, including repeated footage at distant timestamps, can hide duplicates; files are not auto-deleted.",
+      });
+    }
   }
   return reports;
 }
