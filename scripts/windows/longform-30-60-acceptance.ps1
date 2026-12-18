@@ -678,10 +678,24 @@ function Invoke-LongformSession([string]$sessionKey) {
         Start-Sleep 8
         $null = Sample 'after_cancel'
         $null = Cap $hwnd "$label-05-cancelled.png"
-        # Resume
+        # Resume — processing surface may need the paused card / View Progress first.
+        $root = Get-Root $hwnd
+        $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+          [System.Windows.Automation.ControlType]::Button)
+        $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+        for ($i = 0; $i -lt $btns.Count; $i++) {
+          $el = $btns.Item($i)
+          $n = [string]$el.Current.Name
+          if ($n -and $n -match 'Paused|View Progress') {
+            try { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {}
+            Start-Sleep 2
+            break
+          }
+        }
         $root = Get-Root $hwnd
         $resumed = $false
-        if (Invoke-NamedButton $root 'Resume' 10) { $resumed = $true }
+        if (Invoke-NamedButton $root 'Resume' 20) { $resumed = $true }
         elseif (Invoke-NamedButton $root 'Find AI Highlights' 10) { $resumed = $true }
         if (-not $resumed) { throw 'FAIL: could not Resume after Cancel' }
         $resumeDone = $true
