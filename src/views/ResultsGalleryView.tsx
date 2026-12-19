@@ -1,7 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 
-import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { ClipRangeControls, ClipRangeVideo } from "../components/ClipRangeVideo";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { GalleryStillCapture } from "../components/GalleryStillCapture";
 import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
@@ -556,10 +556,12 @@ export function ResultsGalleryView({
       endMs: card.endMs,
       layout,
     });
+    const cachedStill = stills[key] ?? readCachedGalleryStill(key);
     const resolved = resolveGalleryThumbnail({
       momentPreviewPath: card.thumbnailPath,
       mediaThumbnailPath: media?.thumbnailPath ?? null,
-      cachedStill: stills[key] ?? readCachedGalleryStill(key),
+      cachedStill,
+      capturePending: Boolean(media) && !cachedStill,
     });
     return {
       state: resolved.state === "ready" ? "ready" : "preparing",
@@ -576,9 +578,6 @@ export function ResultsGalleryView({
       <header className="results-gallery-head">
         <div>
           <h1>Highlights</h1>
-          <p className="lede">
-            {recommendedCount} recommended · {needsReviewCount} to review
-          </p>
         </div>
         <div className="results-gallery-toolbar">
           <button
@@ -800,12 +799,14 @@ export function ResultsGalleryView({
           >
             {pageCards.map((card) => {
               const still = cardStill(card);
+              const selected = selectedIds.includes(card.momentId);
               return (
                 <article
                   key={card.momentId}
                   className={[
                     "panel results-gallery-card",
                     activeMomentId === card.momentId ? "is-active" : "",
+                    selected ? "is-selected" : "",
                     aspect === "horizontal" ? "is-horizontal" : "is-vertical",
                   ]
                     .filter(Boolean)
@@ -813,6 +814,25 @@ export function ResultsGalleryView({
                   data-testid={`gallery-card-${card.momentId}`}
                   onClick={() => setActiveMomentId(card.momentId)}
                 >
+                  <label
+                    className="results-gallery-select"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      aria-label={`Select ${card.title}`}
+                      data-testid={`gallery-select-${card.momentId}`}
+                      onChange={() =>
+                        setSelectedIds((current) =>
+                          current.includes(card.momentId)
+                            ? current.filter((id) => id !== card.momentId)
+                            : [...current, card.momentId],
+                        )
+                      }
+                    />
+                    Select
+                  </label>
                   {activeMomentId === card.momentId ? (
                     <GalleryPreview
                       card={card}
@@ -853,14 +873,6 @@ export function ResultsGalleryView({
                     className="results-gallery-card-actions"
                     onClick={(event) => event.stopPropagation()}
                   >
-                    <button
-                      type="button"
-                      className="ghost"
-                      data-testid={`gallery-play-action-${card.momentId}`}
-                      onClick={() => setActiveMomentId(card.momentId)}
-                    >
-                      Play
-                    </button>
                     <button
                       type="button"
                       className="ghost"
@@ -1079,40 +1091,46 @@ function GalleryPreview({
       className={`results-gallery-preview ${aspect === "vertical" ? "is-vertical" : "is-horizontal"}`}
       data-testid="gallery-active-preview"
       data-layout={spec.layout}
-      style={{ aspectRatio: galleryCardAspectRatio(aspect) }}
     >
-      <ClipRangeVideo
-        ref={(node) => {
-          videoRef.current = node;
-        }}
-        sourcePath={playback.sourcePath}
-        src={playback.src}
-        range={playback.range}
-        startPlaying
-        muted={false}
-        className={aspect === "vertical" ? "results-gallery-source-hidden" : "results-gallery-source"}
-      />
-      {aspect === "vertical" ? (
-        <CompositionCanvas
-          sourceRef={videoRef}
-          spec={spec}
-          interactiveFloating={interactiveFloating}
-          onFloatingCameraChange={onFloatingCameraChange}
+      <div
+        className={`results-gallery-stage ${aspect === "vertical" ? "is-vertical" : "is-horizontal"}`}
+        style={{ aspectRatio: galleryCardAspectRatio(aspect) }}
+      >
+        <ClipRangeVideo
+          ref={(node) => {
+            videoRef.current = node;
+          }}
+          sourcePath={playback.sourcePath}
+          src={playback.src}
+          range={playback.range}
+          startPlaying
+          muted={false}
+          hideControls
+          className={aspect === "vertical" ? "results-gallery-source-hidden" : "results-gallery-source"}
         />
-      ) : null}
-      {captionFrame?.phrase ? (
-        <p className="editor-caption" data-testid="gallery-caption">
-          {captionPreviewTokens(captionFrame).map((token, index) =>
-            token.active ? (
-              <span key={index} className="editor-caption-active">
-                {token.text}
-              </span>
-            ) : (
-              <span key={index}>{token.text}</span>
-            ),
-          )}
-        </p>
-      ) : null}
+        {aspect === "vertical" ? (
+          <CompositionCanvas
+            sourceRef={videoRef}
+            spec={spec}
+            interactiveFloating={interactiveFloating}
+            onFloatingCameraChange={onFloatingCameraChange}
+          />
+        ) : null}
+        {captionFrame?.phrase ? (
+          <p className="editor-caption" data-testid="gallery-caption">
+            {captionPreviewTokens(captionFrame).map((token, index) =>
+              token.active ? (
+                <span key={index} className="editor-caption-active">
+                  {token.text}
+                </span>
+              ) : (
+                <span key={index}>{token.text}</span>
+              ),
+            )}
+          </p>
+        ) : null}
+      </div>
+      <ClipRangeControls videoRef={videoRef} range={playback.range} />
       <GalleryClock
         videoRef={videoRef}
         startMs={card.startMs}

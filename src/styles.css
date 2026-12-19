@@ -2185,14 +2185,18 @@ textarea:focus,
 
 .library-composition-preview {
   position: relative;
+  display: grid;
+  gap: 8px;
   width: 100%;
-  aspect-ratio: 9 / 16;
-  background: #000;
+  background: transparent;
 }
 .library-composition-preview .composition-canvas {
   width: 100%;
-  height: 100%;
+  height: auto;
+  aspect-ratio: 9 / 16;
   display: block;
+  background: #000;
+  border-radius: 12px;
 }
 
 .library-preview {
@@ -4403,8 +4407,7 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
   outline: 1px solid var(--glass-highlight);
 }
 
-.results-gallery-thumb,
-.results-gallery-preview {
+.results-gallery-thumb {
   position: relative;
   width: 100%;
   aspect-ratio: 9 / 16;
@@ -4414,13 +4417,40 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
   color: var(--muted);
 }
 
-.results-gallery-preview.is-horizontal,
-.results-gallery-thumb.is-horizontal {
+.results-gallery-preview {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  color: var(--muted);
+}
+
+.results-gallery-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: #0b0e14;
+}
+
+.results-gallery-preview.is-waiting {
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: #0b0e14;
+  display: grid;
+  place-items: center;
+}
+
+.results-gallery-stage.is-horizontal,
+.results-gallery-thumb.is-horizontal,
+.results-gallery-preview.is-waiting.is-horizontal {
   aspect-ratio: 16 / 9;
 }
 
-.results-gallery-preview.is-vertical,
-.results-gallery-thumb.is-vertical {
+.results-gallery-stage.is-vertical,
+.results-gallery-thumb.is-vertical,
+.results-gallery-preview.is-waiting.is-vertical {
   aspect-ratio: 9 / 16;
 }
 
@@ -4431,10 +4461,22 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
 
 .results-gallery-thumb img,
 .results-gallery-source,
-.results-gallery-preview canvas {
+.results-gallery-stage canvas {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.results-gallery-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.results-gallery-card.is-selected {
+  outline: 1px solid rgba(0, 242, 254, 0.55);
 }
 
 .results-gallery-source-hidden {
@@ -4446,9 +4488,28 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
 }
 
 .results-gallery-preview .clip-range-controls,
-.results-gallery-preview.is-vertical .clip-range-controls,
-.results-gallery-preview.is-horizontal .clip-range-controls {
+.library-composition-preview .clip-range-controls {
   display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "play clock"
+    "seek seek";
+}
+
+.results-gallery-preview .clip-range-controls button,
+.library-composition-preview .clip-range-controls button {
+  grid-area: play;
+}
+
+.results-gallery-preview .clip-range-controls input[type="range"],
+.library-composition-preview .clip-range-controls input[type="range"] {
+  grid-area: seek;
+}
+
+.results-gallery-preview .clip-range-controls span,
+.library-composition-preview .clip-range-controls span {
+  grid-area: clock;
+  justify-self: end;
 }
 
 .results-gallery-card-meta,
@@ -4504,9 +4565,12 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
   grid-column: 2;
   grid-row: 1;
   max-width: min(280px, 100%);
-  max-height: calc(100vh - 280px);
   width: auto;
   margin: 0 auto;
+}
+
+.results-gallery-editor .results-gallery-stage {
+  max-height: calc(100vh - 340px);
 }
 
 .results-gallery-editor .results-gallery-edit,

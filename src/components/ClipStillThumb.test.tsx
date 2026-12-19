@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (path: string) => `asset://${path}`,
@@ -15,8 +15,13 @@ import { ClipStillThumb } from "./ClipStillThumb";
 const layout = defaultAssemblyLayout({ layout: "gameplay", facecam: "" });
 
 describe("ClipStillThumb", () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  });
+
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     sessionStorage.clear();
   });
 
@@ -53,5 +58,22 @@ describe("ClipStillThumb", () => {
       />,
     );
     expect(screen.getByTestId("home-thumb-unseen").tagName).toBe("IMG");
+  });
+
+  it("waits for a scored capture instead of showing an unscored unique still", () => {
+    render(
+      <ClipStillThumb
+        stillPath="/tmp/clip-unseen.jpg"
+        sharedStillPath="/tmp/recording-thumb.png"
+        captureSrc="http://127.0.0.1:9/clip.mp4"
+        layout={layout}
+        cacheKey="home-library:clip-unseen"
+        capture
+        testId="home-thumb-pending"
+      />,
+    );
+    expect(screen.getByTestId("home-thumb-pending").textContent).toMatch(
+      /Preparing preview/i,
+    );
   });
 });

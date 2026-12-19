@@ -6,6 +6,7 @@ import {
   homeHighlightCounts,
   homeHighlightCountsFromProject,
   isHighlightPreviewProject,
+  libraryCreatorTitle,
   recentHomeClips,
   visibleCreatorProjects,
 } from "./creatorProjects";
@@ -106,6 +107,40 @@ describe("creator projects", () => {
         startMs: 41_000,
       }),
     ).toBe("Clip at 0:41");
+    expect(
+      libraryCreatorTitle(
+        {
+          id: "export:saved-vertical",
+          kind: "export",
+          title: "saved-vertical.mp4",
+          sourcePath: "/tmp/saved-vertical.mp4",
+          projectId: "proj_main",
+          mediaId: "media_1",
+          width: 1080,
+          height: 1920,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          encounterId: "saved-clip",
+        },
+        [
+          {
+            ...encounter("saved-clip", "recommended", 10),
+            title: "Door slam",
+            encounter: {
+              id: "saved-clip",
+              startSec: 10,
+              endSec: 14,
+              outcome: "recommended",
+              reason: "Saved",
+              description: "The door slams",
+            },
+          },
+        ],
+      ),
+    ).toBe("Door slam");
   });
 
   it("counts Home highlights from the same gallery cards as Highlights", () => {

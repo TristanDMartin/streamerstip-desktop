@@ -158,6 +158,14 @@ describe("ResultsGalleryView", () => {
     );
   });
 
+  it("keeps an unscored unique still in preparation until a scored capture exists", () => {
+    const project = galleryProject();
+    project.moments[0]!.previewPath = "C:\\data\\clip-rec.jpg";
+    renderGallery(project);
+    expect(screen.getByTestId("gallery-thumb-preparing-enc_rec")).toBeTruthy();
+    expect(document.querySelector(".results-gallery-thumb img")).toBeNull();
+  });
+
   it("does not reuse the recording still or eligibility titles on gallery cards", () => {
     const project = galleryProject();
     project.media[0]!.thumbnailPath = "C:\\data\\thumb.png";
@@ -189,6 +197,29 @@ describe("ResultsGalleryView", () => {
     expect(screen.getByTestId("gallery-caption")).toBeTruthy();
     expect(screen.getByTestId("gallery-grid").getAttribute("data-aspect")).toBe("vertical");
     expect(screen.getByRole("group", { name: "Clip playback" })).toBeTruthy();
+    expect(
+      screen.getByTestId("gallery-active-preview").querySelector(".results-gallery-stage"),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByTestId("gallery-active-preview")
+        .querySelector(".results-gallery-stage .clip-range-controls"),
+    ).toBeNull();
+  });
+
+  it("exports the selected cards instead of only approved cards", async () => {
+    renderGallery();
+    fireEvent.click(screen.getByTestId("gallery-select-enc_rec"));
+    fireEvent.click(screen.getByTestId("gallery-batch-export"));
+    expect(screen.getByTestId("gallery-export-confirm").textContent).toMatch(
+      /Export 1 clip/,
+    );
+    fireEvent.click(screen.getByTestId("gallery-export-confirm-go"));
+    await waitFor(() => {
+      expect(exportScannerEncounter).toHaveBeenCalledWith(
+        expect.objectContaining({ itemId: "encounter:rec" }),
+      );
+    });
   });
 
   it("watches a clip when the card itself is clicked", () => {

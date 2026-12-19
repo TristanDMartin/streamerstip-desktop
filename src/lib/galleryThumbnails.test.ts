@@ -76,6 +76,14 @@ describe("gallery thumbnails", () => {
         cachedStill: null,
       }),
     ).toEqual({ state: "ready", path: "/tmp/clip-164.jpg" });
+    expect(
+      resolveGalleryThumbnail({
+        momentPreviewPath: "/tmp/clip-164.jpg",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+        cachedStill: null,
+        capturePending: true,
+      }),
+    ).toEqual({ state: "preparing", path: null });
   });
 
   it("keys stills by clip, format, and layout", () => {

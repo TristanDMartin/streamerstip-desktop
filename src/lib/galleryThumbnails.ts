@@ -9,6 +9,7 @@ export interface GalleryThumbnailSource {
   momentPreviewPath: string | null;
   mediaThumbnailPath: string | null;
   cachedStill: string | null;
+  capturePending?: boolean;
 }
 
 const STILL_EXT = /\.(jpe?g|png|webp|gif)$/i;
@@ -99,6 +100,9 @@ export function resolveGalleryThumbnail(
 ): { state: GalleryThumbnailState; path: string | null } {
   if (isStillImagePath(source.cachedStill)) {
     return { state: "ready", path: source.cachedStill };
+  }
+  if (source.capturePending) {
+    return { state: "preparing", path: null };
   }
   const uniqueMoment = uniqueClipStillPath(
     source.momentPreviewPath,

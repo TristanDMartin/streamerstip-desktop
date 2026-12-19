@@ -1,5 +1,6 @@
 import type { LibraryItem, Project, ProjectCard } from "../types";
 import { applyCanonicalMediaContract } from "./highlightDedupe";
+import { creatorClipTitle } from "./highlightClassification";
 import type { RangeEvidenceMap } from "./highlightIdentity";
 import {
   galleryCardsFromProject,
@@ -86,6 +87,32 @@ export function homeHighlightCountsFromProject(
     needsReview,
     uniqueMoments: cards.length,
   };
+}
+
+export function libraryCreatorTitle(
+  item: LibraryItem,
+  items: LibraryItem[] = [],
+): string {
+  const parentId = item.encounterId?.trim() ?? "";
+  const encounterItem = item.encounter
+    ? item
+    : items.find((row) => {
+        const encounterId = row.encounter?.id?.trim() ?? "";
+        return (
+          Boolean(encounterId) &&
+          (encounterId === parentId || row.id === `encounter:${parentId}`)
+        );
+      }) ?? null;
+  const encounter = encounterItem?.encounter;
+  if (!encounterItem || !encounter) {
+    return item.title;
+  }
+  return creatorClipTitle({
+    title: encounterItem.title,
+    description: encounter.description,
+    explanation: encounter.reason,
+    startMs: Math.round(encounter.startSec * 1000),
+  });
 }
 
 export function recentHomeClips(

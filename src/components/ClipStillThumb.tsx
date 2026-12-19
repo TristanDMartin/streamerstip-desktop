@@ -64,7 +64,12 @@ export function ClipStillThumb({
       setCaptured(cached);
     }
   }, [cacheKey]);
-  const ready = captured || uniqueStill || readCachedGalleryStill(cacheKey) || "";
+  const capturePending = !captured && (capture || Boolean(captureSrc));
+  const ready =
+    captured ||
+    (!capturePending && uniqueStill) ||
+    readCachedGalleryStill(cacheKey) ||
+    "";
   if (ready) {
     return (
       <img

@@ -1,10 +1,9 @@
-import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { ClipRangeControls, ClipRangeVideo } from "../components/ClipRangeVideo";
 import { ClipStillThumb } from "../components/ClipStillThumb";
 import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
-  creatorClipTitle,
   highlightClassification,
   HIGHLIGHT_CLASSIFICATION_FILTERS,
   isBoilerplateEditorialExplanation,
@@ -78,6 +77,7 @@ import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
 import {
   homeHighlightCounts,
   homeHighlightCountsFromProject,
+  libraryCreatorTitle,
 } from "../lib/creatorProjects";
 
 const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
@@ -676,6 +676,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
                   key={item.id}
                   item={item}
                   clipGroup={highlights ? undefined : group}
+                  catalogItems={catalog.items}
                   showEvidence={highlights}
                   sharedStillPath={sharedStillPath}
                   previewOrigin={previewOrigin}
@@ -1021,6 +1022,7 @@ function LibraryCard({
   onExport,
   item,
   clipGroup,
+  catalogItems = [],
   encounterItemId = null,
   showEvidence,
   sharedStillPath = null,
@@ -1051,6 +1053,7 @@ function LibraryCard({
     horizontal: LibraryItem | null;
     vertical: LibraryItem | null;
   };
+  catalogItems?: LibraryItem[];
   encounterItemId?: string | null;
   sharedStillPath?: string | null;
   previewOrigin?: string;
@@ -1144,14 +1147,7 @@ function LibraryCard({
     setCompositionTick((value) => value + 1);
   }
   const encounter = item.encounter;
-  const displayTitle = encounter
-    ? creatorClipTitle({
-        title: item.title,
-        description: encounter.description,
-        explanation: encounter.reason,
-        startMs: Math.round(encounter.startSec * 1000),
-      })
-    : item.title;
+  const displayTitle = libraryCreatorTitle(item, catalogItems);
   const cardMedia =
     projectMedia.find((media) => media.originalPath === item.sourcePath) ??
     mediaFromLibraryItem(item);
@@ -1279,6 +1275,7 @@ function LibraryCard({
             src={previewSrc}
             poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
             muted
+            hideControls={Boolean(encounter)}
             range={range}
             width={item.width ?? undefined}
             height={item.height ?? undefined}
@@ -1291,6 +1288,9 @@ function LibraryCard({
               interactiveFloating={sharedComposition.layout === "floating"}
               onFloatingCameraChange={applyLibraryWebcam}
             />
+          ) : null}
+          {encounter ? (
+            <ClipRangeControls videoRef={video} range={range} />
           ) : null}
         </div>
       ) : heavySource && !item.missing ? (

@@ -702,6 +702,8 @@ describe("LibraryView", () => {
     render(<LibraryView />);
     expect(await screen.findByTestId("library-item-export:saved-vertical")).toBeTruthy();
     expect(screen.queryByTestId("library-item-encounter:saved-clip")).toBeNull();
+    expect(screen.getByText("Saved clip")).toBeTruthy();
+    expect(screen.queryByText("saved-vertical.mp4")).toBeNull();
     expect(screen.getByRole("button", { name: "Download vertical" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Export horizontal" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Download horizontal" })).toBeNull();
@@ -709,5 +711,57 @@ describe("LibraryView", () => {
     await waitFor(() =>
       expect(revealLibraryAsset).toHaveBeenCalledWith("/tmp/saved-vertical.mp4"),
     );
+  });
+
+  it("offers Export when a generated file is missing", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:saved-clip",
+          kind: "encounter",
+          title: "Saved clip",
+          sourcePath: "/tmp/source.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: null,
+          height: null,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "saved-clip",
+            startSec: 10,
+            endSec: 14,
+            outcome: "recommended",
+            reason: "Saved",
+          },
+        },
+        {
+          id: "export:saved-vertical",
+          kind: "export",
+          title: "saved-vertical.mp4",
+          sourcePath: "/tmp/saved-vertical.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: 1080,
+          height: 1920,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: true,
+          aspect: "vertical",
+          encounterId: "saved-clip",
+        },
+      ],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByTestId("library-item-export:saved-vertical")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download vertical" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Export vertical" })).toBeTruthy();
   });
 });
