@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import {
+  GALLERY_STILL_CAPTURE_TIMEOUT_MS,
   gallerySeeksInsideRange,
   scoreStillPixels,
   stillLuminanceMean,
@@ -52,10 +53,30 @@ export function GalleryStillCapture({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !src || !candidates.length) {
+    if (!video) {
+      return;
+    }
+    if (!src || !candidates.length) {
+      onFailedRef.current?.();
       return;
     }
     let cancelled = false;
+    let finished = false;
+    const finish = (readyUrl: string) => {
+      if (cancelled || finished) {
+        return;
+      }
+      finished = true;
+      window.clearTimeout(timeout);
+      if (readyUrl) {
+        onReadyRef.current(readyUrl);
+        return;
+      }
+      onFailedRef.current?.();
+    };
+    const timeout = window.setTimeout(() => {
+      finish("");
+    }, GALLERY_STILL_CAPTURE_TIMEOUT_MS);
     let index = 0;
     let bestScore = -1;
     let bestMean = -1;
@@ -103,12 +124,7 @@ export function GalleryStillCapture({
           seekNext();
           return;
         }
-        const readyUrl = bestScore > 0 ? bestUrl : fallbackUrl;
-        if (readyUrl) {
-          onReadyRef.current(readyUrl);
-        } else {
-          onFailedRef.current?.();
-        }
+        finish(bestScore > 0 ? bestUrl : fallbackUrl);
         return;
       }
       video.currentTime = target;
@@ -128,17 +144,10 @@ export function GalleryStillCapture({
         seekNext();
         return;
       }
-      const readyUrl = bestScore > 0 ? bestUrl : fallbackUrl;
-      if (readyUrl) {
-        onReadyRef.current(readyUrl);
-      } else {
-        onFailedRef.current?.();
-      }
+      finish(bestScore > 0 ? bestUrl : fallbackUrl);
     };
     const onError = () => {
-      if (!cancelled) {
-        onFailedRef.current?.();
-      }
+      finish("");
     };
     video.addEventListener("seeked", onSeeked);
     video.addEventListener("loadeddata", seekNext);
@@ -147,6 +156,7 @@ export function GalleryStillCapture({
     video.load();
     return () => {
       cancelled = true;
+      window.clearTimeout(timeout);
       video.removeEventListener("seeked", onSeeked);
       video.removeEventListener("loadeddata", seekNext);
       video.removeEventListener("error", onError);

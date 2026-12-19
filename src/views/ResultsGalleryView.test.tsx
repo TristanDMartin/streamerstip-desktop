@@ -390,6 +390,41 @@ describe("ResultsGalleryView", () => {
       expect(screen.queryByTestId("gallery-quick-edit")).toBeNull();
     });
     expect(screen.queryByTestId("gallery-caption")).toBeNull();
+    cleanup();
+    renderGallery();
+    fireEvent.click(screen.getByTestId("gallery-edit-enc_rec"));
+    expect(screen.getByTestId("gallery-trim-start")).toHaveProperty("value", "1500");
+    expect(screen.getByTestId("gallery-layout-balanced-split").className).toContain(
+      "primary",
+    );
+  });
+
+  it("keeps an inactive card still while another clip plays", () => {
+    const project = galleryProject();
+    project.moments.push(moment("enc_two", "Recommended", "Second finish", 12000));
+    project.moments[2]!.previewPath = "C:\\data\\clip-two.jpg";
+    renderGallery(project);
+    expect(screen.getByTestId("gallery-card-enc_two").querySelector("img")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
+    expect(screen.getByTestId("gallery-active-preview")).toBeTruthy();
+    expect(screen.getByTestId("gallery-card-enc_two").querySelector("img")).toBeTruthy();
+    expect(screen.getByTestId("gallery-active-player-count").textContent).toBe("1");
+  });
+
+  it("marks a failed still and continues capturing the next recommended card", async () => {
+    const project = galleryProject();
+    project.moments.push(moment("enc_two", "Recommended", "Second finish", 12000));
+    renderGallery(project);
+    const capture = document.querySelector("[data-gallery-capture='true']");
+    expect(capture).toBeTruthy();
+    fireEvent.error(capture!);
+    await waitFor(() => {
+      expect(screen.getByTestId("gallery-thumb-failed-enc_rec").textContent).toMatch(
+        /Preview unavailable/i,
+      );
+    });
+    expect(screen.getByTestId("gallery-thumb-preparing-enc_two")).toBeTruthy();
+    expect(document.querySelectorAll("[data-gallery-capture='true']")).toHaveLength(1);
   });
 
   it("keeps Floating Webcam selected when detection is uncertain and asks for a webcam", () => {

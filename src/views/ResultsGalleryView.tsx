@@ -26,7 +26,9 @@ import {
   GALLERY_THUMBNAIL_FAIL_LABEL,
   GALLERY_THUMBNAIL_PREP_LABEL,
   galleryCardAspectRatio,
+  GALLERY_PREVIEW_RETRY_LIMIT,
   gallerySeekCandidatesSec,
+  galleryStillIsReady,
   galleryThumbnailCacheKey,
   readCachedGalleryStill,
   resolveGalleryThumbnail,
@@ -289,7 +291,14 @@ export function ResultsGalleryView({
       endMs: card.endMs,
       layout: galleryAssemblyLayout(card.edit, media, aspect).layout,
     });
-    return !stills[key] && !readCachedGalleryStill(key);
+    if (failedStills[key]) {
+      return false;
+    }
+    return !galleryStillIsReady({
+      cachedStill: stills[key] ?? readCachedGalleryStill(key),
+      momentPreviewPath: card.thumbnailPath,
+      mediaThumbnailPath: media?.thumbnailPath ?? null,
+    });
   }) ?? null;
   const pendingWindowCard =
     recommendedCards.find((card) => {
@@ -363,6 +372,22 @@ export function ResultsGalleryView({
     },
     [aspect, captureCard, media, project.projectId, rememberStill],
   );
+  const markStillFailed = useCallback(
+    (card: GalleryCard) => {
+      const key = galleryThumbnailCacheKey({
+        projectId: project.projectId,
+        momentId: card.momentId,
+        aspect,
+        startMs: card.startMs,
+        endMs: card.endMs,
+        layout: galleryAssemblyLayout(card.edit, media, aspect).layout,
+      });
+      setFailedStills((current) =>
+        current[key] ? current : { ...current, [key]: true },
+      );
+    },
+    [aspect, media, project.projectId],
+  );
 
   useEffect(() => {
     setPreviewRetry(0);
@@ -378,7 +403,7 @@ export function ResultsGalleryView({
     if (!activeCard || !media || !onRequestPreviewWindow || !playback?.needsPreviewWindow) {
       return;
     }
-    if (previewRetry >= 8) {
+    if (previewRetry >= GALLERY_PREVIEW_RETRY_LIMIT) {
       return;
     }
     let cancelled = false;
@@ -419,7 +444,7 @@ export function ResultsGalleryView({
     if (!captureCard || !media || !onRequestPreviewWindow || !captureNeedsWindow) {
       return;
     }
-    if (captureRetry >= 8) {
+    if (captureRetry >= GALLERY_PREVIEW_RETRY_LIMIT) {
       return;
     }
     let cancelled = false;
@@ -456,7 +481,7 @@ export function ResultsGalleryView({
     if (!pendingWindowCard || !media || !onRequestPreviewWindow) {
       return;
     }
-    if (windowRetry >= 8) {
+    if (windowRetry >= GALLERY_PREVIEW_RETRY_LIMIT) {
       return;
     }
     let cancelled = false;
@@ -485,6 +510,36 @@ export function ResultsGalleryView({
     pendingWindowCard,
     windowRetry,
   ]);
+
+  useEffect(() => {
+    if (!captureCard) {
+      return;
+    }
+    const captureNeedsWindow =
+      Boolean(capturePlayback?.needsPreviewWindow) ||
+      Boolean(
+        capturePlayback?.sourcePath &&
+          !galleryCaptureSourceAllowed(dataDir, capturePlayback.sourcePath),
+      );
+    if (!captureNeedsWindow || captureRetry < GALLERY_PREVIEW_RETRY_LIMIT) {
+      return;
+    }
+    markStillFailed(captureCard);
+  }, [
+    captureCard,
+    capturePlayback?.needsPreviewWindow,
+    capturePlayback?.sourcePath,
+    captureRetry,
+    dataDir,
+    markStillFailed,
+  ]);
+
+  useEffect(() => {
+    if (!pendingWindowCard || windowRetry < GALLERY_PREVIEW_RETRY_LIMIT) {
+      return;
+    }
+    markStillFailed(pendingWindowCard);
+  }, [markStillFailed, pendingWindowCard, windowRetry]);
 
   useEffect(() => {
     if (!media?.previewPath || media.previewWindowStartMs == null) {
@@ -656,7 +711,7 @@ export function ResultsGalleryView({
       mediaThumbnailPath: media?.thumbnailPath ?? null,
       cachedStill,
       capturePending: Boolean(media) && !cachedStill && !failedStills[key],
-      captureFailed: Boolean(failedStills[key]),
+      captureFailed: Boolean(failedStills[key]) || !media,
     });
     return {
       state:
@@ -974,6 +1029,10 @@ export function ResultsGalleryView({
                         interactiveFloating={canDragWebcam}
                         onFloatingCameraChange={applyWebcamControls}
                         holdPortraitCrop={needsWebcam}
+                        previewFailed={
+                          previewRetry >= GALLERY_PREVIEW_RETRY_LIMIT &&
+                          Boolean(playback?.needsPreviewWindow)
+                        }
                       />
                       {needsWebcam ? (
                         <div className="notice" data-testid="gallery-webcam-needed">
@@ -1133,17 +1192,7 @@ export function ResultsGalleryView({
           layout={galleryAssemblyLayout(captureCard.edit, media, aspect)}
           aspect={aspect}
           onReady={rememberStillForCapture}
-          onFailed={() => {
-            const key = galleryThumbnailCacheKey({
-              projectId: project.projectId,
-              momentId: captureCard.momentId,
-              aspect,
-              startMs: captureCard.startMs,
-              endMs: captureCard.endMs,
-              layout: galleryAssemblyLayout(captureCard.edit, media, aspect).layout,
-            });
-            setFailedStills((current) => ({ ...current, [key]: true }));
-          }}
+          onFailed={() => markStillFailed(captureCard)}
         />
       ) : null}
       <span hidden data-testid="gallery-active-player-count">
@@ -1209,6 +1258,7 @@ function GalleryPreview({
   interactiveFloating = false,
   onFloatingCameraChange,
   holdPortraitCrop = false,
+  previewFailed = false,
 }: {
   card: GalleryCard;
   aspect: GalleryAspect;
@@ -1220,14 +1270,15 @@ function GalleryPreview({
   interactiveFloating?: boolean;
   onFloatingCameraChange?: (next: FloatingCameraControls) => void;
   holdPortraitCrop?: boolean;
+  previewFailed?: boolean;
 }) {
   if (!playback?.src) {
     return (
       <div
         className={`results-gallery-preview is-waiting ${aspect === "horizontal" ? "is-horizontal" : "is-vertical"}`}
-        data-testid="gallery-preview-waiting"
+        data-testid={previewFailed ? "gallery-preview-failed" : "gallery-preview-waiting"}
       >
-        Preparing preview…
+        {previewFailed ? GALLERY_THUMBNAIL_FAIL_LABEL : "Preparing preview…"}
       </div>
     );
   }

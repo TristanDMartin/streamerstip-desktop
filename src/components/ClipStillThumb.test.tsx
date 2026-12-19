@@ -74,4 +74,19 @@ describe("ClipStillThumb", () => {
     );
     expect(screen.getByTestId("home-thumb-pending").tagName).toBe("IMG");
   });
+
+  it("shows Preview unavailable when capture cannot finish", () => {
+    render(
+      <ClipStillThumb
+        stillPath={null}
+        layout={layout}
+        cacheKey="home-library:clip-failed"
+        unavailable
+        testId="home-thumb-failed"
+      />,
+    );
+    expect(screen.getByTestId("home-thumb-failed").textContent).toMatch(
+      /Preview unavailable/i,
+    );
+  });
 });

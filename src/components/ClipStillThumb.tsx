@@ -38,7 +38,9 @@ export function ClipStillThumb({
   aspect = "vertical",
   cacheKey,
   capture = false,
+  unavailable = false,
   onReady,
+  onFailed,
   testId,
 }: {
   stillPath: string | null;
@@ -52,7 +54,9 @@ export function ClipStillThumb({
   aspect?: GalleryAspect;
   cacheKey: string;
   capture?: boolean;
+  unavailable?: boolean;
   onReady?: (dataUrl: string) => void;
+  onFailed?: () => void;
   testId?: string;
 }) {
   const uniqueStill = uniqueClipStillPath(stillPath, sharedStillPath);
@@ -65,7 +69,12 @@ export function ClipStillThumb({
       setCaptured(cached);
     }
   }, [cacheKey]);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(unavailable);
+  useEffect(() => {
+    if (unavailable) {
+      setFailed(true);
+    }
+  }, [unavailable]);
   const ready =
     captured ||
     uniqueStill ||
@@ -85,9 +94,11 @@ export function ClipStillThumb({
   return (
     <>
       <span data-testid={testId}>
-        {failed ? GALLERY_THUMBNAIL_FAIL_LABEL : GALLERY_THUMBNAIL_PREP_LABEL}
+        {failed || unavailable
+          ? GALLERY_THUMBNAIL_FAIL_LABEL
+          : GALLERY_THUMBNAIL_PREP_LABEL}
       </span>
-      {capture && captureSrc && !failed ? (
+      {capture && captureSrc && !failed && !unavailable ? (
         <GalleryStillCapture
           src={captureSrc}
           seekSec={seekSec}
@@ -101,7 +112,10 @@ export function ClipStillThumb({
             setCaptured(dataUrl);
             onReady?.(dataUrl);
           }}
-          onFailed={() => setFailed(true)}
+          onFailed={() => {
+            setFailed(true);
+            onFailed?.();
+          }}
         />
       ) : null}
     </>

@@ -304,9 +304,31 @@ describe("HomeView", () => {
     expect(screen.getByTestId("home-review-count").textContent).toBe("1");
     expect(screen.getByText("Clip at 2:44")).toBeTruthy();
     expect(screen.queryByText("Encounter at 164.0s")).toBeNull();
+    expect(screen.queryByText("Maybe later")).toBeNull();
     expect(screen.getByTestId("home-clip-thumb-enc_a").textContent).toMatch(
       /Preparing preview/i,
     );
+  });
+
+  it("hides technical library errors on Home", async () => {
+    vi.mocked(listLibrary).mockRejectedValueOnce(
+      new Error("open failed at E:\\Tippy-Test-Media\\library.json"),
+    );
+    render(
+      <HomeView
+        projects={[]}
+        jobs={[]}
+        onOpen={vi.fn()}
+        onOpenProjects={vi.fn()}
+        onOpenHighlights={vi.fn()}
+        onNewProject={vi.fn()}
+        onImportVideo={vi.fn()}
+        onViewProgress={vi.fn()}
+      />,
+    );
+    const error = await screen.findByTestId("home-error");
+    expect(error.textContent).not.toContain("E:\\");
+    expect(error.textContent).toMatch(/Try again/i);
   });
 
   it("labels a failed project as failed and recoverable", async () => {

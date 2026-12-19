@@ -5,6 +5,7 @@ import { ClipStillThumb } from "../components/ClipStillThumb";
 import { TippyMascot } from "../components/TippyMascot";
 import { IconSparkles, IconUpload } from "../components/Icons";
 import { listLibrary } from "../api";
+import { creatorSafeCreatorMessage } from "../lib/enginePin";
 import {
   creatorClipTitle,
   creatorProjectName,
@@ -17,7 +18,9 @@ import {
 import { formatWhen } from "../lib/format";
 import { pathWithinDataDir } from "../lib/mediaPlaybackUrl";
 import {
+  GALLERY_PREVIEW_RETRY_LIMIT,
   gallerySeekCandidatesSec,
+  galleryStillIsReady,
   galleryThumbnailCacheKey,
   readCachedGalleryStill,
 } from "../lib/galleryThumbnails";
@@ -172,7 +175,7 @@ export function HomeView({
 
       {libraryError ? (
         <p className="banner" data-testid="home-error">
-          {libraryError}
+          {creatorSafeCreatorMessage(libraryError)}
         </p>
       ) : null}
 
@@ -306,10 +309,11 @@ function HomeRecentClips({
   onOpenHighlights: () => void;
 }) {
   const [capturedIds, setCapturedIds] = useState<string[]>([]);
+  const [failedIds, setFailedIds] = useState<string[]>([]);
   const [previewRetry, setPreviewRetry] = useState(0);
   const captureCard =
     galleryCards.find((card) => {
-      if (capturedIds.includes(card.momentId)) {
+      if (capturedIds.includes(card.momentId) || failedIds.includes(card.momentId)) {
         return false;
       }
       const layout = galleryAssemblyLayout(card.edit, media, "vertical");
@@ -323,7 +327,14 @@ function HomeRecentClips({
           layout: layout.layout,
         }),
       );
-      return !cached;
+      return !galleryStillIsReady({
+        cachedStill: cached,
+        momentPreviewPath: card.thumbnailPath,
+        mediaThumbnailPath:
+          media?.thumbnailPath ??
+          libraryItems.find((item) => item.kind === "original")?.thumbnailPath ??
+          null,
+      });
     }) ?? null;
   useEffect(() => {
     setPreviewRetry(0);
@@ -348,7 +359,7 @@ function HomeRecentClips({
     ) {
       return;
     }
-    if (previewRetry >= 8) {
+    if (previewRetry >= GALLERY_PREVIEW_RETRY_LIMIT) {
       return;
     }
     let cancelled = false;
@@ -372,6 +383,21 @@ function HomeRecentClips({
     playback?.needsPreviewWindow,
     previewRetry,
   ]);
+
+  useEffect(() => {
+    if (
+      !captureCard ||
+      !playback?.needsPreviewWindow ||
+      previewRetry < GALLERY_PREVIEW_RETRY_LIMIT
+    ) {
+      return;
+    }
+    setFailedIds((current) =>
+      current.includes(captureCard.momentId)
+        ? current
+        : [...current, captureCard.momentId],
+    );
+  }, [captureCard, playback?.needsPreviewWindow, previewRetry]);
 
   const sharedStill =
     media?.thumbnailPath ??
@@ -438,8 +464,16 @@ function HomeRecentClips({
                           layout: layout.layout,
                         })}
                         capture={captureCard?.momentId === card.momentId}
+                        unavailable={failedIds.includes(card.momentId)}
                         onReady={() =>
                           setCapturedIds((current) =>
+                            current.includes(card.momentId)
+                              ? current
+                              : [...current, card.momentId],
+                          )
+                        }
+                        onFailed={() =>
+                          setFailedIds((current) =>
                             current.includes(card.momentId)
                               ? current
                               : [...current, card.momentId],

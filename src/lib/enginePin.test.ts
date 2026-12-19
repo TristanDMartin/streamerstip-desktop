@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   creatorEngineMismatchMessage,
+  creatorSafeCreatorMessage,
   creatorSafeGalleryMessage,
   engineMismatchPrompt,
   engineShaMatches,
@@ -156,5 +157,11 @@ describe("enginePin", () => {
         "MEDIA_ELEMENT_ERROR at E:\\Tippy-Test-Media\\clip.mp4",
       ),
     ).not.toContain("E:\\");
+    expect(
+      creatorSafeCreatorMessage(
+        "open failed at E:\\Tippy-Test-Media\\library.json",
+      ),
+    ).not.toContain("E:\\");
+    expect(creatorSafeCreatorMessage("Trash is empty")).toBe("Trash is empty");
   });
 });

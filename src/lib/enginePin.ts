@@ -29,18 +29,36 @@ export function creatorEngineMismatchMessage(
   return CREATOR_ENGINE_MISMATCH_MESSAGE;
 }
 
+export const CREATOR_SAFE_ACTION_MESSAGE =
+  "That could not be finished. Try again, or open Settings if this keeps happening.";
+
+function creatorMessageLooksTechnical(text: string): boolean {
+  return (
+    /[0-9a-f]{8,}/i.test(text) ||
+    /[A-Za-z]:[\\/]/.test(text) ||
+    /(?:^|\s)\/(?:Users|home|tmp|var)\//.test(text) ||
+    /\b(?:stack|traceback|expected:|actual:|loaded:|canonical:)\b/i.test(text)
+  );
+}
+
 export function creatorSafeGalleryMessage(message: string): string {
   const text = message.trim();
   if (!text) {
     return "";
   }
-  if (
-    /[0-9a-f]{8,}/i.test(text) ||
-    /[A-Za-z]:[\\/]/.test(text) ||
-    /(?:^|\s)\/(?:Users|home|tmp|var)\//.test(text) ||
-    /\b(?:stack|traceback|expected:|actual:|loaded:|canonical:)\b/i.test(text)
-  ) {
+  if (creatorMessageLooksTechnical(text)) {
     return "This clip could not be prepared. Try again, or open Settings if Generate stays unavailable.";
+  }
+  return text;
+}
+
+export function creatorSafeCreatorMessage(message: string): string {
+  const text = message.trim();
+  if (!text) {
+    return "";
+  }
+  if (creatorMessageLooksTechnical(text)) {
+    return CREATOR_SAFE_ACTION_MESSAGE;
   }
   return text;
 }

@@ -33,7 +33,8 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
-import { gallerySeekCandidatesSec, galleryThumbnailCacheKey, uniqueClipStillPath } from "../lib/galleryThumbnails";
+import { creatorSafeCreatorMessage } from "../lib/enginePin";
+import { GALLERY_PREVIEW_RETRY_LIMIT, gallerySeekCandidatesSec, galleryThumbnailCacheKey, uniqueClipStillPath } from "../lib/galleryThumbnails";
 import { pathWithinDataDir, videoPlaybackSrc } from "../lib/mediaPlaybackUrl";
 import {
   previewAndRenderSpec,
@@ -212,6 +213,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
   const pageSize = 24;
   const [page, setPage] = useState(0);
   const [capturedIds, setCapturedIds] = useState<string[]>([]);
+  const [failedIds, setFailedIds] = useState<string[]>([]);
   const [previewRetry, setPreviewRetry] = useState(0);
   const [preview, setPreview] = useState<{ id: string; seek?: number } | null>(null);
   const pages = Math.max(1, Math.ceil((highlights ? items.length : clipGroups.length) / pageSize));
@@ -248,6 +250,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
       (item) =>
         item.encounter &&
         !capturedIds.includes(item.id) &&
+        !failedIds.includes(item.id) &&
         !uniqueClipStillPath(item.thumbnailPath, sharedStillPath),
     ) ??
     pageItems.find(
@@ -255,7 +258,8 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
         isLibraryClipFile(item) &&
         !item.missing &&
         !item.thumbnailPath &&
-        !capturedIds.includes(item.id),
+        !capturedIds.includes(item.id) &&
+        !failedIds.includes(item.id),
     ) ??
     null;
   const captureMedia =
@@ -285,7 +289,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     ) {
       return;
     }
-    if (previewRetry >= 8) {
+    if (previewRetry >= GALLERY_PREVIEW_RETRY_LIMIT) {
       return;
     }
     let cancelled = false;
@@ -310,6 +314,19 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     onRequestPreviewWindow,
     previewRetry,
   ]);
+
+  useEffect(() => {
+    if (
+      !captureItem ||
+      !capturePlayback?.needsPreviewWindow ||
+      previewRetry < GALLERY_PREVIEW_RETRY_LIMIT
+    ) {
+      return;
+    }
+    setFailedIds((current) =>
+      current.includes(captureItem.id) ? current : [...current, captureItem.id],
+    );
+  }, [captureItem, capturePlayback?.needsPreviewWindow, previewRetry]);
 
   function toggleSelect(
     event: MouseEvent,
@@ -534,7 +551,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
       </header>
       {error ? (
         <p className="banner" data-testid="library-error">
-          {error}
+          {creatorSafeCreatorMessage(error)}
         </p>
       ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
@@ -681,8 +698,14 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
                   dataDir={dataDir}
                   projectMedia={projectMedia}
                   captureEnabled={captureItem?.id === item.id}
+                  thumbFailed={failedIds.includes(item.id)}
                   onThumbReady={() =>
                     setCapturedIds((current) =>
+                      current.includes(item.id) ? current : [...current, item.id],
+                    )
+                  }
+                  onThumbFailed={() =>
+                    setFailedIds((current) =>
                       current.includes(item.id) ? current : [...current, item.id],
                     )
                   }
@@ -1030,7 +1053,9 @@ function LibraryCard({
   dataDir = "",
   projectMedia = [],
   captureEnabled = false,
+  thumbFailed = false,
   onThumbReady,
+  onThumbFailed,
   useApprovedRange,
   folders,
   onSaveBounds,
@@ -1060,7 +1085,9 @@ function LibraryCard({
   dataDir?: string;
   projectMedia?: MediaAsset[];
   captureEnabled?: boolean;
+  thumbFailed?: boolean;
   onThumbReady?: () => void;
+  onThumbFailed?: () => void;
   active: boolean;
   activate: (seek?: number) => void;
   initialSeek?: number;
@@ -1262,7 +1289,9 @@ function LibraryCard({
                 layout: sharedComposition.layout,
               })}
               capture={captureEnabled}
+              unavailable={thumbFailed}
               onReady={() => onThumbReady?.()}
+              onFailed={() => onThumbFailed?.()}
               testId={`library-thumb-${item.id}`}
             />
           ) : clipFile ? (
@@ -1283,7 +1312,9 @@ function LibraryCard({
                 layout: fileLayout.layout,
               })}
               capture={Boolean(captureEnabled && !item.thumbnailPath)}
+              unavailable={thumbFailed}
               onReady={() => onThumbReady?.()}
+              onFailed={() => onThumbFailed?.()}
               testId={`library-thumb-${item.id}`}
             />
           ) : item.thumbnailPath ? (

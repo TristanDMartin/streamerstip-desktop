@@ -4,6 +4,8 @@ export const GALLERY_THUMBNAIL_CACHE_PREFIX = "tippy-gallery-thumb-v3:";
 export const GALLERY_LAYOUT_REVISION = "portrait-v1";
 export const GALLERY_THUMBNAIL_PREP_LABEL = "Preparing preview";
 export const GALLERY_THUMBNAIL_FAIL_LABEL = "Preview unavailable. Try again.";
+export const GALLERY_PREVIEW_RETRY_LIMIT = 8;
+export const GALLERY_STILL_CAPTURE_TIMEOUT_MS = 8000;
 
 export type GalleryThumbnailState = "ready" | "preparing" | "failed" | "missing";
 
@@ -129,6 +131,19 @@ export function uniqueClipStillPath(
     return null;
   }
   return path?.trim() || null;
+}
+
+export function galleryStillIsReady(input: {
+  cachedStill?: string | null;
+  momentPreviewPath?: string | null;
+  mediaThumbnailPath?: string | null;
+}): boolean {
+  if (isStillImagePath(input.cachedStill)) {
+    return true;
+  }
+  return Boolean(
+    uniqueClipStillPath(input.momentPreviewPath, input.mediaThumbnailPath),
+  );
 }
 
 export function resolveGalleryThumbnail(

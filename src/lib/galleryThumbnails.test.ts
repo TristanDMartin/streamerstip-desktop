@@ -6,6 +6,7 @@ import {
   gallerySeekCandidatesSec,
   gallerySeekMs,
   gallerySeeksInsideRange,
+  galleryStillIsReady,
   galleryThumbnailCacheKey,
   isStillImagePath,
   readCachedGalleryStill,
@@ -92,6 +93,30 @@ describe("gallery thumbnails", () => {
         captureFailed: true,
       }),
     ).toEqual({ state: "failed", path: null });
+  });
+
+  it("treats a unique clip still or cached still as ready", () => {
+    expect(
+      galleryStillIsReady({
+        cachedStill: "data:image/jpeg;base64,abc",
+        momentPreviewPath: null,
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+      }),
+    ).toBe(true);
+    expect(
+      galleryStillIsReady({
+        cachedStill: null,
+        momentPreviewPath: "/tmp/clip-164.jpg",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+      }),
+    ).toBe(true);
+    expect(
+      galleryStillIsReady({
+        cachedStill: null,
+        momentPreviewPath: "/tmp/recording-thumb.png",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+      }),
+    ).toBe(false);
   });
 
   it("keys stills by clip, format, and layout", () => {

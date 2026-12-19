@@ -776,4 +776,14 @@ describe("LibraryView", () => {
     expect(screen.queryByRole("button", { name: "Download vertical" })).toBeNull();
     expect(screen.getByRole("button", { name: "Export vertical" })).toBeTruthy();
   });
+
+  it("hides technical library errors from the creator", async () => {
+    vi.mocked(listLibrary).mockRejectedValueOnce(
+      new Error("open failed at E:\\Tippy-Test-Media\\library.json"),
+    );
+    render(<LibraryView />);
+    const error = await screen.findByTestId("library-error");
+    expect(error.textContent).not.toContain("E:\\");
+    expect(error.textContent).toMatch(/Try again/i);
+  });
 });
