@@ -1,7 +1,7 @@
 import type { GalleryAspect } from "./resultsGallery";
 
 export const GALLERY_THUMBNAIL_CACHE_PREFIX = "tippy-gallery-thumb-v3:";
-export const GALLERY_LAYOUT_REVISION = "portrait-v1";
+export const GALLERY_LAYOUT_REVISION = "portrait-v2";
 export const GALLERY_THUMBNAIL_PREP_LABEL = "Preparing preview";
 export const GALLERY_THUMBNAIL_FAIL_LABEL = "Preview unavailable. Try again.";
 export const GALLERY_PREVIEW_RETRY_LIMIT = 8;

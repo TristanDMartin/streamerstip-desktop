@@ -160,6 +160,29 @@ export function webcamEvidenceFromPlan(
   };
 }
 
+export function paintContainedSourceFrame(
+  ctx: CanvasRenderingContext2D,
+  video: CanvasImageSource & { videoWidth?: number; videoHeight?: number },
+  canvas: { width: number; height: number },
+): void {
+  const videoWidth = video.videoWidth ?? 0;
+  const videoHeight = video.videoHeight ?? 0;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (videoWidth < 2 || videoHeight < 2) {
+    return;
+  }
+  const scale = Math.min(canvas.width / videoWidth, canvas.height / videoHeight);
+  const width = videoWidth * scale;
+  const height = videoHeight * scale;
+  ctx.drawImage(
+    video,
+    (canvas.width - width) / 2,
+    (canvas.height - height) / 2,
+    width,
+    height,
+  );
+}
+
 export function paintLightweightComposition(
   ctx: CanvasRenderingContext2D,
   video: CanvasImageSource & { videoWidth?: number; videoHeight?: number },

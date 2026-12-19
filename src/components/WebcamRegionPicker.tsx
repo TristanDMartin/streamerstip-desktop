@@ -67,7 +67,19 @@ export function WebcamRegionPicker({
         onSelect(formatPercentRect(draft));
       }}
     >
-      <video src={src} muted playsInline preload="metadata" />
+      <video
+        src={src}
+        muted
+        playsInline
+        autoPlay
+        preload="auto"
+        onLoadedMetadata={(event) => {
+          const video = event.currentTarget;
+          if (video.currentTime < 0.05 && Number.isFinite(video.duration)) {
+            video.currentTime = Math.min(0.1, Math.max(0, video.duration / 4));
+          }
+        }}
+      />
       {draft ? (
         <span
           className="webcam-region-draft"

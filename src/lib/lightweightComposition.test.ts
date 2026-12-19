@@ -13,6 +13,7 @@ import {
   cssCircleOutlineCountsAsWebcam,
   isAuthoritativeWebcamPreview,
   isRectInsideCanvas,
+  paintContainedSourceFrame,
   paintLightweightComposition,
   planLightweightComposition,
   squareExpandContain,
@@ -50,6 +51,29 @@ describe("lightweightComposition", () => {
     expect(
       isRectInsideCanvas(rejectedLivePip, VERTICAL_PREVIEW_CANVAS),
     ).toBe(false);
+  });
+
+  it("letterboxes the full source instead of cover-cropping a missing webcam", () => {
+    const draws: number[][] = [];
+    const ctx = {
+      clearRect: () => undefined,
+      drawImage: (...args: unknown[]) => {
+        draws.push(args.slice(1).map((value) => Number(value)));
+      },
+    } as unknown as CanvasRenderingContext2D;
+    paintContainedSourceFrame(
+      ctx,
+      { videoWidth: 1280, videoHeight: 720 } as CanvasImageSource & {
+        videoWidth: number;
+        videoHeight: number;
+      },
+      VERTICAL_PREVIEW_CANVAS,
+    );
+    expect(draws).toHaveLength(1);
+    expect(draws[0]?.[2]).toBe(VERTICAL_PREVIEW_CANVAS.width);
+    expect(draws[0]?.[3]).toBeCloseTo(607.5);
+    expect(draws[0]?.[0]).toBe(0);
+    expect(draws[0]?.[1]).toBeGreaterThan(0);
   });
 
   it("extracts source-space webcam pixels with a circular mask inside the canvas", () => {

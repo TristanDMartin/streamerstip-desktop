@@ -54,6 +54,8 @@ import {
   libraryFileExists,
 } from "../lib/libraryClipGroups";
 import { defaultAssemblyLayout } from "../lib/exportCompositionSpec";
+import { layoutNeedsFacecam } from "../lib/studioLayout";
+import { reliableWebcamCrop } from "../lib/webcamGeometry";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 import {
   ASPECT_FILTERS,
@@ -63,6 +65,7 @@ import {
   folderDropTargetId,
   isMediaLibraryFile,
   isOriginalLibraryItem,
+  friendlyRecordingName,
   isVideoFile,
   libraryDragData,
   LIBRARY_DRAG_MIME,
@@ -1174,6 +1177,13 @@ function LibraryCard({
     setCompositionTick((value) => value + 1);
   }
   const encounter = item.encounter;
+  const holdLibrarySource =
+    Boolean(encounter) &&
+    layoutNeedsFacecam(sharedComposition.layout) &&
+    !reliableWebcamCrop({
+      crop: sharedComposition.facecam,
+      geometry: item.webcamGeometry,
+    });
   const displayTitle = libraryCreatorTitle(item, catalogItems);
   const cardMedia =
     projectMedia.find((media) => media.originalPath === item.sourcePath) ??
@@ -1340,9 +1350,11 @@ function LibraryCard({
             deferRepair
             ref={video}
             className={
-              encounter
+              encounter && !holdLibrarySource
                 ? "library-preview results-gallery-source-hidden"
-                : "library-preview"
+                : encounter
+                  ? "library-preview is-contained"
+                  : "library-preview"
             }
             style={{ aspectRatio }}
             src={previewSrc}
@@ -1354,7 +1366,7 @@ function LibraryCard({
             height={item.height ?? undefined}
             aria-label={playback.isSourceView ? "Source recording preview" : "Clip preview"}
           />
-          {encounter ? (
+          {encounter && !holdLibrarySource ? (
             <CompositionCanvas
               sourceRef={video}
               spec={exportSpec}
@@ -1649,8 +1661,8 @@ function LibraryCard({
       {showEvidence || !encounter ? (
       <>
       {clipFile ? null : (
-      <p className="notice library-path" title={item.sourcePath}>
-        {item.sourcePath}
+      <p className="notice library-recording-name" title={item.sourcePath}>
+        {friendlyRecordingName(item.sourcePath)}
       </p>
       )}
       <p className="notice">

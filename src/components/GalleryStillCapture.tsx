@@ -8,6 +8,7 @@ import {
 } from "../lib/galleryThumbnails";
 import { previewAndRenderSpec } from "../lib/generateComposition";
 import {
+  paintContainedSourceFrame,
   paintLightweightComposition,
   planLightweightComposition,
 } from "../lib/lightweightComposition";
@@ -98,11 +99,15 @@ export function GalleryStillCapture({
         ctx.drawImage(video, 0, 0, size.width, size.height);
       } else {
         const spec = previewAndRenderSpec(layout);
-        paintLightweightComposition(
-          ctx,
-          video,
-          planLightweightComposition(spec, size),
-        );
+        if (spec.layout !== "gameplay" && !spec.webcam?.hasFacecam) {
+          paintContainedSourceFrame(ctx, video, size);
+        } else {
+          paintLightweightComposition(
+            ctx,
+            video,
+            planLightweightComposition(spec, size),
+          );
+        }
       }
       try {
         const pixels = ctx.getImageData(0, 0, size.width, size.height).data;

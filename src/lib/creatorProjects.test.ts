@@ -127,6 +127,20 @@ describe("creator projects", () => {
       }),
     ).toBe("Door opens");
     expect(
+      creatorClipTitle({
+        quote:
+          "Visual shift with nearby reaction: Yo teammates go to there's like two more I just don't know what of I was weird",
+        startMs: 12_000,
+      }),
+    ).toBe("Clip at 0:12");
+    expect(
+      creatorClipTitle({
+        quote:
+          "Yo teammates go to there's like two more I just don't know what of I was weird There's heavy in this building pick it up inside Addie used to run it with you again",
+        startMs: 0,
+      }),
+    ).toBe("Clip at 0:00");
+    expect(
       libraryCreatorTitle(
         {
           id: "export:saved-vertical",

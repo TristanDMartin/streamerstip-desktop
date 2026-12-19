@@ -139,7 +139,7 @@ describe("gallery thumbnails", () => {
         endMs: 6000,
         layout: "gameplay",
       }),
-    ).toContain("portrait-v1");
+    ).toContain("portrait-v2");
     expect(galleryCardAspectRatio("vertical")).toBe("9 / 16");
     expect(galleryCardAspectRatio("horizontal")).toBe("16 / 9");
     expect(gallerySeekMs(1000, 6000)).toBe(3500);

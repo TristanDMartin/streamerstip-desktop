@@ -777,6 +777,38 @@ describe("LibraryView", () => {
     expect(screen.getByRole("button", { name: "Export vertical" })).toBeTruthy();
   });
 
+  it("shows a friendly recording name and keeps the full path on the title", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "lib_apex",
+          kind: "original",
+          title: "2021-07-07-apex-legends-2x-knockdown-3x-kill-kill-leader.mp4",
+          sourcePath:
+            "E:\\Tippy-Test-Media\\phase32-unseen\\2021-07-07-apex-legends-2x-knockdown-3x-kill-kill-leader.mp4",
+          projectId: null,
+          mediaId: null,
+          width: 1280,
+          height: 720,
+          durationMs: 80_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+        },
+      ],
+    });
+    render(<LibraryView />);
+    const name = await screen.findByText(
+      "2021 07 07 apex legends 2x knockdown 3x kill kill leader",
+    );
+    expect(name.getAttribute("title")).toContain("E:\\Tippy-Test-Media\\phase32-unseen\\");
+    expect(screen.queryByText(/E:\\Tippy-Test-Media\\pha/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Folder" })).toBeTruthy();
+  });
+
   it("hides technical library errors from the creator", async () => {
     vi.mocked(listLibrary).mockRejectedValueOnce(
       new Error("open failed at E:\\Tippy-Test-Media\\library.json"),

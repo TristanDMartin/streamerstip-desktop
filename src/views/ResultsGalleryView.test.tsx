@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -361,8 +361,10 @@ describe("ResultsGalleryView", () => {
     } else {
       expect(screen.getByTestId("gallery-preview-waiting")).toBeTruthy();
     }
-    expect(screen.getByTestId("gallery-trim-labels").textContent).toMatch(/0:01/);
+    expect(screen.getByTestId("gallery-trim-labels").textContent).toMatch(/Start 0:01/);
+    expect(screen.getByTestId("gallery-trim-labels").textContent).toMatch(/Duration/);
     expect(screen.getByTestId("gallery-trim-timeline")).toBeTruthy();
+    expect(screen.getByTestId("gallery-layout-floating-webcam")).toBeTruthy();
     expect(screen.getByTestId("gallery-trim-start").getAttribute("max")).toBe("11000");
     expect(screen.getByTestId("gallery-trim-end").getAttribute("min")).toBe("0");
     expect(screen.queryByText(/Start \(ms\)/)).toBeNull();
@@ -519,6 +521,10 @@ describe("ResultsGalleryView", () => {
     expect(screen.getByTestId("gallery-active-preview").getAttribute("data-layout")).toBe(
       "source",
     );
+    expect(
+      screen.getByTestId("gallery-active-preview").querySelector(".results-gallery-source")
+        ?.className,
+    ).toContain("is-contained");
     expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Floating Webcam");
     expect(screen.getByTestId("gallery-webcam-needed").textContent).toMatch(/Select the webcam/);
     expect(screen.queryByTestId("editor-vertical-preview")).toBeNull();
@@ -623,6 +629,18 @@ describe("ResultsGalleryView", () => {
     expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Horizontal");
     fireEvent.click(screen.getByTestId("gallery-browse-vertical"));
     expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Floating Webcam");
+  });
+
+  it("hides portrait layout controls in horizontal Quick Edit", () => {
+    renderGallery();
+    fireEvent.click(screen.getByTestId("gallery-edit-enc_rec"));
+    fireEvent.click(
+      within(screen.getByTestId("gallery-quick-edit")).getByRole("button", {
+        name: "Horizontal",
+      }),
+    );
+    expect(screen.queryByTestId("gallery-layout-floating-webcam")).toBeNull();
+    expect(screen.getByTestId("gallery-quick-edit-stage").querySelector(".results-gallery-preview")).toBeTruthy();
   });
 
   it("keeps Horizontal Full as the explicit horizontal export choice", async () => {

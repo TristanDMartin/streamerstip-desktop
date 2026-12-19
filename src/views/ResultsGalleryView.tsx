@@ -243,7 +243,8 @@ export function ResultsGalleryView({
   const canDragWebcam =
     Boolean(editingId) &&
     aspect === "vertical" &&
-    activeLayout.layout === "floating";
+    activeLayout.layout === "floating" &&
+    !galleryNeedsWebcamSelection(previewEdit, media);
   const previewStartMs = liveEdit?.startMs ?? activeCard?.startMs ?? 0;
   const previewEndMs = liveEdit?.endMs ?? activeCard?.endMs ?? 0;
   const cachedPreview = activeCard
@@ -1289,9 +1290,9 @@ function GalleryPreview({
       data-layout={holdPortraitCrop ? "source" : spec.layout}
     >
       <div
-        className={`results-gallery-stage ${aspect === "vertical" && !holdPortraitCrop ? "is-vertical" : "is-horizontal"}`}
+        className={`results-gallery-stage ${aspect === "vertical" ? "is-vertical" : "is-horizontal"}`}
         style={{
-          aspectRatio: holdPortraitCrop ? "16 / 9" : galleryCardAspectRatio(aspect),
+          aspectRatio: galleryCardAspectRatio(aspect),
         }}
       >
         <ClipRangeVideo
@@ -1307,7 +1308,9 @@ function GalleryPreview({
           className={
             aspect === "vertical" && !holdPortraitCrop
               ? "results-gallery-source-hidden"
-              : "results-gallery-source"
+              : holdPortraitCrop
+                ? "results-gallery-source is-contained"
+                : "results-gallery-source"
           }
         />
         {aspect === "vertical" && !holdPortraitCrop ? (
@@ -1405,6 +1408,7 @@ function GalleryQuickEdit({
 }) {
   const startLabel = formatDuration(edit.startMs);
   const endLabel = formatDuration(edit.endMs);
+  const durationLabel = formatDuration(Math.max(0, edit.endMs - edit.startMs));
   return (
     <div className="results-gallery-edit" data-testid="gallery-quick-edit">
       <h2>Quick Edit</h2>
@@ -1425,7 +1429,7 @@ function GalleryQuickEdit({
         </button>
       </div>
       <p className="results-gallery-timecodes" data-testid="gallery-trim-labels">
-        {startLabel} – {endLabel}
+        Start {startLabel} · End {endLabel} · Duration {durationLabel}
       </p>
       <div className="results-gallery-trim" data-testid="gallery-trim-timeline">
         <input
@@ -1465,64 +1469,71 @@ function GalleryQuickEdit({
           }
         />
       </div>
-      <label>
-        <input
-          type="checkbox"
-          data-testid="gallery-captions-toggle"
-          checked={edit.captionsEnabled}
-          onChange={(event) =>
-            onChange({ ...edit, captionsEnabled: event.target.checked })
-          }
-        />
-        Captions
-      </label>
-      <div className="results-gallery-layouts">
-        <button
-          type="button"
-          className={edit.captionStyle === "classic" ? "ghost" : "primary"}
-          data-testid="gallery-caption-dynamic"
-          onClick={() => onChange({ ...edit, captionStyle: "dynamic" })}
-        >
-          Dynamic
-        </button>
-        <button
-          type="button"
-          className={edit.captionStyle === "classic" ? "primary" : "ghost"}
-          data-testid="gallery-caption-classic"
-          onClick={() => onChange({ ...edit, captionStyle: "classic" })}
-        >
-          Classic
-        </button>
-      </div>
-      <div className="results-gallery-layouts">
-        {DIRECTOR_PRESETS.filter((preset) => preset.layout !== "full").map((preset) => (
+      <fieldset className="results-gallery-captions">
+        <legend>Captions</legend>
+        <label>
+          <input
+            type="checkbox"
+            data-testid="gallery-captions-toggle"
+            checked={edit.captionsEnabled}
+            onChange={(event) =>
+              onChange({ ...edit, captionsEnabled: event.target.checked })
+            }
+          />
+          Show captions
+        </label>
+        <div className="results-gallery-layouts">
           <button
-            key={preset.id}
             type="button"
-            className={edit.layout === preset.layout ? "primary" : "ghost"}
-            data-testid={`gallery-layout-${preset.id}`}
-            onClick={() => {
-              const next = applyGalleryWebcamLayout(edit, preset.layout, recordingCrop);
-              onChange(next.edit);
-            }}
+            className={edit.captionStyle === "classic" ? "ghost" : "primary"}
+            data-testid="gallery-caption-dynamic"
+            onClick={() => onChange({ ...edit, captionStyle: "dynamic" })}
           >
-            {preset.label}
+            Dynamic captions
           </button>
-        ))}
-      </div>
-      <div className="results-gallery-layouts">
-        {(["left", "center", "right"] as const).map((framing) => (
           <button
-            key={framing}
             type="button"
-            className={edit.gameplayFraming === framing ? "primary" : "ghost"}
-            data-testid={`gallery-framing-${framing}`}
-            onClick={() => onChange({ ...edit, gameplayFraming: framing })}
+            className={edit.captionStyle === "classic" ? "primary" : "ghost"}
+            data-testid="gallery-caption-classic"
+            onClick={() => onChange({ ...edit, captionStyle: "classic" })}
           >
-            {framing === "center" ? "Center gameplay" : `${framing[0]!.toUpperCase()}${framing.slice(1)} gameplay`}
+            Classic captions
           </button>
-        ))}
-      </div>
+        </div>
+      </fieldset>
+      {aspect === "vertical" ? (
+        <>
+          <div className="results-gallery-layouts">
+            {DIRECTOR_PRESETS.filter((preset) => preset.layout !== "full").map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={edit.layout === preset.layout ? "primary" : "ghost"}
+                data-testid={`gallery-layout-${preset.id}`}
+                onClick={() => {
+                  const next = applyGalleryWebcamLayout(edit, preset.layout, recordingCrop);
+                  onChange(next.edit);
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <div className="results-gallery-layouts">
+            {(["left", "center", "right"] as const).map((framing) => (
+              <button
+                key={framing}
+                type="button"
+                className={edit.gameplayFraming === framing ? "primary" : "ghost"}
+                data-testid={`gallery-framing-${framing}`}
+                onClick={() => onChange({ ...edit, gameplayFraming: framing })}
+              >
+                {framing === "center" ? "Center gameplay" : `${framing[0]!.toUpperCase()}${framing.slice(1)} gameplay`}
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
       <div className="results-gallery-actions">
         <button type="button" className="ghost" disabled={!canUndo} onClick={onUndo}>
           Undo

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { MediaAsset, Moment, Project } from "../types";
+import { previewAndRenderSpec } from "./generateComposition";
 import { galleryThumbnailCacheKey } from "./galleryThumbnails";
 import {
   GALLERY_ACTIVE_PLAYER_CAP,
@@ -316,6 +317,45 @@ describe("results gallery composition and playback bounds", () => {
     );
     expect(composition.layout).toBe("floating");
     expect(composition.facecam).toBe("");
+  });
+
+  it("keeps preview and export on the same portrait composition spec", () => {
+    const stored = media();
+    const floating = galleryAssemblyLayout(
+      defaultCardEdit(moment({ momentId: "enc_a", category: "Recommended" }), stored),
+      stored,
+      "vertical",
+    );
+    const preview = previewAndRenderSpec(floating);
+    expect(preview.layout).toBe("floating");
+    expect(preview.facecam).toBe("78,8,18,24");
+    const balancedEdit = applyGalleryWebcamLayout(
+      defaultCardEdit(moment({ momentId: "enc_a", category: "Recommended" }), stored),
+      "balanced",
+      "78,8,18,24",
+    );
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(balancedEdit.edit, stored, "vertical"),
+      ).layout,
+    ).toBe("balanced");
+    const gameplayEdit = applyGalleryWebcamLayout(
+      defaultCardEdit(
+        moment({ momentId: "enc_a", category: "Recommended" }),
+        media({ webcamGeometry: null }),
+      ),
+      "gameplay",
+      "",
+    );
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(
+          gameplayEdit.edit,
+          media({ webcamGeometry: null }),
+          "vertical",
+        ),
+      ).layout,
+    ).toBe("gameplay");
   });
 
   it("uses Gameplay Only only after the creator selects it", () => {

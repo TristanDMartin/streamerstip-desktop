@@ -46,6 +46,9 @@ const ELIGIBILITY_TITLE =
 const INTERNAL_CLASSIFICATION_TITLE =
   /^(unexpected visual beat|visual beat under review|speech moment under review)$/i;
 
+const SPEECH_SHIFT_TITLE = /^visual shift with nearby reaction\b/i;
+const CREATOR_TITLE_MAX = 72;
+
 export function isCreatorClipTitle(text: string | null | undefined): boolean {
   const value = text?.trim() ?? "";
   if (!value) {
@@ -58,11 +61,19 @@ export function isCreatorClipTitle(text: string | null | undefined): boolean {
   );
 }
 
+function isDisplayClipTitle(text: string | null | undefined): boolean {
+  const value = text?.trim() ?? "";
+  if (!isCreatorClipTitle(value) || value.length > CREATOR_TITLE_MAX) {
+    return false;
+  }
+  return !SPEECH_SHIFT_TITLE.test(value);
+}
+
 export function creatorTitleFromTranscript(
   text: string | null | undefined,
 ): string | null {
   const trimmed = text?.trim().replace(/\s+/g, " ") ?? "";
-  if (!isCreatorClipTitle(trimmed)) {
+  if (!isDisplayClipTitle(trimmed)) {
     return null;
   }
   const words = trimmed.split(" ");
@@ -70,10 +81,7 @@ export function creatorTitleFromTranscript(
     return null;
   }
   const sentence = trimmed.split(/(?<=[.!?])\s/)[0] ?? trimmed;
-  if (sentence.length <= 72) {
-    return sentence;
-  }
-  return sentence.slice(0, 72).replace(/\s+\S*$/, "").trim() || sentence.slice(0, 72);
+  return isDisplayClipTitle(sentence) ? sentence : null;
 }
 
 export function creatorClipTitle(input: {
@@ -92,7 +100,7 @@ export function creatorClipTitle(input: {
     input.explanation,
   ];
   for (const candidate of candidates) {
-    if (isCreatorClipTitle(candidate)) {
+    if (isDisplayClipTitle(candidate)) {
       return candidate!.trim();
     }
   }

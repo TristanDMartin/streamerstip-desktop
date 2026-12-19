@@ -29,6 +29,13 @@ export function sameSourcePath(left: string, right: string): boolean {
   return normalizeSourcePath(left).toLowerCase() === normalizeSourcePath(right).toLowerCase();
 }
 
+export function friendlyRecordingName(sourcePath: string): string {
+  const base = normalizeSourcePath(sourcePath).split("/").pop() ?? sourcePath.trim();
+  const withoutExtension = base.replace(/\.[^.]+$/, "");
+  const friendly = withoutExtension.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  return friendly || base || sourcePath.trim();
+}
+
 /** Prefer an existing original library row's project over creating a New Project. */
 export function findProjectIdForSource(
   items: LibraryItem[],
