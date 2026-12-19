@@ -5,8 +5,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const MATCHING_SHA = "05baf90efb6aa4d920aa5d088ad878c7667cfa3a";
+const MATCHING_SHA = "5e9fb55e798d96e21e47ab55cc14406a49ffada2";
 const STALE_SHA = "23e1295f4a4ca3995d663518894213602c0ca1c1";
+const PREVIOUS_PERSIST_SHA = "05baf90efb6aa4d920aa5d088ad878c7667cfa3a";
 const PREVIOUS_FREEZE_SHA = "53a626b4ba3461ef44570cec03492e1551424835";
 const FROZEN_PARENT_SHA = "8be1613db33c778090a5d34bd1a2316086b4a676";
 const CHECKER_PATH = join(
@@ -119,6 +120,18 @@ describe("check-engine-pin-compat", () => {
     expect(actual.ok).toBe(false);
     expect(actual.message).toContain("Engine pin compatibility check failed");
     expect(actual.message).toContain(STALE_SHA);
+  });
+
+  it("fails before compile when the intended engine is the previous persist pin", () => {
+    const desktopRoot = writeDesktopFixture({
+      markdownSha: MATCHING_SHA,
+      rustSha: MATCHING_SHA,
+    });
+    const engineRoot = mkdtempSync(join(tmpdir(), "tippy-pin-previous-persist-"));
+    writeGitHead(engineRoot, PREVIOUS_PERSIST_SHA);
+    const actual = checkEnginePinCompat({ desktopRoot, engineRoot });
+    expect(actual.ok).toBe(false);
+    expect(actual.message).toContain(PREVIOUS_PERSIST_SHA);
   });
 
   it("fails before compile when the intended engine is the previous freeze pin", () => {

@@ -28,10 +28,11 @@ const enginePinRust = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to engine PR 131 Phase 3.3 webcam persist commit (05baf90e)", () => {
+  it("pins ENGINE_PIN.md to engine PR 131 Phase 3.3 webcam overlay commit (5e9fb55e)", () => {
     const actual = parseManifestEngineSha(engineVersionManifest);
-    expect(actual).toBe("05baf90efb6aa4d920aa5d088ad878c7667cfa3a");
+    expect(actual).toBe("5e9fb55e798d96e21e47ab55cc14406a49ffada2");
     expect(parseExpectedEngineSha(enginePinMarkdown)).toBe(actual);
+    expect(actual).not.toBe("05baf90efb6aa4d920aa5d088ad878c7667cfa3a");
     expect(actual).not.toBe("53a626b4ba3461ef44570cec03492e1551424835");
     expect(actual).not.toBe("8be1613db33c778090a5d34bd1a2316086b4a676");
     expect(actual).not.toBe("23e1295f4a4ca3995d663518894213602c0ca1c1");
@@ -111,8 +112,12 @@ describe("enginePin", () => {
 
   it("refuses the previous recovery pin and other wrong engines", () => {
     const pin = parseExpectedEngineSha(enginePinMarkdown);
-    expect(pin).toBe("05baf90efb6aa4d920aa5d088ad878c7667cfa3a");
-    expect(engineShaMatches("05baf90e", pin ?? "")).toBe(true);
+    expect(pin).toBe("5e9fb55e798d96e21e47ab55cc14406a49ffada2");
+    expect(engineShaMatches("5e9fb55e", pin ?? "")).toBe(true);
+    expect(
+      engineShaMatches("05baf90efb6aa4d920aa5d088ad878c7667cfa3a", pin ?? ""),
+    ).toBe(false);
+    expect(engineShaMatches("05baf90e", pin ?? "")).toBe(false);
     expect(
       engineShaMatches("53a626b4ba3461ef44570cec03492e1551424835", pin ?? ""),
     ).toBe(false);
@@ -152,17 +157,18 @@ describe("enginePin", () => {
 
   it("keeps creator mismatch copy free of hashes and paths", () => {
     const identity: EngineIdentity = {
-      expectedSha: "05baf90efb6aa4d920aa5d088ad878c7667cfa3a",
+      expectedSha: "5e9fb55e798d96e21e47ab55cc14406a49ffada2",
       actualSha: "29340c3be702b5d98c424b8800745e3643491542",
       loadedRoot: "E:/streamerstipReact-phase33-offline-29340c3",
       canonicalRoot: "E:/streamerstipReact-phase33-offline-29340c3",
       source: "env",
       matches: false,
       refuseMessage:
-        "Generate refused: loaded engine SHA does not match expected.\nexpected: 05baf90e",
+        "Generate refused: loaded engine SHA does not match expected.\nexpected: 5e9fb55e",
     };
     const message = creatorEngineMismatchMessage(identity);
     expect(message).toContain("Open Settings");
+    expect(message).not.toContain("5e9fb55e");
     expect(message).not.toContain("05baf90e");
     expect(message).not.toContain("53a626b4");
     expect(message).not.toContain("23e1295f");
