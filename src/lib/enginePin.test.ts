@@ -16,9 +16,13 @@ const enginePinMarkdown = readFileSync(
 );
 
 describe("enginePin", () => {
-  it("pins ENGINE_PIN.md to engine PR 129 checkpoint recovery tip (fc63404b)", () => {
+  it("pins ENGINE_PIN.md to engine PR 131 Phase 3.2 tip (23e1295f)", () => {
     const actual = parseExpectedEngineSha(enginePinMarkdown);
-    expect(actual).toBe("fc63404b02ef572bdd672b74f0adc5ea71c2006d");
+    expect(actual).toBe("23e1295f4a4ca3995d663518894213602c0ca1c1");
+    expect(actual).not.toBe("fc63404b02ef572bdd672b74f0adc5ea71c2006d");
+    expect(enginePinMarkdown).toContain(
+      "fc63404b02ef572bdd672b74f0adc5ea71c2006d",
+    );
     expect(enginePinMarkdown).toContain(
       "5edfed96807c4230176f1137a7f286d5fef3020b",
     );
@@ -83,6 +87,19 @@ describe("enginePin", () => {
     expect(engineShaMatches("9e376fe8", pin)).toBe(false);
     expect(engineShaMatches("9d308344", pin)).toBe(true);
     expect(engineShaMatches("352a423f", pin)).toBe(false);
+  });
+
+  it("refuses the previous recovery pin and other wrong engines", () => {
+    const pin = parseExpectedEngineSha(enginePinMarkdown);
+    expect(pin).toBe("23e1295f4a4ca3995d663518894213602c0ca1c1");
+    expect(engineShaMatches("23e1295f", pin ?? "")).toBe(true);
+    expect(
+      engineShaMatches("fc63404b02ef572bdd672b74f0adc5ea71c2006d", pin ?? ""),
+    ).toBe(false);
+    expect(engineShaMatches("fc63404b", pin ?? "")).toBe(false);
+    expect(engineShaMatches("9d308344", pin ?? "")).toBe(false);
+    expect(engineShaMatches("352a423f", pin ?? "")).toBe(false);
+    expect(engineShaMatches("feed6490", pin ?? "")).toBe(false);
   });
 
   it("formats expected vs actual for Generate refuse", () => {

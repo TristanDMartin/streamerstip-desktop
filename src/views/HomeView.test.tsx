@@ -10,7 +10,22 @@ vi.mock("../api", () => ({
 }));
 
 import { listLibrary } from "../api";
+import type { JobListItem } from "../types";
 import { CreateCard, HomeView } from "./HomeView";
+
+function job(partial: Partial<JobListItem>): JobListItem {
+  return {
+    jobId: "job_1",
+    projectId: "p1",
+    projectName: "Clip night",
+    jobType: "canonical_vod_job",
+    state: "running",
+    progress: 0.4,
+    message: "",
+    error: null,
+    ...partial,
+  };
+}
 
 describe("CreateCard", () => {
   afterEach(() => {
@@ -292,6 +307,41 @@ describe("HomeView", () => {
     expect(screen.getByTestId("home-clip-thumb-enc_a").textContent).toMatch(
       /Preparing preview/i,
     );
+  });
+
+  it("labels a failed project as failed and recoverable", async () => {
+    render(
+      <HomeView
+        projects={[
+          {
+            projectId: "p1",
+            name: "Clip night",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+            mediaCount: 1,
+            error: null,
+          },
+        ]}
+        jobs={[
+          job({ state: "completed", progress: 1, jobType: "probe_media" }),
+          job({
+            jobId: "job_2",
+            state: "failed",
+            progress: 0,
+            error: "Engine pin mismatch",
+          }),
+        ]}
+        onOpen={vi.fn()}
+        onOpenProjects={vi.fn()}
+        onOpenHighlights={vi.fn()}
+        onNewProject={vi.fn()}
+        onImportVideo={vi.fn()}
+        onViewProgress={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Clip night")).toBeTruthy();
+    expect(screen.getByText(/Failed and recoverable/)).toBeTruthy();
+    expect(screen.queryByText(/Ready to review/)).toBeNull();
+    expect(screen.queryByText(/· Ready$/)).toBeNull();
   });
 
   it("shows a home error when the library cannot load", async () => {

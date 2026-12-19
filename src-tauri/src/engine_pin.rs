@@ -28,7 +28,7 @@ struct Candidate {
 
 pub fn expected_engine_sha() -> String {
     parse_expected_engine_sha(ENGINE_PIN_MD)
-        .unwrap_or_else(|| "fc63404b02ef572bdd672b74f0adc5ea71c2006d".into())
+        .unwrap_or_else(|| "23e1295f4a4ca3995d663518894213602c0ca1c1".into())
 }
 
 pub fn parse_expected_engine_sha(markdown: &str) -> Option<String> {
@@ -287,8 +287,9 @@ mod tests {
     #[test]
     fn engine_pin_markdown_first_sha_is_unified_candidate() {
         let parsed = parse_expected_engine_sha(ENGINE_PIN_MD).unwrap();
-        assert_eq!(parsed, "fc63404b02ef572bdd672b74f0adc5ea71c2006d");
+        assert_eq!(parsed, "23e1295f4a4ca3995d663518894213602c0ca1c1");
         assert_eq!(expected_engine_sha(), parsed);
+        assert_ne!(parsed, "fc63404b02ef572bdd672b74f0adc5ea71c2006d");
         assert!(ENGINE_PIN_MD.contains("5edfed96807c4230176f1137a7f286d5fef3020b"));
         assert!(ENGINE_PIN_MD.contains("9d0b6b6180882fc799edd2215e4610f3d6e129ca"));
         assert!(ENGINE_PIN_MD.contains("ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1"));
@@ -449,6 +450,19 @@ mod tests {
         assert!(!engine_sha_matches(
             "feed6490",
             "9d308344eac2d301031f69de5d7908e55861cfdd"
+        ));
+        let pin = expected_engine_sha();
+        assert!(engine_sha_matches(
+            "23e1295f4a4ca3995d663518894213602c0ca1c1",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "fc63404b02ef572bdd672b74f0adc5ea71c2006d",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "9d308344eac2d301031f69de5d7908e55861cfdd",
+            &pin
         ));
     }
 

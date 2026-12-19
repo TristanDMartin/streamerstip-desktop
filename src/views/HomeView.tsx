@@ -21,7 +21,11 @@ import {
   galleryThumbnailCacheKey,
   readCachedGalleryStill,
 } from "../lib/galleryThumbnails";
-import { isJobActive, summarizeProjectJobs } from "../lib/processingStages";
+import {
+  isJobActive,
+  summarizeProjectJobs,
+  type ProjectProcessingSummary,
+} from "../lib/processingStages";
 import {
   defaultGalleryComposition,
   galleryAssemblyLayout,
@@ -39,6 +43,31 @@ import type {
   ProjectCard,
 } from "../types";
 import type { GalleryCard } from "../lib/resultsGallery";
+
+function homeProjectStatus(
+  project: ProjectCard,
+  summary: ProjectProcessingSummary,
+): string {
+  if (project.error) {
+    return "Needs attention";
+  }
+  if (
+    summary.tone === "failed" ||
+    summary.tone === "cancelled" ||
+    summary.tone === "blocked"
+  ) {
+    return summary.statusLabel;
+  }
+  if (summary.tone === "complete") {
+    return "Ready to review";
+  }
+  if (summary.active || summary.tone === "paused" || summary.tone === "recovery") {
+    return `${summary.statusLabel}${
+      summary.percent == null ? "" : ` · ${summary.percent}%`
+    }`;
+  }
+  return "Ready";
+}
 
 interface HomeViewProps {
   projects: ProjectCard[];
@@ -210,15 +239,7 @@ export function HomeView({
                 jobs,
               );
               const thumb = projectThumbnailPath(project.projectId, libraryItems);
-              const status = project.error
-                ? "Needs attention"
-                : summary.tone === "complete"
-                  ? "Ready to review"
-                  : summary.active || summary.tone === "paused"
-                    ? `${summary.statusLabel}${
-                        summary.percent == null ? "" : ` · ${summary.percent}%`
-                      }`
-                    : "Ready";
+              const status = homeProjectStatus(project, summary);
               return (
                 <li key={project.projectId}>
                   <button
