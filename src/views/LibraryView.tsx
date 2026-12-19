@@ -34,7 +34,7 @@ import {
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
 import { creatorSafeCreatorMessage } from "../lib/enginePin";
-import { GALLERY_PREVIEW_RETRY_LIMIT, gallerySeekCandidatesSec, galleryThumbnailCacheKey, uniqueClipStillPath } from "../lib/galleryThumbnails";
+import { GALLERY_PREVIEW_RETRY_LIMIT, gallerySeekCandidatesSec, galleryStillNeedsCapture, galleryThumbnailCacheKey, readCachedGalleryStill } from "../lib/galleryThumbnails";
 import { pathWithinDataDir, videoPlaybackSrc } from "../lib/mediaPlaybackUrl";
 import {
   previewAndRenderSpec,
@@ -249,13 +249,40 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     ? items.slice(offset, offset + pageSize)
     : clipGroups.slice(offset, offset + pageSize).map((group) => group.item);
   const captureItem =
-    pageItems.find(
-      (item) =>
-        item.encounter &&
-        !capturedIds.includes(item.id) &&
-        !failedIds.includes(item.id) &&
-        !uniqueClipStillPath(item.thumbnailPath, sharedStillPath),
-    ) ??
+    pageItems.find((item) => {
+      if (
+        !item.encounter ||
+        capturedIds.includes(item.id) ||
+        failedIds.includes(item.id)
+      ) {
+        return false;
+      }
+      const startMs = Math.round((item.encounter.startSec ?? 0) * 1000);
+      const endMs = Math.round((item.encounter.endSec ?? 0) * 1000);
+      const composition = librarySharedComposition({
+        item,
+        layout: "floating",
+        facecam: item.webcamGeometry?.crop ?? "",
+        aspect: "vertical",
+      });
+      const cached = readCachedGalleryStill(
+        galleryThumbnailCacheKey({
+          projectId: item.projectId ?? "library",
+          momentId: item.id,
+          aspect: "vertical",
+          startMs,
+          endMs,
+          layout: composition.layout,
+          facecam: composition.facecam,
+        }),
+      );
+      return galleryStillNeedsCapture({
+        aspect: "vertical",
+        cachedStill: cached,
+        momentPreviewPath: item.thumbnailPath,
+        mediaThumbnailPath: sharedStillPath,
+      });
+    }) ??
     pageItems.find(
       (item) =>
         isLibraryClipFile(item) &&
@@ -1297,6 +1324,7 @@ function LibraryCard({
                 startMs: cardStartMs,
                 endMs: cardEndMs,
                 layout: sharedComposition.layout,
+                facecam: sharedComposition.facecam,
               })}
               capture={captureEnabled}
               unavailable={thumbFailed}
@@ -1320,6 +1348,7 @@ function LibraryCard({
                 startMs: Math.round(range.startSec * 1000),
                 endMs: Math.round(range.endSec * 1000),
                 layout: fileLayout.layout,
+                facecam: fileLayout.facecam,
               })}
               capture={Boolean(captureEnabled && !item.thumbnailPath)}
               unavailable={thumbFailed}

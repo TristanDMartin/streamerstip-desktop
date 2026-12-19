@@ -164,6 +164,21 @@ describe("ResultsGalleryView", () => {
     renderGallery(project);
     expect(screen.queryByTestId("gallery-thumb-preparing-enc_rec")).toBeNull();
     expect(document.querySelector(".results-gallery-thumb img")).toBeTruthy();
+    expect(document.querySelector("[data-gallery-capture='true']")).toBeTruthy();
+  });
+
+  it("keeps the horizontal gallery on unique source stills", () => {
+    const project = galleryProject();
+    project.moments[0]!.previewPath = "C:\\data\\clip-rec.jpg";
+    renderGallery(project);
+    fireEvent.click(screen.getByTestId("gallery-browse-horizontal"));
+    expect(screen.getByTestId("gallery-grid").getAttribute("data-aspect")).toBe(
+      "horizontal",
+    );
+    expect(document.querySelector(".results-gallery-thumb img")).toBeTruthy();
+    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe(
+      "Horizontal",
+    );
   });
 
   it("hides engine hashes and paths when Generate is unavailable", () => {

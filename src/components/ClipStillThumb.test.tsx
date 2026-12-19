@@ -73,6 +73,7 @@ describe("ClipStillThumb", () => {
       />,
     );
     expect(screen.getByTestId("home-thumb-pending").tagName).toBe("IMG");
+    expect(document.querySelector("[data-gallery-capture='true']")).toBeTruthy();
   });
 
   it("shows Preview unavailable when capture cannot finish", () => {

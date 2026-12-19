@@ -64,10 +64,7 @@ export function ClipStillThumb({
     () => readCachedGalleryStill(cacheKey) ?? "",
   );
   useEffect(() => {
-    const cached = readCachedGalleryStill(cacheKey);
-    if (cached) {
-      setCaptured(cached);
-    }
+    setCaptured(readCachedGalleryStill(cacheKey) ?? "");
   }, [cacheKey]);
   const [failed, setFailed] = useState(unavailable);
   useEffect(() => {
@@ -75,20 +72,45 @@ export function ClipStillThumb({
       setFailed(true);
     }
   }, [unavailable]);
-  const ready =
-    captured ||
-    uniqueStill ||
-    readCachedGalleryStill(cacheKey) ||
-    "";
+  const compositionStill =
+    captured || readCachedGalleryStill(cacheKey) || "";
+  const ready = compositionStill || uniqueStill || "";
+  const shouldCapture =
+    Boolean(capture && captureSrc && !failed && !unavailable) &&
+    !compositionStill &&
+    (aspect === "vertical" || !uniqueStill);
+  const captureNode = shouldCapture ? (
+    <GalleryStillCapture
+      src={captureSrc}
+      seekSec={seekSec}
+      seekSecs={seekSecs}
+      rangeStartSec={rangeStartSec}
+      rangeEndSec={rangeEndSec}
+      layout={layout}
+      aspect={aspect}
+      onReady={(dataUrl) => {
+        writeCachedGalleryStill(cacheKey, dataUrl);
+        setCaptured(dataUrl);
+        onReady?.(dataUrl);
+      }}
+      onFailed={() => {
+        setFailed(true);
+        onFailed?.();
+      }}
+    />
+  ) : null;
   if (ready) {
     return (
-      <img
-        src={stillSrc(ready) ?? ready}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        data-testid={testId}
-      />
+      <>
+        <img
+          src={stillSrc(ready) ?? ready}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          data-testid={testId}
+        />
+        {captureNode}
+      </>
     );
   }
   return (
@@ -98,26 +120,7 @@ export function ClipStillThumb({
           ? GALLERY_THUMBNAIL_FAIL_LABEL
           : GALLERY_THUMBNAIL_PREP_LABEL}
       </span>
-      {capture && captureSrc && !failed && !unavailable ? (
-        <GalleryStillCapture
-          src={captureSrc}
-          seekSec={seekSec}
-          seekSecs={seekSecs}
-          rangeStartSec={rangeStartSec}
-          rangeEndSec={rangeEndSec}
-          layout={layout}
-          aspect={aspect}
-          onReady={(dataUrl) => {
-            writeCachedGalleryStill(cacheKey, dataUrl);
-            setCaptured(dataUrl);
-            onReady?.(dataUrl);
-          }}
-          onFailed={() => {
-            setFailed(true);
-            onFailed?.();
-          }}
-        />
-      ) : null}
+      {captureNode}
     </>
   );
 }

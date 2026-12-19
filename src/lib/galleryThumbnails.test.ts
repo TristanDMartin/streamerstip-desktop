@@ -7,6 +7,7 @@ import {
   gallerySeekMs,
   gallerySeeksInsideRange,
   galleryStillIsReady,
+  galleryStillNeedsCapture,
   galleryThumbnailCacheKey,
   isStillImagePath,
   readCachedGalleryStill,
@@ -95,6 +96,33 @@ describe("gallery thumbnails", () => {
     ).toEqual({ state: "failed", path: null });
   });
 
+  it("recaptures vertical stills after recovered geometry even if a source still exists", () => {
+    expect(
+      galleryStillNeedsCapture({
+        aspect: "vertical",
+        cachedStill: null,
+        momentPreviewPath: "/tmp/clip-164.jpg",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+      }),
+    ).toBe(true);
+    expect(
+      galleryStillNeedsCapture({
+        aspect: "vertical",
+        cachedStill: "data:image/jpeg;base64,abc",
+        momentPreviewPath: "/tmp/clip-164.jpg",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+      }),
+    ).toBe(false);
+    expect(
+      galleryStillNeedsCapture({
+        aspect: "horizontal",
+        cachedStill: null,
+        momentPreviewPath: "/tmp/clip-164.jpg",
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+      }),
+    ).toBe(false);
+  });
+
   it("treats a unique clip still or cached still as ready", () => {
     expect(
       galleryStillIsReady({
@@ -140,6 +168,27 @@ describe("gallery thumbnails", () => {
         layout: "gameplay",
       }),
     ).toContain("portrait-v2");
+    expect(
+      galleryThumbnailCacheKey({
+        projectId: "proj",
+        momentId: "enc_1",
+        aspect: "vertical",
+        startMs: 1000,
+        endMs: 6000,
+        layout: "floating",
+        facecam: "",
+      }),
+    ).not.toBe(
+      galleryThumbnailCacheKey({
+        projectId: "proj",
+        momentId: "enc_1",
+        aspect: "vertical",
+        startMs: 1000,
+        endMs: 6000,
+        layout: "floating",
+        facecam: "74,68,22,24",
+      }),
+    );
     expect(galleryCardAspectRatio("vertical")).toBe("9 / 16");
     expect(galleryCardAspectRatio("horizontal")).toBe("16 / 9");
     expect(gallerySeekMs(1000, 6000)).toBe(3500);

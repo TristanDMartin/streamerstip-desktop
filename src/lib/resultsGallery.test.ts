@@ -319,6 +319,78 @@ describe("results gallery composition and playback bounds", () => {
     expect(composition.facecam).toBe("");
   });
 
+  it("applies recovered geometry without changing trim, approval, or layout choice", () => {
+    const storage = memoryStorage();
+    const missing = media({ webcamGeometry: null });
+    const recovered = media({
+      webcamGeometry: {
+        crop: "74,68,22,24",
+        shape: "rectangular",
+        corner: "bottom-right",
+        confidence: "medium",
+        source: "detected",
+      },
+    });
+    const sourceMoment = moment({
+      momentId: "enc_a",
+      category: "Recommended",
+      startMs: 1000,
+      endMs: 8000,
+    });
+    const trimmed = persistGalleryEdit(
+      {
+        decisions: { enc_a: "approved" },
+        undoStack: [],
+        edits: {},
+        mode: "grid",
+        queue: "recommended",
+      },
+      "enc_a",
+      {
+        ...defaultCardEdit(sourceMoment, missing),
+        startMs: 1500,
+        endMs: 7200,
+      },
+      missing,
+    );
+    writeGalleryState("proj_gallery", trimmed, storage);
+    const before = galleryCardsFromProject(
+      project([sourceMoment], [missing]),
+      readGalleryState("proj_gallery", storage),
+    );
+    expect(before[0]?.edit.startMs).toBe(1500);
+    expect(before[0]?.edit.endMs).toBe(7200);
+    expect(before[0]?.decision).toBe("approved");
+    expect(before[0]?.edit.facecam).toBe("");
+    const after = galleryCardsFromProject(
+      project([sourceMoment], [recovered]),
+      readGalleryState("proj_gallery", storage),
+    );
+    expect(after[0]?.edit.startMs).toBe(1500);
+    expect(after[0]?.edit.endMs).toBe(7200);
+    expect(after[0]?.decision).toBe("approved");
+    expect(after[0]?.edit.layout).toBe("floating");
+    expect(after[0]?.edit.facecam).toBe("74,68,22,24");
+    const floating = galleryAssemblyLayout(after[0]!.edit, recovered, "vertical");
+    expect(previewAndRenderSpec(floating).layout).toBe("floating");
+    expect(previewAndRenderSpec(floating).facecam).toBe("74,68,22,24");
+    const balanced = applyGalleryWebcamLayout(after[0]!.edit, "balanced", "74,68,22,24");
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(balanced.edit, recovered, "vertical"),
+      ).layout,
+    ).toBe("balanced");
+    const gameplay = applyGalleryWebcamLayout(after[0]!.edit, "gameplay", "");
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(gameplay.edit, recovered, "vertical"),
+      ).layout,
+    ).toBe("gameplay");
+    expect(galleryAssemblyLayout(after[0]!.edit, recovered, "horizontal").layout).toBe(
+      "full",
+    );
+  });
+
   it("keeps preview and export on the same portrait composition spec", () => {
     const stored = media();
     const floating = galleryAssemblyLayout(

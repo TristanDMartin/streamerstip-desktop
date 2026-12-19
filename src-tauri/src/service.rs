@@ -5719,4 +5719,77 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn reopen_hydrates_recovered_webcam_geometry_without_changing_highlights() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let mut project = open_project(&state, &project_id).unwrap();
+        project.media[0].webcam_geometry = None;
+        project.moments = vec![crate::project::Moment {
+            moment_id: "enc_keep".into(),
+            media_id: media.media_id.clone(),
+            start_ms: 1500,
+            end_ms: 7200,
+            usable_ms: 5700,
+            category: "Recommended".into(),
+            quote: "Shield hold".into(),
+            explanation: "Payoff after the wait".into(),
+            preview_path: Some("frames/w1/sample-18.jpg".into()),
+            scores: crate::project::MomentScores {
+                hook_strength: 0.8,
+                emotion: 0.7,
+                clarity: 0.8,
+                payoff: 0.9,
+                pacing: 0.6,
+                standalone_context: 0.8,
+            },
+        }];
+        lock(&state.store).save_project(&project, true).unwrap();
+        let job = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id)
+            .join("jobs")
+            .join("recovered");
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(
+            job.join("webcam-detection.json"),
+            r#"{"state":"uncertain","reason":"YuNet face boxes disagree on corner. Presence is not confirmed."}"#,
+        )
+        .unwrap();
+        let uncertain = open_project(&state, &project_id).unwrap();
+        assert!(uncertain.media[0].webcam_geometry.is_none());
+        assert_eq!(uncertain.moments[0].moment_id, "enc_keep");
+        assert_eq!(uncertain.moments[0].start_ms, 1500);
+        assert_eq!(uncertain.moments[0].end_ms, 7200);
+        std::fs::write(
+            job.join("webcam-detection.json"),
+            r#"{"state":"detected","corner":"bottom_right","shape":"rectangular","cropPercent":"74,68,22,24","reason":"Webcam detected at bottom-right (rectangular).","boxes":[{"corner":"bottom_right"},{"corner":"bottom_right"}]}"#,
+        )
+        .unwrap();
+        let recovered = open_project(&state, &project_id).unwrap();
+        let geometry = recovered.media[0]
+            .webcam_geometry
+            .as_ref()
+            .expect("recovered crop");
+        assert_eq!(geometry.crop, "74,68,22,24");
+        assert_eq!(geometry.shape, "rectangular");
+        assert_eq!(geometry.corner, "bottom-right");
+        assert_eq!(geometry.source, "detected");
+        assert_eq!(recovered.moments.len(), 1);
+        assert_eq!(recovered.moments[0].moment_id, "enc_keep");
+        assert_eq!(recovered.moments[0].start_ms, 1500);
+        assert_eq!(recovered.moments[0].end_ms, 7200);
+        assert_eq!(recovered.moments[0].category, "Recommended");
+        assert_eq!(
+            recovered.moments[0].preview_path.as_deref(),
+            Some("frames/w1/sample-18.jpg")
+        );
+        let persisted = open_project(&state, &project_id).unwrap();
+        assert_eq!(
+            persisted.media[0]
+                .webcam_geometry
+                .as_ref()
+                .map(|item| item.crop.as_str()),
+            Some("74,68,22,24")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

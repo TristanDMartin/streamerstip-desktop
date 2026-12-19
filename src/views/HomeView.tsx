@@ -20,7 +20,7 @@ import { pathWithinDataDir } from "../lib/mediaPlaybackUrl";
 import {
   GALLERY_PREVIEW_RETRY_LIMIT,
   gallerySeekCandidatesSec,
-  galleryStillIsReady,
+  galleryStillNeedsCapture,
   galleryThumbnailCacheKey,
   readCachedGalleryStill,
 } from "../lib/galleryThumbnails";
@@ -325,9 +325,11 @@ function HomeRecentClips({
           startMs: card.startMs,
           endMs: card.endMs,
           layout: layout.layout,
+          facecam: layout.facecam,
         }),
       );
-      return !galleryStillIsReady({
+      return galleryStillNeedsCapture({
+        aspect: "vertical",
         cachedStill: cached,
         momentPreviewPath: card.thumbnailPath,
         mediaThumbnailPath:
@@ -462,6 +464,7 @@ function HomeRecentClips({
                           startMs: card.startMs,
                           endMs: card.endMs,
                           layout: layout.layout,
+                          facecam: layout.facecam,
                         })}
                         capture={captureCard?.momentId === card.momentId}
                         unavailable={failedIds.includes(card.momentId)}

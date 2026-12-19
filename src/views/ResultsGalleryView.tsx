@@ -28,7 +28,7 @@ import {
   galleryCardAspectRatio,
   GALLERY_PREVIEW_RETRY_LIMIT,
   gallerySeekCandidatesSec,
-  galleryStillIsReady,
+  galleryStillNeedsCapture,
   galleryThumbnailCacheKey,
   readCachedGalleryStill,
   resolveGalleryThumbnail,
@@ -284,18 +284,21 @@ export function ResultsGalleryView({
     ),
   ];
   const captureCard = capturePool.find((card) => {
+    const layout = galleryAssemblyLayout(card.edit, media, aspect);
     const key = galleryThumbnailCacheKey({
       projectId: project.projectId,
       momentId: card.momentId,
       aspect,
       startMs: card.startMs,
       endMs: card.endMs,
-      layout: galleryAssemblyLayout(card.edit, media, aspect).layout,
+      layout: layout.layout,
+      facecam: layout.facecam,
     });
     if (failedStills[key]) {
       return false;
     }
-    return !galleryStillIsReady({
+    return galleryStillNeedsCapture({
+      aspect,
       cachedStill: stills[key] ?? readCachedGalleryStill(key),
       momentPreviewPath: card.thumbnailPath,
       mediaThumbnailPath: media?.thumbnailPath ?? null,
@@ -359,6 +362,7 @@ export function ResultsGalleryView({
       if (!captureCard) {
         return;
       }
+      const layout = galleryAssemblyLayout(captureCard.edit, media, aspect);
       rememberStill(
         galleryThumbnailCacheKey({
           projectId: project.projectId,
@@ -366,7 +370,8 @@ export function ResultsGalleryView({
           aspect,
           startMs: captureCard.startMs,
           endMs: captureCard.endMs,
-          layout: galleryAssemblyLayout(captureCard.edit, media, aspect).layout,
+          layout: layout.layout,
+          facecam: layout.facecam,
         }),
         dataUrl,
       );
@@ -375,13 +380,15 @@ export function ResultsGalleryView({
   );
   const markStillFailed = useCallback(
     (card: GalleryCard) => {
+      const layout = galleryAssemblyLayout(card.edit, media, aspect);
       const key = galleryThumbnailCacheKey({
         projectId: project.projectId,
         momentId: card.momentId,
         aspect,
         startMs: card.startMs,
         endMs: card.endMs,
-        layout: galleryAssemblyLayout(card.edit, media, aspect).layout,
+        layout: layout.layout,
+        facecam: layout.facecam,
       });
       setFailedStills((current) =>
         current[key] ? current : { ...current, [key]: true },
@@ -697,14 +704,15 @@ export function ResultsGalleryView({
     state: "ready" | "preparing" | "failed";
     path: string | null;
   } {
-    const layout = galleryAssemblyLayout(card.edit, media, aspect).layout;
+    const layout = galleryAssemblyLayout(card.edit, media, aspect);
     const key = galleryThumbnailCacheKey({
       projectId: project.projectId,
       momentId: card.momentId,
       aspect,
       startMs: card.startMs,
       endMs: card.endMs,
-      layout,
+      layout: layout.layout,
+      facecam: layout.facecam,
     });
     const cachedStill = stills[key] ?? readCachedGalleryStill(key);
     const resolved = resolveGalleryThumbnail({

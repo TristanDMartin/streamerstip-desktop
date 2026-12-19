@@ -38,6 +38,7 @@ export function galleryThumbnailCacheKey(input: {
   startMs: number;
   endMs: number;
   layout: string;
+  facecam?: string | null;
 }): string {
   return [
     GALLERY_THUMBNAIL_CACHE_PREFIX,
@@ -47,6 +48,7 @@ export function galleryThumbnailCacheKey(input: {
     String(input.startMs),
     String(input.endMs),
     input.layout,
+    (input.facecam ?? "").trim() || "-",
     GALLERY_LAYOUT_REVISION,
   ].join(":");
 }
@@ -144,6 +146,21 @@ export function galleryStillIsReady(input: {
   return Boolean(
     uniqueClipStillPath(input.momentPreviewPath, input.mediaThumbnailPath),
   );
+}
+
+export function galleryStillNeedsCapture(input: {
+  aspect: GalleryAspect;
+  cachedStill?: string | null;
+  momentPreviewPath?: string | null;
+  mediaThumbnailPath?: string | null;
+}): boolean {
+  if (isStillImagePath(input.cachedStill)) {
+    return false;
+  }
+  if (input.aspect === "vertical") {
+    return true;
+  }
+  return !galleryStillIsReady(input);
 }
 
 export function resolveGalleryThumbnail(
