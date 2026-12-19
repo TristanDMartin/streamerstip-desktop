@@ -26,6 +26,8 @@ Phase 4 consolidation: desktop PR 31 (`88cbbe6` clipping + captions), PR 32 (`86
 
 Generate **refuses** when the loaded engine SHA (after junction canonicalize) is not this pin.
 
+`scripts/windows/build-preview-idle.ps1` runs `scripts/windows/check-engine-pin-compat.mjs` **before compile**. The preview build fails when `ENGINE_PIN.md`, the Rust fallback pin, and the intended engine SHA disagree. Set `TIPPY_STREAMERSTIP_REACT_ROOT` or pass `-EngineRoot` to the engine that will be loaded. Runtime mismatch refusal is unchanged.
+
 ## R3 Find AI persist only (minimum engine)
 
 | Field | Value |

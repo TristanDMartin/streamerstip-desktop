@@ -14,6 +14,10 @@ const enginePinMarkdown = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), "../../ENGINE_PIN.md"),
   "utf8",
 );
+const enginePinRust = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/src/engine_pin.rs"),
+  "utf8",
+);
 
 describe("enginePin", () => {
   it("pins ENGINE_PIN.md to engine PR 131 Phase 3.2 tip (23e1295f)", () => {
@@ -60,6 +64,9 @@ describe("enginePin", () => {
     expect(actual).not.toBe("ffc04213a24c96c4f35b73e5896e3ae2950f25da");
     expect(actual).not.toBe("4500291c8ac61ecdf39273419f87c19f348775ce");
     expect(actual).not.toBe("29cffe26031e799177f1e2a06101c0e74e5c1423");
+    expect(enginePinRust).toContain(
+      `unwrap_or_else(|| "${actual}".into())`,
+    );
   });
 
   it("treats a stale junction SHA as a mismatch", () => {

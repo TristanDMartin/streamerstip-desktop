@@ -35,7 +35,10 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    include: ["src/**/*.{test,spec}.{ts,tsx}"],
+    include: [
+      "src/**/*.{test,spec}.{ts,tsx}",
+      "scripts/**/*.test.ts",
+    ],
     exclude: ["node_modules/**", "src-tauri/**", "dist/**"],
   },
 });
