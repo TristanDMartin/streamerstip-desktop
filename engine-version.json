@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "expectedEngineSha": "53a626b4ba3461ef44570cec03492e1551424835",
+  "expectedEngineSha": "05baf90efb6aa4d920aa5d088ad878c7667cfa3a",
   "engineRepo": "TristanDMartin/streamerstipReact",
   "enginePr": 131,
-  "status": "phase-33-freeze-pin",
-  "note": "Authoritative desktop engine pin. 53a626b4 is the freeze-tests commit whose parent is frozen production boundary 8be1613d. Previous recovery pin 23e1295f."
+  "status": "phase-33-webcam-persist-pin",
+  "note": "Authoritative desktop engine pin. 05baf90e is the webcam persist fix whose parent is freeze-tests commit 53a626b4. Frozen production boundary remains 8be1613d. Previous recovery pin 23e1295f."
 }
