@@ -1,16 +1,54 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-
-import {
-  checkEnginePinCompat,
-  parseRustFallbackSha,
-} from "../../scripts/windows/check-engine-pin-compat.mjs";
 
 const MATCHING_SHA = "23e1295f4a4ca3995d663518894213602c0ca1c1";
 const STALE_SHA = "fc63404b02ef572bdd672b74f0adc5ea71c2006d";
+const CHECKER_PATH = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "check-engine-pin-compat.mjs",
+);
+
+type PinCompatResult = {
+  ok: boolean;
+  markdownSha: string | null;
+  rustFallbackSha: string | null;
+  intendedSha: string | null;
+  message: string;
+};
+
+function callCheckerExport<T>(exportName: string, args: unknown[]): T {
+  const checkerUrl = pathToFileURL(CHECKER_PATH).href;
+  const script = [
+    `const checker = await import(${JSON.stringify(checkerUrl)});`,
+    `const result = checker[${JSON.stringify(exportName)}](...${JSON.stringify(args)});`,
+    "process.stdout.write(JSON.stringify(result ?? null));",
+  ].join("\n");
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "--eval", script],
+    { encoding: "utf8" },
+  );
+  if (run.status !== 0) {
+    throw new Error(run.stderr || `checker ${exportName} failed`);
+  }
+  return JSON.parse(run.stdout) as T;
+}
+
+function checkEnginePinCompat(options: {
+  desktopRoot?: string;
+  engineRoot?: string;
+  intendedEngineSha?: string;
+}): PinCompatResult {
+  return callCheckerExport("checkEnginePinCompat", [options]);
+}
+
+function parseRustFallbackSha(source: string): string | null {
+  return callCheckerExport("parseRustFallbackSha", [source]);
+}
 
 function writeGitHead(root: string, sha: string): void {
   const git = join(root, ".git");
@@ -105,14 +143,7 @@ describe("check-engine-pin-compat", () => {
     writeGitHead(engineRoot, STALE_SHA);
     const result = spawnSync(
       process.execPath,
-      [
-        join(
-          process.cwd(),
-          "scripts/windows/check-engine-pin-compat.mjs",
-        ),
-        "--engine-root",
-        engineRoot,
-      ],
+      [CHECKER_PATH, "--engine-root", engineRoot],
       { encoding: "utf8" },
     );
     expect(result.status).toBe(1);
