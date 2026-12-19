@@ -95,7 +95,7 @@ describe("ProjectsView", () => {
         onResume={onResume}
       />,
     );
-    expect(screen.getByTestId("projects-status-p1").textContent).toContain("Completed");
+    expect(screen.getByTestId("projects-status-p1").textContent).toContain("Ready to review");
     fireEvent.click(screen.getByTestId("projects-open-p1"));
     expect(onOpen).toHaveBeenCalledWith("p1");
   });
@@ -126,5 +126,29 @@ describe("ProjectsView", () => {
     expect(screen.getByTestId("projects-error").textContent).toContain(
       "Could not load projects",
     );
+  });
+
+  it("hides duplicate encounter preview projects", () => {
+    render(
+      <ProjectsView
+        projects={[
+          project,
+          {
+            projectId: "enc",
+            name: "Encounter at 164.0s",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+            mediaCount: 1,
+            error: null,
+          },
+        ]}
+        jobs={[]}
+        onNewProject={vi.fn()}
+        onOpen={vi.fn()}
+        onViewProgress={vi.fn()}
+        onResume={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Clip night")).toBeTruthy();
+    expect(screen.queryByText("Encounter at 164.0s")).toBeNull();
   });
 });

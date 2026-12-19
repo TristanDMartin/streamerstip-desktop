@@ -55,10 +55,7 @@ pub const AUTO_DISCOVERY_MAX_DURATION_MS: u64 = 30 * 60 * 1000;
 
 /// Milestone 1 default: metadata + thumbnail only. No AI / discovery enqueue.
 pub fn plan_import_media_only() -> Vec<TaskNode> {
-    vec![
-        node("probe", "probe_media", "media_analyst", vec![]),
-        node("thumb", "create_thumbnail", "media_analyst", vec!["probe"]),
-    ]
+    vec![node("probe", "probe_media", "media_analyst", vec![])]
 }
 
 /// Explicit analysis plan (Scout). Never auto-started by media-only import.
@@ -959,9 +956,9 @@ mod tests {
     #[test]
     fn media_only_import_excludes_ai_and_proxy() {
         let plan = plan_import_media_only();
-        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.len(), 1);
         assert!(plan.iter().any(|n| n.action_id == "probe_media"));
-        assert!(plan.iter().any(|n| n.action_id == "create_thumbnail"));
+        assert!(!plan.iter().any(|n| n.action_id == "create_thumbnail"));
         assert!(!plan_has_scout(&plan));
         assert!(!plan_has_canonical(&plan));
         assert!(!import_includes_full_proxy(&plan));

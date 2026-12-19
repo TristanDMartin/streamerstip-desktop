@@ -25,7 +25,7 @@ vi.mock("../api", () => ({
   revealLibraryAsset: vi.fn(async () => undefined),
 }));
 
-import { exportScannerEncounter, listLibrary } from "../api";
+import { exportScannerEncounter, listLibrary, revealLibraryAsset } from "../api";
 import { LibraryView } from "./LibraryView";
 import { folderDropTargetId } from "../lib/library";
 
@@ -196,13 +196,13 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
       itemId: "encounter:fixture",
       orientation: "vertical",
-      layout: "gameplay",
+      layout: "floating",
       region: "",
       captions: true,
       version: "quick",
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
     fireEvent.change(screen.getByLabelText("Director layout"), { target: { value: "full" } });
@@ -210,13 +210,13 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenLastCalledWith({
       itemId: "encounter:fixture",
       orientation: "vertical",
-      layout: "gameplay",
+      layout: "floating",
       region: "",
       captions: true,
       version: "quick",
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
     const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
@@ -253,13 +253,13 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
       itemId: "encounter:fixture",
       orientation: "vertical",
-      layout: "gameplay",
+      layout: "floating",
       region: "",
       captions: true,
       version: null,
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
   });
@@ -300,7 +300,7 @@ describe("LibraryView", () => {
       version: null,
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
@@ -353,24 +353,38 @@ describe("LibraryView", () => {
     });
     render(<LibraryView />);
     expect(screen.getByRole("heading", { name: "Media Library" })).toBeTruthy();
-    expect(await screen.findByText(/Unconfirmed/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Play"));
-    expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
-      "floating",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Export vertical" }));
-    await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
-      itemId: "encounter:fixture",
-      orientation: "vertical",
-      layout: "floating",
-      region: "82.5,3.3333,15,20",
-      captions: true,
-      version: null,
-      cameraSize: 28,
-      cameraX: 12,
-      cameraY: 70,
-      placementMode: "manual",
-    }));
+    expect(await screen.findByTestId("library-empty")).toBeTruthy();
+    expect(screen.queryByText("Source encounter")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download vertical" })).toBeNull();
+  });
+
+  it("hides raw facecam numbers on Media Library cards", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [], memberships: [],
+      items: [{
+        id: "encounter:fixture", kind: "encounter", title: "Source encounter",
+        sourcePath: "/tmp/source.mp4", projectId: "proj_lib", mediaId: "media_1", width: null,
+        height: null, durationMs: 4000, sizeBytes: 50_000_000, favorite: false, trashedAt: null,
+        createdAt: "2026-11-30T00:00:00.000Z", missing: false,
+        thumbnailPath: "/tmp/frame.jpg",
+        webcamGeometry: {
+          crop: "82.5,3.3333,15,20",
+          shape: "circular",
+          corner: "top-right",
+          confidence: "medium",
+          source: "detected",
+        },
+        encounter: {
+          id: "fixture", startSec: 10, endSec: 14, outcome: "needs-review", reason: "Unconfirmed",
+        },
+      }],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByTestId("library-empty")).toBeTruthy();
+    expect(screen.queryByText("Source encounter")).toBeNull();
+    expect(screen.queryByText(/Facecam region/)).toBeNull();
+    expect(screen.queryByText("Director layout")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download vertical" })).toBeNull();
   });
 
   it("DF-86c: needs-review with stale top-highlight tier shows Needs Review and collapses overlaps", async () => {
@@ -472,13 +486,336 @@ describe("LibraryView", () => {
     expect(flashlightClass?.textContent).not.toMatch(/Historical Highlight|Top Highlight/);
     expect(screen.queryByText(/clip-worthy/i)).toBeNull();
     expect(screen.queryByText(/Existing recommendation policy/i)).toBeNull();
-    const classification = screen.getByLabelText("Classification") as HTMLSelectElement;
-    expect([...classification.options].map((option) => option.text)).toEqual([
-      "All classifications",
-      "Top Highlight",
-      "Potential Highlight",
-      "Needs Review",
-      "Rejected",
-    ]);
+  });
+
+  it("shows preparing clip thumbs and creator titles instead of black encounter cards", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "original:1",
+          kind: "original",
+          title: "longform-30min.mp4",
+          sourcePath: "/tmp/longform.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: 1920,
+          height: 1080,
+          durationMs: 1_800_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          thumbnailPath: "/tmp/recording-thumb.png",
+        },
+        {
+          id: "encounter:clip-164",
+          kind: "encounter",
+          title: "Encounter at 164.0s",
+          sourcePath: "/tmp/longform.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: null,
+          height: null,
+          durationMs: 10_000,
+          sizeBytes: 50_000_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          thumbnailPath: "/tmp/recording-thumb.png",
+          encounter: {
+            id: "clip-164",
+            startSec: 164,
+            endSec: 174,
+            outcome: "recommended",
+            reason: "A significant visual change is eligible without speech.",
+          },
+        },
+      ],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByText("longform-30min.mp4")).toBeTruthy();
+    expect(screen.queryByText("Clip at 2:44")).toBeNull();
+    expect(screen.queryByText("Encounter at 164.0s")).toBeNull();
+    expect(screen.queryByTestId("library-item-encounter:clip-164")).toBeNull();
+    expect(screen.queryByText("Horizontal · Vertical")).toBeNull();
+  });
+
+  it("shows the same Recommended count as Highlights and hides observation titles", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:clip-unseen",
+          kind: "encounter",
+          title:
+            "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
+          sourcePath: "/tmp/source.mp4",
+          projectId: "proj_lib_counts",
+          mediaId: "media_unseen",
+          width: null,
+          height: null,
+          durationMs: 10_000,
+          sizeBytes: 50_000_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          thumbnailPath: "/tmp/recording-thumb.png",
+          encounter: {
+            id: "clip-unseen",
+            startSec: 41,
+            endSec: 51,
+            outcome: "recommended",
+            reason:
+              "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
+          },
+        },
+      ],
+    });
+    render(
+      <LibraryView
+        project={{
+          schemaVersion: 1,
+          projectId: "proj_lib_counts",
+          name: "Unseen library",
+          ownerId: "owner",
+          createdAt: "2026-12-18T00:00:00.000Z",
+          updatedAt: "2026-12-18T00:00:00.000Z",
+          media: [],
+          sequences: [],
+          transcript: { mediaId: "media_unseen", segments: [] },
+          jobs: [],
+          actions: [],
+          exports: [],
+          brandProfile: {},
+          tippyContext: { privacyMode: "local_first", versions: [] },
+          moments: [
+            {
+              momentId: "range-a",
+              mediaId: "media_unseen",
+              startMs: 41_000,
+              endMs: 51_000,
+              usableMs: 10_000,
+              category: "Recommended",
+              quote: "",
+              explanation:
+                "The observation did not establish a built-in HUD event or supply enough corroborated typed evidence for another category.",
+              previewPath: null,
+              scores: {
+                hookStrength: 0.5,
+                emotion: 0.5,
+                clarity: 0.5,
+                payoff: 0.5,
+                pacing: 0.5,
+                standaloneContext: 0.5,
+              },
+            },
+            {
+              momentId: "range-b",
+              mediaId: "media_unseen",
+              startMs: 90_000,
+              endMs: 100_000,
+              usableMs: 10_000,
+              category: "Needs Review",
+              quote: "",
+              explanation: "Kept for review.",
+              previewPath: null,
+              scores: {
+                hookStrength: 0.5,
+                emotion: 0.5,
+                clarity: 0.5,
+                payoff: 0.5,
+                pacing: 0.5,
+                standaloneContext: 0.5,
+              },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(await screen.findByTestId("library-recommended-count")).toBeTruthy();
+    expect(screen.queryByText("Clip at 0:41")).toBeNull();
+    expect(screen.queryByTestId("library-item-encounter:clip-unseen")).toBeNull();
+    expect(
+      screen.queryByText(
+        /The observation did not establish a built-in HUD event/i,
+      ),
+    ).toBeNull();
+    expect(screen.getByTestId("library-recommended-count").textContent).toMatch(
+      /1 recommended/,
+    );
+    expect(screen.getByTestId("library-review-count").textContent).toMatch(
+      /1 to review/,
+    );
+  });
+
+  it("downloads a generated file and exports only the missing format", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:saved-clip",
+          kind: "encounter",
+          title: "Saved clip",
+          sourcePath: "/tmp/source.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: null,
+          height: null,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "saved-clip",
+            startSec: 10,
+            endSec: 14,
+            outcome: "recommended",
+            reason: "Saved",
+          },
+        },
+        {
+          id: "export:saved-vertical",
+          kind: "export",
+          title: "saved-vertical.mp4",
+          sourcePath: "/tmp/saved-vertical.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: 1080,
+          height: 1920,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          aspect: "vertical",
+          encounterId: "saved-clip",
+        },
+      ],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByTestId("library-item-export:saved-vertical")).toBeTruthy();
+    expect(screen.queryByTestId("library-item-encounter:saved-clip")).toBeNull();
+    expect(screen.getByText("Saved clip")).toBeTruthy();
+    expect(screen.queryByText("saved-vertical.mp4")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download vertical" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export horizontal" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download horizontal" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Download vertical" }));
+    await waitFor(() =>
+      expect(revealLibraryAsset).toHaveBeenCalledWith("/tmp/saved-vertical.mp4"),
+    );
+    expect(screen.getByTestId("library-file-meta-export:saved-vertical").textContent).toMatch(
+      /Vertical/,
+    );
+    expect(screen.queryByText("/tmp/saved-vertical.mp4")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Play Saved clip" }));
+    expect(screen.getByTestId("library-file-preview-export:saved-vertical")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Clip playback" })).toBeTruthy();
+    expect(
+      screen
+        .getByTestId("library-file-preview-export:saved-vertical")
+        .querySelector(".clip-range-video .clip-range-controls"),
+    ).toBeNull();
+  });
+
+  it("offers Export when a generated file is missing", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "encounter:saved-clip",
+          kind: "encounter",
+          title: "Saved clip",
+          sourcePath: "/tmp/source.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: null,
+          height: null,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+          encounter: {
+            id: "saved-clip",
+            startSec: 10,
+            endSec: 14,
+            outcome: "recommended",
+            reason: "Saved",
+          },
+        },
+        {
+          id: "export:saved-vertical",
+          kind: "export",
+          title: "saved-vertical.mp4",
+          sourcePath: "/tmp/saved-vertical.mp4",
+          projectId: "proj_lib",
+          mediaId: "media_1",
+          width: 1080,
+          height: 1920,
+          durationMs: 4000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: true,
+          aspect: "vertical",
+          encounterId: "saved-clip",
+        },
+      ],
+    });
+    render(<LibraryView />);
+    expect(await screen.findByTestId("library-item-export:saved-vertical")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Download vertical" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Export vertical" })).toBeTruthy();
+  });
+
+  it("shows a friendly recording name and keeps the full path on the title", async () => {
+    vi.mocked(listLibrary).mockResolvedValue({
+      folders: [],
+      memberships: [],
+      items: [
+        {
+          id: "lib_apex",
+          kind: "original",
+          title: "2021-07-07-apex-legends-2x-knockdown-3x-kill-kill-leader.mp4",
+          sourcePath:
+            "E:\\Tippy-Test-Media\\phase32-unseen\\2021-07-07-apex-legends-2x-knockdown-3x-kill-kill-leader.mp4",
+          projectId: null,
+          mediaId: null,
+          width: 1280,
+          height: 720,
+          durationMs: 80_000,
+          favorite: false,
+          trashedAt: null,
+          createdAt: "2026-12-18T00:00:00.000Z",
+          missing: false,
+        },
+      ],
+    });
+    render(<LibraryView />);
+    const name = await screen.findByText(
+      "2021 07 07 apex legends 2x knockdown 3x kill kill leader",
+    );
+    expect(name.getAttribute("title")).toContain("E:\\Tippy-Test-Media\\phase32-unseen\\");
+    expect(screen.queryByText(/E:\\Tippy-Test-Media\\pha/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Folder" })).toBeTruthy();
+  });
+
+  it("hides technical library errors from the creator", async () => {
+    vi.mocked(listLibrary).mockRejectedValueOnce(
+      new Error("open failed at E:\\Tippy-Test-Media\\library.json"),
+    );
+    render(<LibraryView />);
+    const error = await screen.findByTestId("library-error");
+    expect(error.textContent).not.toContain("E:\\");
+    expect(error.textContent).toMatch(/Try again/i);
   });
 });

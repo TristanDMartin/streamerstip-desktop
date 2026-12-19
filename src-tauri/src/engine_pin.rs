@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::flags::FeatureFlags;
 
 const ENGINE_PIN_MD: &str = include_str!("../../ENGINE_PIN.md");
+const ENGINE_VERSION_JSON: &str = include_str!("../../engine-version.json");
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -27,8 +28,15 @@ struct Candidate {
 }
 
 pub fn expected_engine_sha() -> String {
-    parse_expected_engine_sha(ENGINE_PIN_MD)
-        .unwrap_or_else(|| "fc63404b02ef572bdd672b74f0adc5ea71c2006d".into())
+    parse_manifest_engine_sha(ENGINE_VERSION_JSON)
+        .or_else(|| parse_expected_engine_sha(ENGINE_PIN_MD))
+        .unwrap_or_else(|| "0292bab5f7ae8ae8598ca1216543e140832d04a1".into())
+}
+
+pub fn parse_manifest_engine_sha(manifest: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(manifest).ok()?;
+    let sha = value.get("expectedEngineSha")?.as_str()?.trim();
+    hex_sha(sha)
 }
 
 pub fn parse_expected_engine_sha(markdown: &str) -> Option<String> {
@@ -244,6 +252,25 @@ pub fn require_expected_engine(flags: &FeatureFlags) -> Result<EngineIdentity, S
 
 /// Bind PATH tools from a packaged runtime, but never let a stale engine junction
 /// overwrite an env/flags checkout that matches ENGINE_PIN.
+pub fn validate_startup_engine(flags: &FeatureFlags) -> EngineIdentity {
+    let identity = resolve_from_flags(flags);
+    let Some(runtime) = packaged_engine_root() else {
+        return identity;
+    };
+    let packaged = identity_from_candidate(
+        &identity.expected_sha,
+        Some(&Candidate {
+            source: "packaged",
+            root: runtime,
+        }),
+    );
+    if packaged.matches {
+        identity
+    } else {
+        packaged
+    }
+}
+
 pub fn bind_packaged_engine_root(runtime: &Path) {
     let packaged_engine = runtime.join("engine");
     let existing = crate::sidecar::streamerstip_react_root_from_env();
@@ -286,9 +313,20 @@ mod tests {
 
     #[test]
     fn engine_pin_markdown_first_sha_is_unified_candidate() {
-        let parsed = parse_expected_engine_sha(ENGINE_PIN_MD).unwrap();
-        assert_eq!(parsed, "fc63404b02ef572bdd672b74f0adc5ea71c2006d");
+        let parsed = parse_manifest_engine_sha(ENGINE_VERSION_JSON).unwrap();
+        assert_eq!(parsed, "0292bab5f7ae8ae8598ca1216543e140832d04a1");
         assert_eq!(expected_engine_sha(), parsed);
+        assert_eq!(
+            parse_expected_engine_sha(ENGINE_PIN_MD).as_deref(),
+            Some(parsed.as_str())
+        );
+        assert!(!parsed.starts_with("29340c3"));
+        assert_ne!(parsed, "8be1613db33c778090a5d34bd1a2316086b4a676");
+        assert_ne!(parsed, "5e9fb55e798d96e21e47ab55cc14406a49ffada2");
+        assert_ne!(parsed, "05baf90efb6aa4d920aa5d088ad878c7667cfa3a");
+        assert_ne!(parsed, "53a626b4ba3461ef44570cec03492e1551424835");
+        assert_ne!(parsed, "23e1295f4a4ca3995d663518894213602c0ca1c1");
+        assert_ne!(parsed, "fc63404b02ef572bdd672b74f0adc5ea71c2006d");
         assert!(ENGINE_PIN_MD.contains("5edfed96807c4230176f1137a7f286d5fef3020b"));
         assert!(ENGINE_PIN_MD.contains("9d0b6b6180882fc799edd2215e4610f3d6e129ca"));
         assert!(ENGINE_PIN_MD.contains("ef6d8bc4f970607a4199ce1ce838d3a0abfe24c1"));
@@ -449,6 +487,39 @@ mod tests {
         assert!(!engine_sha_matches(
             "feed6490",
             "9d308344eac2d301031f69de5d7908e55861cfdd"
+        ));
+        let pin = expected_engine_sha();
+        assert!(engine_sha_matches(
+            "0292bab5f7ae8ae8598ca1216543e140832d04a1",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "5e9fb55e798d96e21e47ab55cc14406a49ffada2",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "05baf90efb6aa4d920aa5d088ad878c7667cfa3a",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "53a626b4ba3461ef44570cec03492e1551424835",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "8be1613db33c778090a5d34bd1a2316086b4a676",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "23e1295f4a4ca3995d663518894213602c0ca1c1",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "fc63404b02ef572bdd672b74f0adc5ea71c2006d",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "9d308344eac2d301031f69de5d7908e55861cfdd",
+            &pin
         ));
     }
 

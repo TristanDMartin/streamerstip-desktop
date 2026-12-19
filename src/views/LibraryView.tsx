@@ -1,4 +1,5 @@
-import { ClipRangeVideo } from "../components/ClipRangeVideo";
+import { ClipRangeControls, ClipRangeVideo } from "../components/ClipRangeVideo";
+import { ClipStillThumb } from "../components/ClipStillThumb";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
@@ -7,10 +8,7 @@ import {
   isBoilerplateEditorialExplanation,
   shouldShowWhyWorthClipping,
 } from "../lib/highlightClassification";
-import {
-  applyCanonicalMediaContract,
-  reportDuplicateHighlightOrigins,
-} from "../lib/highlightDedupe";
+import { applyCanonicalMediaContract } from "../lib/highlightDedupe";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { DragEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -35,6 +33,9 @@ import {
   trashItem,
 } from "../api";
 import { formatDuration, formatWhen } from "../lib/format";
+import { creatorSafeCreatorMessage } from "../lib/enginePin";
+import { GALLERY_PREVIEW_RETRY_LIMIT, gallerySeekCandidatesSec, galleryStillNeedsCapture, galleryThumbnailCacheKey, readCachedGalleryStill } from "../lib/galleryThumbnails";
+import { pathWithinDataDir, videoPlaybackSrc } from "../lib/mediaPlaybackUrl";
 import {
   previewAndRenderSpec,
   resolvePortraitLayout,
@@ -42,8 +43,19 @@ import {
 import {
   galleryExportLayout,
   librarySharedComposition,
+  mediaFromLibraryItem,
   persistLibraryGalleryCamera,
+  resolveGalleryPlayback,
 } from "../lib/resultsGallery";
+import {
+  groupLibraryClips,
+  isLibraryClipFile,
+  libraryClipFormats,
+  libraryFileExists,
+} from "../lib/libraryClipGroups";
+import { defaultAssemblyLayout } from "../lib/exportCompositionSpec";
+import { layoutNeedsFacecam } from "../lib/studioLayout";
+import { reliableWebcamCrop } from "../lib/webcamGeometry";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 import {
   ASPECT_FILTERS,
@@ -51,7 +63,9 @@ import {
   childFolders,
   dropActionForPayload,
   folderDropTargetId,
+  isMediaLibraryFile,
   isOriginalLibraryItem,
+  friendlyRecordingName,
   isVideoFile,
   libraryDragData,
   LIBRARY_DRAG_MIME,
@@ -62,15 +76,29 @@ import {
   type LibraryFilter,
   type LibrarySort,
 } from "../lib/library";
-import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset } from "../types";
+import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset, Project } from "../types";
+import { alignLibraryItemsToProjectHighlights } from "../lib/highlightIdentity";
+import {
+  homeHighlightCounts,
+  homeHighlightCountsFromProject,
+  libraryCreatorTitle,
+} from "../lib/creatorProjects";
 
 const EMPTY: LibraryCatalog = { folders: [], items: [], memberships: [] };
 
 interface LibraryViewProps {
   projectId?: string | null;
+  project?: Project | null;
   projectMedia?: MediaAsset[];
+  previewOrigin?: string;
+  dataDir?: string;
   initialFilter?: LibraryFilter;
   highlights?: boolean;
+  onRequestPreviewWindow?: (
+    mediaId: string,
+    startMs?: number,
+    prefetch?: boolean,
+  ) => Promise<void>;
   onOpenHighlight?: (itemId: string, version: string | null) => Promise<void>;
   /** Open a linked project in the studio (originals / indexed media). */
   onOpenProject?: (projectId: string) => void;
@@ -86,7 +114,7 @@ function readDragPayload(event: DragEvent): ReturnType<typeof parseLibraryDragDa
   );
 }
 
-export function LibraryView({ projectId, projectMedia = [], initialFilter = "all", highlights = false, onOpenHighlight, onOpenProject }: LibraryViewProps) {
+export function LibraryView({ projectId, project = null, projectMedia = [], previewOrigin = "", dataDir = "", initialFilter = "all", highlights = false, onRequestPreviewWindow, onOpenHighlight, onOpenProject }: LibraryViewProps) {
   const [catalog, setCatalog] = useState<LibraryCatalog>(EMPTY);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
@@ -142,10 +170,6 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
 
   const folders = catalog.folders;
   const selectedFolder = folders.find((folder) => folder.id === filter) ?? null;
-  const duplicateOrigins = useMemo(
-    () => reportDuplicateHighlightOrigins(catalog.items),
-    [catalog.items],
-  );
   const items = useMemo(() => {
     const visible = visibleLibraryItems(catalog.items, catalog.memberships, filter);
     const matched = visible.filter((item) => {
@@ -156,19 +180,46 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
       const details = [classification, item.encounter.reason, item.encounter.editorial?.explanation, item.encounter.editorial?.factual];
       return matchesLibraryQuery(item, query) || details.some((value) => value?.toLowerCase().includes(query.trim().toLowerCase()));
     });
-    const sorted = sortLibraryItems(matched, sort);
+    const mediaMatched =
+      highlights || filter === "trash"
+        ? matched
+        : matched.filter((item) => isMediaLibraryFile(item));
+    const sorted = sortLibraryItems(mediaMatched, sort);
     // Trash keeps every record so creators can restore consolidated duplicates.
     if (filter === "trash") return sorted;
-    // One shared media contract for AI Highlights, All Videos, folders, and filters.
-    return applyCanonicalMediaContract(sorted);
-  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter]);
+    // Highlights still contract overlapping candidates. Media Library lists files.
+    const contracted = highlights ? applyCanonicalMediaContract(sorted) : sorted;
+    if (!highlights || !project?.moments.length) {
+      return contracted;
+    }
+    return alignLibraryItemsToProjectHighlights(contracted, project);
+  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter, project]);
+  const clipGroups = useMemo(
+    () => (highlights ? items.map((item) => ({
+      key: item.id,
+      item,
+      horizontal: null,
+      vertical: null,
+      extras: [],
+    })) : groupLibraryClips(items)),
+    [highlights, items],
+  );
+  const highlightCounts = useMemo(() => {
+    if (project?.moments.length) {
+      return homeHighlightCountsFromProject(project);
+    }
+    return homeHighlightCounts(catalog.items);
+  }, [catalog.items, project]);
 
   // Keep bulk selection and filtering over the full catalog. Only materialize
   // one page of variable-height cards and one explicitly requested decoder.
   const pageSize = 24;
   const [page, setPage] = useState(0);
+  const [capturedIds, setCapturedIds] = useState<string[]>([]);
+  const [failedIds, setFailedIds] = useState<string[]>([]);
+  const [previewRetry, setPreviewRetry] = useState(0);
   const [preview, setPreview] = useState<{ id: string; seek?: number } | null>(null);
-  const pages = Math.max(1, Math.ceil(items.length / pageSize));
+  const pages = Math.max(1, Math.ceil((highlights ? items.length : clipGroups.length) / pageSize));
   const current = Math.min(page, pages - 1);
   const offset = current * pageSize;
   const grid = useRef<HTMLUListElement>(null);
@@ -177,36 +228,135 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
     setPreview(null);
   }, [filter, query, sort, highlights, classificationFilter]);
   useEffect(() => {
-    if (preview && !items.slice(offset, offset + pageSize).some(item => item.id === preview.id)) {
+    const pageItems = highlights
+      ? items.slice(offset, offset + pageSize)
+      : clipGroups.slice(offset, offset + pageSize).map((group) => group.item);
+    if (preview && !pageItems.some(item => item.id === preview.id)) {
       setPreview(null);
     }
-  }, [items, offset, preview]);
+  }, [clipGroups, highlights, items, offset, preview]);
   function changePage(next: number) {
     setPreview(null);
     setPage(next);
     grid.current?.scrollIntoView?.({ block: "start" });
   }
-
-  async function consolidateDuplicateHighlights() {
-    if (!duplicateOrigins.length) {
-      setNotice("No overlapping highlight detections to consolidate.");
-      return;
-    }
-    const duplicateIds = [...new Set(duplicateOrigins.flatMap((row) => row.duplicateIds))];
-    if (!window.confirm(
-      `Move ${duplicateIds.length} duplicate highlight card(s) to Trash? Original recordings and intentional exports stay on disk. You can restore from Trash.`,
-    )) {
-      return;
-    }
-    await run(async () => {
-      let next: LibraryCatalog | undefined;
-      for (const itemId of duplicateIds) {
-        next = await trashItem(itemId);
+  const sharedStillPath =
+    catalog.items.find((item) => item.kind === "original" && item.thumbnailPath)
+      ?.thumbnailPath ??
+    projectMedia[0]?.thumbnailPath ??
+    null;
+  const pageItems = highlights
+    ? items.slice(offset, offset + pageSize)
+    : clipGroups.slice(offset, offset + pageSize).map((group) => group.item);
+  const captureItem =
+    pageItems.find((item) => {
+      if (
+        !item.encounter ||
+        capturedIds.includes(item.id) ||
+        failedIds.includes(item.id)
+      ) {
+        return false;
       }
-      setNotice(`Moved ${duplicateIds.length} duplicate highlight card(s) to Trash. Files were not deleted.`);
-      return next;
-    });
-  }
+      const startMs = Math.round((item.encounter.startSec ?? 0) * 1000);
+      const endMs = Math.round((item.encounter.endSec ?? 0) * 1000);
+      const composition = librarySharedComposition({
+        item,
+        layout: "floating",
+        facecam: item.webcamGeometry?.crop ?? "",
+        aspect: "vertical",
+      });
+      const cached = readCachedGalleryStill(
+        galleryThumbnailCacheKey({
+          projectId: item.projectId ?? "library",
+          momentId: item.id,
+          aspect: "vertical",
+          startMs,
+          endMs,
+          layout: composition.layout,
+          facecam: composition.facecam,
+        }),
+      );
+      return galleryStillNeedsCapture({
+        aspect: "vertical",
+        cachedStill: cached,
+        momentPreviewPath: item.thumbnailPath,
+        mediaThumbnailPath: sharedStillPath,
+      });
+    }) ??
+    pageItems.find(
+      (item) =>
+        isLibraryClipFile(item) &&
+        !item.missing &&
+        !item.thumbnailPath &&
+        !capturedIds.includes(item.id) &&
+        !failedIds.includes(item.id),
+    ) ??
+    null;
+  const captureMedia =
+    projectMedia.find((media) => media.originalPath === captureItem?.sourcePath) ??
+    (captureItem ? mediaFromLibraryItem(captureItem) : null);
+  const captureStartMs = Math.round((captureItem?.encounter?.startSec ?? 0) * 1000);
+  const capturePlayback =
+    captureMedia && captureItem
+      ? resolveGalleryPlayback({
+          media: captureMedia,
+          startMs: captureStartMs,
+          endMs: Math.round((captureItem.encounter?.endSec ?? 0) * 1000),
+          previewOrigin,
+          dataDir,
+        })
+      : null;
+  useEffect(() => {
+    setPreviewRetry(0);
+  }, [captureItem?.id]);
+
+  useEffect(() => {
+    if (
+      !captureItem?.encounter ||
+      !captureMedia ||
+      !onRequestPreviewWindow ||
+      !capturePlayback?.needsPreviewWindow
+    ) {
+      return;
+    }
+    if (previewRetry >= GALLERY_PREVIEW_RETRY_LIMIT) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onRequestPreviewWindow(captureMedia.mediaId, captureStartMs, true).finally(
+        () => {
+          if (!cancelled) {
+            setPreviewRetry((current) => current + 1);
+          }
+        },
+      );
+    }, previewRetry === 0 ? 0 : 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    captureItem?.id,
+    captureMedia?.mediaId,
+    capturePlayback?.needsPreviewWindow,
+    captureStartMs,
+    onRequestPreviewWindow,
+    previewRetry,
+  ]);
+
+  useEffect(() => {
+    if (
+      !captureItem ||
+      !capturePlayback?.needsPreviewWindow ||
+      previewRetry < GALLERY_PREVIEW_RETRY_LIMIT
+    ) {
+      return;
+    }
+    setFailedIds((current) =>
+      current.includes(captureItem.id) ? current : [...current, captureItem.id],
+    );
+  }, [captureItem, capturePlayback?.needsPreviewWindow, previewRetry]);
 
   function toggleSelect(
     event: MouseEvent,
@@ -414,32 +564,27 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
         <h1>{highlights ? "AI Highlights" : initialFilter === "recordings" ? "Recordings" : "Media Library"}</h1>
         {!highlights && (
           <p className="lede">
-            Browse recordings and exports on this PC. Original files stay where they are.
+            Browse recordings, saved clips, and finished exports on this PC. Original files stay where they are.
           </p>
         )}
+        {highlightCounts.uniqueMoments > 0 ? (
+          <p data-testid="library-highlight-counts">
+            <span data-testid="library-recommended-count">
+              {highlightCounts.recommended} recommended
+            </span>
+            {" · "}
+            <span data-testid="library-review-count">
+              {highlightCounts.needsReview} to review
+            </span>
+          </p>
+        ) : null}
       </header>
       {error ? (
         <p className="banner" data-testid="library-error">
-          {error}
+          {creatorSafeCreatorMessage(error)}
         </p>
       ) : null}
       {notice ? <p className="notice">{notice}</p> : null}
-      {duplicateOrigins.length > 0 && filter !== "trash" ? (
-        <div className="notice" data-testid="highlight-dedupe-notice">
-          <p>
-            Showing one card per unique moment. {duplicateOrigins.length} overlapping group(s) still exist on disk
-            from earlier detections; original recordings and exports were not deleted.
-          </p>
-          <button
-            type="button"
-            className="secondary"
-            data-testid="consolidate-duplicate-highlights"
-            onClick={() => void consolidateDuplicateHighlights()}
-          >
-            Move duplicate highlight cards to Trash
-          </button>
-        </div>
-      ) : null}
       <div className="library-toolbar panel">
         <input
           className="search"
@@ -563,19 +708,73 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
           ) : (
             <>
             <ul ref={grid} className="library-grid" data-testid="library-grid">
-              {items.slice(offset, offset + pageSize).map((item, index) => (
+              {(highlights ? items.map((item) => ({
+                key: item.id,
+                item,
+                horizontal: null,
+                vertical: null,
+                extras: [],
+              })) : clipGroups).slice(offset, offset + pageSize).map((group, index) => {
+                const item = group.item;
+                return (
                 <LibraryCard
                   key={item.id}
                   item={item}
+                  clipGroup={highlights ? undefined : group}
+                  catalogItems={catalog.items}
                   showEvidence={highlights}
+                  sharedStillPath={sharedStillPath}
+                  previewOrigin={previewOrigin}
+                  dataDir={dataDir}
+                  projectMedia={projectMedia}
+                  captureEnabled={captureItem?.id === item.id}
+                  thumbFailed={failedIds.includes(item.id)}
+                  onThumbReady={() =>
+                    setCapturedIds((current) =>
+                      current.includes(item.id) ? current : [...current, item.id],
+                    )
+                  }
+                  onThumbFailed={() =>
+                    setFailedIds((current) =>
+                      current.includes(item.id) ? current : [...current, item.id],
+                    )
+                  }
                   active={preview?.id === item.id}
                   initialSeek={preview?.id === item.id ? preview.seek : undefined}
                   activate={(seek) => setPreview({ id: item.id, seek })}
                   useApprovedRange={filter === "approved"}
                   folders={folders}
+                  encounterItemId={
+                    catalog.items.find((row) => {
+                      if (!row.encounter) {
+                        return false;
+                      }
+                      const parent =
+                        item.encounterId?.trim() ||
+                        (group.key.startsWith("encounter:")
+                          ? group.key.slice("encounter:".length)
+                          : "");
+                      return Boolean(parent) && row.encounter.id === parent;
+                    })?.id ?? null
+                  }
                   onOpenEditor={
                     item.encounter && onOpenHighlight
                       ? (version) => run(() => onOpenHighlight(item.id, version))
+                      : isLibraryClipFile(item) && onOpenHighlight
+                        ? (() => {
+                            const parentId =
+                              catalog.items.find((row) => {
+                                if (!row.encounter) {
+                                  return false;
+                                }
+                                const parent = item.encounterId?.trim() ?? "";
+                                return Boolean(parent) && row.encounter.id === parent;
+                              })?.id ?? null;
+                            return parentId
+                              ? (version: string | null) =>
+                                  run(() => onOpenHighlight(parentId, version))
+                              : undefined;
+                          })()
                       : !item.encounter && item.projectId && onOpenProject
                         ? async () => {
                             onOpenProject(item.projectId!);
@@ -585,7 +784,23 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                   onSaveBounds={(bounds) => run(() => saveHighlightBounds(item.id, bounds))}
                   onFeedback={(action) => run(() => recordHighlightFeedback(item.id, action))}
                   onAddToFolder={(id) => run(() => addItemToFolder(id, item.id))}
-                  onExport={(options) => run(() => exportScannerEncounter({ ...options, itemId: item.id }))}
+                  onExport={(options) => {
+                    const parent =
+                      item.encounter?.id?.trim() ||
+                      item.encounterId?.trim() ||
+                      (group.key.startsWith("encounter:")
+                        ? group.key.slice("encounter:".length)
+                        : "");
+                    const encounterId = parent
+                      ? catalog.items.find((row) => row.encounter?.id === parent)?.id
+                      : null;
+                    return run(() =>
+                      exportScannerEncounter({
+                        ...options,
+                        itemId: encounterId ?? item.id,
+                      }),
+                    );
+                  }}
                   selected={selectedIds.has(item.id)}
                   onSelect={(event) => toggleSelect(event, offset + index, item.id)}
                   onRename={() =>
@@ -635,7 +850,8 @@ export function LibraryView({ projectId, projectMedia = [], initialFilter = "all
                     });
                   }}
                 />
-              ))}
+                );
+              })}
             </ul>
             {pages > 1 && (
               <nav aria-label="Media pages" className="clip-range-controls">
@@ -858,7 +1074,18 @@ function LibraryCard({
   active, activate, initialSeek,
   onExport,
   item,
+  clipGroup,
+  catalogItems = [],
+  encounterItemId = null,
   showEvidence,
+  sharedStillPath = null,
+  previewOrigin = "",
+  dataDir = "",
+  projectMedia = [],
+  captureEnabled = false,
+  thumbFailed = false,
+  onThumbReady,
+  onThumbFailed,
   useApprovedRange,
   folders,
   onSaveBounds,
@@ -877,6 +1104,20 @@ function LibraryCard({
   onOpenFolder,
 }: {
   item: LibraryItem;
+  clipGroup?: {
+    horizontal: LibraryItem | null;
+    vertical: LibraryItem | null;
+  };
+  catalogItems?: LibraryItem[];
+  encounterItemId?: string | null;
+  sharedStillPath?: string | null;
+  previewOrigin?: string;
+  dataDir?: string;
+  projectMedia?: MediaAsset[];
+  captureEnabled?: boolean;
+  thumbFailed?: boolean;
+  onThumbReady?: () => void;
+  onThumbFailed?: () => void;
   active: boolean;
   activate: (seek?: number) => void;
   initialSeek?: number;
@@ -963,6 +1204,53 @@ function LibraryCard({
     setCompositionTick((value) => value + 1);
   }
   const encounter = item.encounter;
+  const holdLibrarySource =
+    Boolean(encounter) &&
+    layoutNeedsFacecam(sharedComposition.layout) &&
+    !reliableWebcamCrop({
+      crop: sharedComposition.facecam,
+      geometry: item.webcamGeometry,
+    });
+  const displayTitle = libraryCreatorTitle(item, catalogItems);
+  const cardMedia =
+    projectMedia.find((media) => media.originalPath === item.sourcePath) ??
+    mediaFromLibraryItem(item);
+  const cardStartMs = Math.round((encounter?.startSec ?? 0) * 1000);
+  const cardEndMs = Math.round((encounter?.endSec ?? 0) * 1000);
+  const cardPlayback = encounter
+    ? resolveGalleryPlayback({
+        media: cardMedia,
+        startMs: cardStartMs,
+        endMs: cardEndMs,
+        previewOrigin,
+        dataDir,
+      })
+    : null;
+  const captureSrc =
+    cardPlayback &&
+    !cardPlayback.needsPreviewWindow &&
+    pathWithinDataDir(dataDir, cardPlayback.sourcePath)
+      ? videoPlaybackSrc(previewOrigin, cardPlayback.sourcePath)
+      : "";
+  const fileCaptureSrc =
+    !encounter &&
+    canPreview &&
+    pathWithinDataDir(dataDir, item.sourcePath)
+      ? videoPlaybackSrc(previewOrigin, item.sourcePath)
+      : "";
+  const clipFile = isLibraryClipFile(item);
+  const fileLayout = defaultAssemblyLayout({
+    layout: portrait ? "gameplay" : "full",
+    facecam: "",
+  });
+  const fileFormats = libraryClipFormats({
+    key: item.id,
+    item,
+    horizontal:
+      clipGroup?.horizontal ?? (item.aspect === "horizontal" ? item : null),
+    vertical: clipGroup?.vertical ?? (item.aspect === "vertical" ? item : null),
+    extras: [],
+  });
   const versions = encounter?.editorial?.versions ?? [];
   const playback = resolveClipPlayback(item, {
     versionId: versionId || null,
@@ -1009,18 +1297,77 @@ function LibraryCard({
         event.dataTransfer.effectAllowed = "move";
       }}
     >
-      {canPreview && !active ? (
+      {(canPreview || encounter) && !active && !item.missing ? (
         <button type="button" className="library-preview library-play" style={{ aspectRatio }}
-          aria-label={"Play " + item.title}
+          aria-label={"Play " + displayTitle}
           onClick={(event) => { event.stopPropagation(); activate(); }}>
-          {item.thumbnailPath && <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />}
-          <span>Play</span>
+          {encounter ? (
+            <ClipStillThumb
+              stillPath={item.thumbnailPath ?? null}
+              sharedStillPath={sharedStillPath}
+              captureSrc={captureSrc}
+              seekSecs={
+                cardPlayback
+                  ? gallerySeekCandidatesSec(
+                      cardPlayback.range.startSec,
+                      cardPlayback.range.endSec,
+                    )
+                  : []
+              }
+              rangeStartSec={cardPlayback?.range.startSec}
+              rangeEndSec={cardPlayback?.range.endSec}
+              layout={sharedComposition}
+              cacheKey={galleryThumbnailCacheKey({
+                projectId: item.projectId ?? "library",
+                momentId: item.id,
+                aspect: "vertical",
+                startMs: cardStartMs,
+                endMs: cardEndMs,
+                layout: sharedComposition.layout,
+                facecam: sharedComposition.facecam,
+              })}
+              capture={captureEnabled}
+              unavailable={thumbFailed}
+              onReady={() => onThumbReady?.()}
+              onFailed={() => onThumbFailed?.()}
+              testId={`library-thumb-${item.id}`}
+            />
+          ) : clipFile ? (
+            <ClipStillThumb
+              stillPath={item.thumbnailPath ?? null}
+              captureSrc={item.thumbnailPath ? "" : fileCaptureSrc}
+              seekSecs={gallerySeekCandidatesSec(range.startSec, range.endSec)}
+              rangeStartSec={range.startSec}
+              rangeEndSec={range.endSec}
+              layout={fileLayout}
+              aspect={portrait ? "vertical" : "horizontal"}
+              cacheKey={galleryThumbnailCacheKey({
+                projectId: item.projectId ?? "library",
+                momentId: item.id,
+                aspect: portrait ? "vertical" : "horizontal",
+                startMs: Math.round(range.startSec * 1000),
+                endMs: Math.round(range.endSec * 1000),
+                layout: fileLayout.layout,
+                facecam: fileLayout.facecam,
+              })}
+              capture={Boolean(captureEnabled && !item.thumbnailPath)}
+              unavailable={thumbFailed}
+              onReady={() => onThumbReady?.()}
+              onFailed={() => onThumbFailed?.()}
+              testId={`library-thumb-${item.id}`}
+            />
+          ) : item.thumbnailPath ? (
+            <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />
+          ) : null}
+          {encounter ? <span>Play</span> : null}
         </button>
       ) : canPreview ? (
         <div
-          className={encounter ? "library-composition-preview" : undefined}
+          className={
+            encounter ? "library-composition-preview" : "library-file-preview"
+          }
           data-testid={
-            encounter ? `library-composition-${item.id}` : undefined
+            encounter ? `library-composition-${item.id}` : `library-file-preview-${item.id}`
           }
           data-composition-tick={compositionTick}
         >
@@ -1032,20 +1379,23 @@ function LibraryCard({
             deferRepair
             ref={video}
             className={
-              encounter
+              encounter && !holdLibrarySource
                 ? "library-preview results-gallery-source-hidden"
-                : "library-preview"
+                : encounter
+                  ? "library-preview is-contained"
+                  : "library-preview"
             }
             style={{ aspectRatio }}
             src={previewSrc}
             poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
             muted
+            hideControls
             range={range}
             width={item.width ?? undefined}
             height={item.height ?? undefined}
             aria-label={playback.isSourceView ? "Source recording preview" : "Clip preview"}
           />
-          {encounter ? (
+          {encounter && !holdLibrarySource ? (
             <CompositionCanvas
               sourceRef={video}
               spec={exportSpec}
@@ -1053,6 +1403,7 @@ function LibraryCard({
               onFloatingCameraChange={applyLibraryWebcam}
             />
           ) : null}
+          <ClipRangeControls videoRef={video} range={range} />
         </div>
       ) : heavySource && !item.missing ? (
         <div className="library-preview" style={{ aspectRatio }} data-testid="library-heavy-offline">
@@ -1065,14 +1416,82 @@ function LibraryCard({
         </div>
       ) : null}
       <div className="library-card-head">
-        <strong>{item.title}</strong>
+        <strong>{displayTitle}</strong>
         {item.missing ? (
           <span className="library-missing" data-testid="library-missing">
             Missing file
           </span>
         ) : null}
       </div>
-      {encounter && (
+      {clipFile ? (
+        <p data-testid={`library-file-meta-${item.id}`}>
+          {formatDuration(item.durationMs ?? playback.durationSec * 1000)}
+          {fileFormats.length ? ` · ${fileFormats.join(" · ")}` : ""}
+        </p>
+      ) : null}
+      {encounter && !showEvidence && (
+        <div onClick={(event) => event.stopPropagation()} data-testid={`library-clip-${item.id}`}>
+          <p>
+            {formatDuration((((range ?? encounter).endSec - (range ?? encounter).startSec) * 1000))}
+            {" · "}
+            {(clipGroup
+              ? libraryClipFormats({
+                  key: item.id,
+                  item,
+                  horizontal: clipGroup.horizontal,
+                  vertical: clipGroup.vertical,
+                  extras: [],
+                })
+              : libraryClipFormats({
+                  key: item.id,
+                  item,
+                  horizontal: item.aspect === "horizontal" ? item : null,
+                  vertical: item.aspect === "vertical" ? item : null,
+                  extras: [],
+                })
+            ).join(" · ")}
+          </p>
+          <div className="library-card-actions">
+            {onOpenEditor && canPreview && !trashed ? (
+              <button type="button" className="ghost" onClick={() => void onOpenEditor(null)}>
+                Edit again
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="ghost"
+              disabled={exporting}
+              onClick={() => {
+                if (libraryFileExists(clipGroup?.horizontal)) {
+                  void revealLibraryAsset(clipGroup!.horizontal!.sourcePath);
+                  return;
+                }
+                void exportAs("horizontal");
+              }}
+            >
+              {libraryFileExists(clipGroup?.horizontal) ? "Download horizontal" : "Export horizontal"}
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              disabled={exporting}
+              onClick={() => {
+                if (libraryFileExists(clipGroup?.vertical)) {
+                  void revealLibraryAsset(clipGroup!.vertical!.sourcePath);
+                  return;
+                }
+                void exportAs("vertical");
+              }}
+            >
+              {libraryFileExists(clipGroup?.vertical) ? "Download vertical" : "Export vertical"}
+            </button>
+            <button type="button" className="ghost" onClick={onOpenFolder}>
+              Open Folder
+            </button>
+          </div>
+        </div>
+      )}
+      {encounter && showEvidence && (
         <div onClick={(event) => event.stopPropagation()}>
           <p data-testid="highlight-classification">
             <strong>{highlightClassification(encounter)}</strong>
@@ -1207,6 +1626,50 @@ function LibraryCard({
           ))}
         </div>
       )}
+      {!encounter &&
+      !trashed &&
+      (item.kind === "export" || item.kind === "generated" || item.kind === "clip") ? (
+        <div
+          className="library-card-actions"
+          onClick={(event) => event.stopPropagation()}
+          data-testid={`library-file-actions-${item.id}`}
+        >
+          {(["horizontal", "vertical"] as const).map((orientation) => {
+            const file =
+              orientation === "horizontal"
+                ? clipGroup?.horizontal ?? (item.aspect === "horizontal" ? item : null)
+                : clipGroup?.vertical ?? (item.aspect === "vertical" ? item : null);
+            if (libraryFileExists(file)) {
+              return (
+                <button
+                  key={orientation}
+                  type="button"
+                  className="ghost"
+                  onClick={() => {
+                    void revealLibraryAsset(file!.sourcePath).catch(() => undefined);
+                  }}
+                >
+                  {orientation === "horizontal" ? "Download horizontal" : "Download vertical"}
+                </button>
+              );
+            }
+            if (!encounterItemId) {
+              return null;
+            }
+            return (
+              <button
+                key={orientation}
+                type="button"
+                className="ghost"
+                disabled={exporting}
+                onClick={() => void exportAs(orientation)}
+              >
+                {orientation === "horizontal" ? "Export horizontal" : "Export vertical"}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       {!encounter && onOpenEditor && !trashed && !heavySource && (
         <div onClick={(event) => event.stopPropagation()}>
           <button
@@ -1215,7 +1678,7 @@ function LibraryCard({
             data-testid="library-open-in-editor"
             onClick={() => void onOpenEditor(null)}
           >
-            Open in editor
+            {clipFile ? "Edit again" : "Open in editor"}
           </button>
         </div>
       )}
@@ -1224,15 +1687,23 @@ function LibraryCard({
           Large original stays offline until a Guard-admitted preview copy exists.
         </p>
       ) : null}
-      <p className="notice library-path" title={item.sourcePath}>
-        {item.sourcePath}
+      {showEvidence || !encounter ? (
+      <>
+      {clipFile ? null : (
+      <p className="notice library-recording-name" title={item.sourcePath}>
+        {friendlyRecordingName(item.sourcePath)}
       </p>
+      )}
       <p className="notice">
+        {clipFile ? formatWhen(item.createdAt) : (
+          <>
         {sizeLabel}
         {" · "}
         <span data-testid="library-clip-duration">{formatDuration(playback.durationSec * 1000)}</span>
         {playback.isSourceView ? " · source recording" : ""}
         {` · ${formatWhen(item.createdAt)}`}
+          </>
+        )}
       </p>
       <div className="library-card-actions">
         <button
@@ -1327,6 +1798,8 @@ function LibraryCard({
           </button>
         ) : null}
       </div>
+      </>
+      ) : null}
     </li>
   );
 }

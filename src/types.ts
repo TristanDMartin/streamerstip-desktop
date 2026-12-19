@@ -95,6 +95,12 @@ export interface MomentScores {
   standaloneContext: number;
 }
 
+export interface MomentIdentityEvidence {
+  frameHashes?: string[] | null;
+  audioSignature?: string | null;
+  visualEmbedding?: number[] | null;
+}
+
 export interface Moment {
   momentId: string;
   mediaId: string;
@@ -106,6 +112,21 @@ export interface Moment {
   explanation: string;
   previewPath: string | null;
   scores: MomentScores;
+  /** Optional stored hashes/signatures. Never required to open a saved analysis. */
+  identityEvidence?: MomentIdentityEvidence | null;
+}
+
+/** Engine-written canonical groups. Gallery display only; never rewritten here. */
+export interface CanonicalHighlightGroup {
+  representativeId: string;
+  memberIds: string[];
+  reasons?: string[] | null;
+  evidence?: Record<string, unknown> | null;
+}
+
+export interface CanonicalHighlights {
+  schemaVersion: number;
+  groups: CanonicalHighlightGroup[];
 }
 
 export interface SequenceClip {
@@ -295,6 +316,8 @@ export interface Project {
   exports: ExportRecord[];
   brandProfile: Record<string, unknown>;
   tippyContext: TippyContext;
+  /** Present only after analysis finalization persists duplicate groups. */
+  canonicalHighlights?: CanonicalHighlights | null;
 }
 
 export interface ProjectCard {

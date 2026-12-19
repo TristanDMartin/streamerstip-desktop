@@ -10,14 +10,13 @@ describe("founder nav map", () => {
     expect(home?.target).toEqual({ kind: "home" });
   });
 
-  it("uses the Phase 3.0 sidebar destinations", () => {
+  it("uses the Phase 3.1 sidebar destinations", () => {
     expect(SHELL_NAV.map((item) => item.label)).toEqual([
       "Home",
       "Projects",
       "Highlights",
       "StreamReady",
       "Media Library",
-      "Ask Tippy",
     ]);
     expect(SHELL_SETTINGS_NAV.label).toBe("Settings");
     expect([...SHELL_NAV.map((item) => item.label), SHELL_SETTINGS_NAV.label]).toEqual([
@@ -26,9 +25,9 @@ describe("founder nav map", () => {
       "Highlights",
       "StreamReady",
       "Media Library",
-      "Ask Tippy",
       "Settings",
     ]);
+    expect(SHELL_NAV.map((item) => item.label)).not.toContain("Ask Tippy");
     expect(SHELL_NAV.map((item) => item.label)).not.toContain("Planner");
     expect(SHELL_NAV.map((item) => item.label)).not.toContain("Approvals");
     expect(SHELL_NAV.map((item) => item.label)).not.toContain("Recordings");

@@ -201,20 +201,20 @@ export function stageStatusLabel(status: StageStatus): string {
 export function processingHeadline(tone: ProcessingTone): string {
   switch (tone) {
     case "failed":
-      return "Processing failed";
+      return "Failed and recoverable";
     case "cancelled":
-      return "Processing stopped";
+      return "Cancelled";
     case "blocked":
       return "Blocked by resource protection";
     case "paused":
     case "recovery":
-      return "Processing paused";
+      return "Paused";
     case "complete":
-      return "Processing complete";
+      return "Ready to review";
     case "queued":
-      return "Preparing…";
+      return "Preparing recording";
     default:
-      return "Analyzing your recording";
+      return "Finding highlights";
   }
 }
 
@@ -225,9 +225,9 @@ export function processingStatusBadge(tone: ProcessingTone, percent: number | nu
   }
   switch (tone) {
     case "queued":
-      return "Preparing";
+      return "Preparing recording";
     case "running":
-      return "Analyzing";
+      return "Finding highlights";
     case "paused":
     case "recovery":
       return "Paused";
@@ -236,11 +236,11 @@ export function processingStatusBadge(tone: ProcessingTone, percent: number | nu
     case "blocked":
       return "Blocked by resource protection";
     case "failed":
-      return "Failed";
+      return "Failed and recoverable";
     case "complete":
-      return "Completed";
+      return "Ready to review";
     default:
-      return "Analyzing";
+      return "Finding highlights";
   }
 }
 
@@ -312,51 +312,51 @@ export function formatElapsedLabel(elapsedMs: number | null): string | null {
 
 export function activityStatusLabel(jobs: JobListItem[]): string {
   if (jobs.some((job) => job.state === "failed")) {
-    return "Retry with a clear error message";
+    return "Failed and recoverable";
   }
   if (jobs.some((job) => job.state === "cancelled") && !jobs.some((job) => isJobActive(job.state))) {
-    return "Processing stopped";
+    return "Cancelled";
   }
   if (jobs.some((job) => job.state === "paused")) {
-    return "Paused — waiting for you";
+    return "Paused";
   }
   if (jobs.some((job) => job.state === "waiting_for_user")) {
-    return "Recovery — waiting for you";
+    return "Paused";
   }
   if (jobs.length > 0 && jobs.every((job) => job.state === "completed")) {
     if (isMediaOnlyImportJobSet(jobs.map((job) => ({ type: job.jobType })))) {
       return "Editor ready";
     }
-    return "Highlights ready for review";
+    return "Ready to review";
   }
   if (jobs.some((job) => ["create_export", "export_short", "package_content"].includes(job.jobType) && isJobActive(job.state))) {
-    return "Creating finished videos";
+    return "Preparing previews";
   }
   if (jobs.some((job) => ["create_short", "refresh_short"].includes(job.jobType) && isJobActive(job.state))) {
-    return "Preparing clips and captions";
+    return "Preparing previews";
   }
   if (jobs.some((job) => ["transcribe_media", "scout_moments", "detect_scenes", "canonical_vod_job"].includes(job.jobType) && isJobActive(job.state))) {
-    return "Tippy is finding highlights";
+    return "Finding highlights";
   }
   if (jobs.some((job) => job.jobType === "create_thumbnail" && (job.state === "running" || job.state === "retrying"))) {
-    return "Creating thumbnail";
+    return "Preparing recording";
   }
   if (jobs.some((job) => job.jobType === "probe_media" && (job.state === "running" || job.state === "retrying"))) {
-    return "Reading media metadata";
+    return "Preparing recording";
   }
   if (jobs.some((job) => ["create_proxy", "create_preview_window"].includes(job.jobType) && (job.state === "running" || job.state === "retrying"))) {
-    return "Preparing preview";
+    return "Preparing previews";
   }
   if (jobs.some((job) => ["probe_media", "create_thumbnail"].includes(job.jobType) && (job.state === "queued" || job.state === "ready" || job.state === "planning"))) {
-    return "Starting import";
+    return "Preparing recording";
   }
   if (jobs.some((job) => job.state === "queued" || job.state === "ready" || job.state === "planning")) {
-    return "Waiting to process";
+    return "Preparing recording";
   }
   if (jobs.some((job) => job.state === "running" || job.state === "retrying")) {
-    return "Tippy is finding highlights";
+    return "Finding highlights";
   }
-  return "Processing content";
+  return "Preparing recording";
 }
 
 export function summarizeProjectJobs(

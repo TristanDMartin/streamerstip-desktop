@@ -146,7 +146,6 @@ export const INTENSIVE_IMPORT_STAGES = [
 /** Milestone 1 default import: media foundation only (no AI / full proxy). */
 export const DEFAULT_IMPORT_STAGES = [
   'probe_media',
-  'create_thumbnail',
 ] as const
 
 /** Explicit Scout analysis plan (not auto-started by import). */

@@ -84,7 +84,14 @@ export function CompositionCanvas({
       const ctx = canvas.getContext("2d");
       const video = sourceRef.current;
       if (ctx && video) {
-        paintLightweightComposition(ctx, video, plan);
+        const livePlan =
+          video.videoWidth >= 2 && video.videoHeight >= 2
+            ? planLightweightComposition(spec, plan.canvas, {
+                width: video.videoWidth,
+                height: video.videoHeight,
+              })
+            : plan;
+        paintLightweightComposition(ctx, video, livePlan);
         if (interactiveFloating && plan.layout === "floating" && plan.webcam) {
           drawPlatformSafeZone(ctx, plan.canvas);
           drawFloatingHandles(ctx, plan.webcam.dest, selected);

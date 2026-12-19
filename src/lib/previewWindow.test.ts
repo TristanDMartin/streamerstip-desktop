@@ -8,6 +8,7 @@ import {
   nextPreviewRequestToken,
   previewTimeSecToSourceMs,
   previewWindowCovers,
+  previewWindowCoversRange,
   resolveBoundedPlaybackAction,
   resolveBoundedSeekPlan,
   shouldAcceptPreparedWindow,
@@ -47,6 +48,12 @@ describe("preview window time mapping", () => {
   it("reports coverage gaps for scrub outside the window", () => {
     expect(previewWindowCovers(10_000, 0)).toBe(true);
     expect(previewWindowCovers(200_000, 0)).toBe(false);
+  });
+
+  it("requires a preview window to cover the whole clip range", () => {
+    expect(previewWindowCoversRange(12_000, 22_000, 12_000)).toBe(true);
+    expect(previewWindowCoversRange(35_000, 45_000, 12_000)).toBe(false);
+    expect(previewWindowCovers(35_000, 12_000)).toBe(true);
   });
 });
 

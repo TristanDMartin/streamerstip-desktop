@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { MediaAsset, Moment, Project } from "../types";
+import { previewAndRenderSpec } from "./generateComposition";
+import { galleryThumbnailCacheKey } from "./galleryThumbnails";
 import {
   GALLERY_ACTIVE_PLAYER_CAP,
   GALLERY_PAGE_SIZE,
@@ -19,13 +21,16 @@ import {
   galleryCaptionFrame,
   galleryCardsFromProject,
   galleryExportLayout,
+  galleryTrimWindow,
   libraryDecisionForGallery,
   libraryItemIdForMoment,
   lookupGalleryPreviewCache,
   momentGalleryQueue,
   paginateGalleryCards,
   persistGalleryEdit,
+  pruneGalleryDecisions,
   readGalleryState,
+  sanitizeGalleryCardEdit,
   resolveGalleryPlayback,
   shouldAutoOpenResultsGallery,
   swipeDecisionFromDelta,
@@ -164,6 +169,80 @@ describe("results gallery queues", () => {
     expect(visibleGalleryCards(cards, "needs-review").map((card) => card.momentId)).toEqual(["enc_b"]);
   });
 
+  it("uses creator titles instead of eligibility text", () => {
+    const cards = galleryCardsFromProject(
+      project([
+        moment({
+          momentId: "enc_visual",
+          category: "Recommended",
+          quote: "A significant visual change is eligible without speech.",
+          explanation: "A significant visual change is eligible without speech.",
+          startMs: 164000,
+          endMs: 174000,
+        }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards[0]?.title).toBe("Clip at 2:44");
+  });
+
+  it("uses an evidence title for Needs Review instead of a generic review label", () => {
+    const cards = galleryCardsFromProject(
+      project([
+        moment({
+          momentId: "enc_review",
+          category: "Needs Review",
+          quote: "Speech moment under review",
+          explanation: "Rooftop traversal before the fight",
+          startMs: 4500,
+          endMs: 11500,
+        }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards[0]?.title).toBe("Rooftop traversal before the fight");
+  });
+
+  it("drops an approval for a moment that is no longer recommended", () => {
+    const pruned = pruneGalleryDecisions(
+      {
+        decisions: {
+          enc_old: "approved",
+          enc_keep: "approved",
+          enc_pass: "passed",
+        },
+        undoStack: [{ momentId: "enc_old", previous: null }],
+        edits: {},
+        mode: "grid",
+        queue: "recommended",
+      },
+      [
+        moment({ momentId: "enc_keep", category: "Recommended" }),
+        moment({ momentId: "enc_review", category: "Needs Review" }),
+      ],
+    );
+    expect(pruned.decisions).toEqual({ enc_keep: "approved" });
+    expect(pruned.undoStack).toEqual([]);
+  });
+
+  it("uses in-range transcript when the saved title is eligibility text", () => {
+    const saved = project([
+      moment({
+        momentId: "enc_speech",
+        category: "Recommended",
+        quote: "A significant visual change is eligible without speech.",
+        explanation: "A significant visual change is eligible without speech.",
+        startMs: 1000,
+        endMs: 4000,
+      }),
+    ]);
+    const cards = galleryCardsFromProject(
+      saved,
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards[0]?.title).toBe("wait what");
+  });
+
   it("maps scanner moments onto library encounter ids", () => {
     expect(libraryItemIdForMoment("enc_job-1-lf-visual-11000")).toBe(
       "encounter:job-1-lf-visual-11000",
@@ -183,8 +262,8 @@ describe("results gallery review persistence", () => {
     expect(restored.decisions).toEqual({ enc_a: "approved", enc_b: "passed" });
     const cards = galleryCardsFromProject(
       project([
-        moment({ momentId: "enc_a", category: "Recommended" }),
-        moment({ momentId: "enc_b", category: "Recommended" }),
+        moment({ momentId: "enc_a", category: "Recommended", startMs: 1000, endMs: 8000 }),
+        moment({ momentId: "enc_b", category: "Recommended", startMs: 12000, endMs: 18000 }),
       ]),
       restored,
     );
@@ -211,12 +290,20 @@ describe("results gallery composition and playback bounds", () => {
     expect(composition.cameraShape).toBe("circular");
   });
 
-  it("falls back to Gameplay Only when webcam geometry is missing", () => {
+  it("keeps Floating Webcam when webcam geometry is missing", () => {
     const composition = defaultGalleryComposition(media({ webcamGeometry: null }));
-    expect(composition.layout).toBe("gameplay");
+    expect(composition.layout).toBe("floating");
+    expect(composition.facecam).toBe("");
+    const edit = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media({ webcamGeometry: null }),
+    );
+    expect(galleryAssemblyLayout(edit, media({ webcamGeometry: null }), "vertical").layout).toBe(
+      "floating",
+    );
   });
 
-  it("falls back to Gameplay Only when stored webcam confidence is unreliable", () => {
+  it("keeps Floating Webcam when stored webcam confidence is unreliable", () => {
     const composition = defaultGalleryComposition(
       media({
         webcamGeometry: {
@@ -228,7 +315,137 @@ describe("results gallery composition and playback bounds", () => {
         },
       }),
     );
-    expect(composition.layout).toBe("gameplay");
+    expect(composition.layout).toBe("floating");
+    expect(composition.facecam).toBe("");
+  });
+
+  it("applies recovered geometry without changing trim, approval, or layout choice", () => {
+    const storage = memoryStorage();
+    const missing = media({ webcamGeometry: null });
+    const recovered = media({
+      webcamGeometry: {
+        crop: "74,68,22,24",
+        shape: "rectangular",
+        corner: "bottom-right",
+        confidence: "medium",
+        source: "detected",
+      },
+    });
+    const sourceMoment = moment({
+      momentId: "enc_a",
+      category: "Recommended",
+      startMs: 1000,
+      endMs: 8000,
+    });
+    const trimmed = persistGalleryEdit(
+      {
+        decisions: { enc_a: "approved" },
+        undoStack: [],
+        edits: {},
+        mode: "grid",
+        queue: "recommended",
+      },
+      "enc_a",
+      {
+        ...defaultCardEdit(sourceMoment, missing),
+        startMs: 1500,
+        endMs: 7200,
+      },
+      missing,
+    );
+    writeGalleryState("proj_gallery", trimmed, storage);
+    const before = galleryCardsFromProject(
+      project([sourceMoment], [missing]),
+      readGalleryState("proj_gallery", storage),
+    );
+    expect(before[0]?.edit.startMs).toBe(1500);
+    expect(before[0]?.edit.endMs).toBe(7200);
+    expect(before[0]?.decision).toBe("approved");
+    expect(before[0]?.edit.facecam).toBe("");
+    const after = galleryCardsFromProject(
+      project([sourceMoment], [recovered]),
+      readGalleryState("proj_gallery", storage),
+    );
+    expect(after[0]?.edit.startMs).toBe(1500);
+    expect(after[0]?.edit.endMs).toBe(7200);
+    expect(after[0]?.decision).toBe("approved");
+    expect(after[0]?.edit.layout).toBe("floating");
+    expect(after[0]?.edit.facecam).toBe("74,68,22,24");
+    const floating = galleryAssemblyLayout(after[0]!.edit, recovered, "vertical");
+    expect(previewAndRenderSpec(floating).layout).toBe("floating");
+    expect(previewAndRenderSpec(floating).facecam).toBe("74,68,22,24");
+    const balanced = applyGalleryWebcamLayout(after[0]!.edit, "balanced", "74,68,22,24");
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(balanced.edit, recovered, "vertical"),
+      ).layout,
+    ).toBe("balanced");
+    const gameplay = applyGalleryWebcamLayout(after[0]!.edit, "gameplay", "");
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(gameplay.edit, recovered, "vertical"),
+      ).layout,
+    ).toBe("gameplay");
+    expect(galleryAssemblyLayout(after[0]!.edit, recovered, "horizontal").layout).toBe(
+      "full",
+    );
+  });
+
+  it("keeps preview and export on the same portrait composition spec", () => {
+    const stored = media();
+    const floating = galleryAssemblyLayout(
+      defaultCardEdit(moment({ momentId: "enc_a", category: "Recommended" }), stored),
+      stored,
+      "vertical",
+    );
+    const preview = previewAndRenderSpec(floating);
+    expect(preview.layout).toBe("floating");
+    expect(preview.facecam).toBe("78,8,18,24");
+    const balancedEdit = applyGalleryWebcamLayout(
+      defaultCardEdit(moment({ momentId: "enc_a", category: "Recommended" }), stored),
+      "balanced",
+      "78,8,18,24",
+    );
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(balancedEdit.edit, stored, "vertical"),
+      ).layout,
+    ).toBe("balanced");
+    const gameplayEdit = applyGalleryWebcamLayout(
+      defaultCardEdit(
+        moment({ momentId: "enc_a", category: "Recommended" }),
+        media({ webcamGeometry: null }),
+      ),
+      "gameplay",
+      "",
+    );
+    expect(
+      previewAndRenderSpec(
+        galleryAssemblyLayout(
+          gameplayEdit.edit,
+          media({ webcamGeometry: null }),
+          "vertical",
+        ),
+      ).layout,
+    ).toBe("gameplay");
+  });
+
+  it("uses Gameplay Only only after the creator selects it", () => {
+    const start = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media({ webcamGeometry: null }),
+    );
+    const silent = sanitizeGalleryCardEdit(
+      { ...start, layout: "gameplay" },
+      media({ webcamGeometry: null }),
+    );
+    expect(silent.layout).toBe("floating");
+    const chosen = applyGalleryWebcamLayout(start, "gameplay", "");
+    expect(chosen.edit.layout).toBe("gameplay");
+    expect(chosen.edit.layoutChoice).toBe("creator");
+    expect(
+      galleryAssemblyLayout(chosen.edit, media({ webcamGeometry: null }), "vertical").layout,
+    ).toBe("gameplay");
   });
 
   it("applies captions from existing sourceWords", () => {
@@ -249,6 +466,16 @@ describe("results gallery composition and playback bounds", () => {
         timeMs: 1200,
         captionsEnabled: false,
         fallbackText: "Shield hold",
+      }),
+    ).toBeNull();
+    expect(
+      galleryCaptionFrame({
+        segments: [],
+        startMs: 1000,
+        endMs: 8000,
+        timeMs: 1200,
+        captionsEnabled: true,
+        fallbackText: "A significant visual change",
       }),
     ).toBeNull();
   });
@@ -274,6 +501,7 @@ describe("results gallery composition and playback bounds", () => {
     expect(cache.entries).toHaveLength(GALLERY_PREVIEW_CACHE_CAP);
     expect(lookupGalleryPreviewCache(cache, 1000)).toBeNull();
     expect(lookupGalleryPreviewCache(cache, 91_000)).toBe("win-3.mp4");
+    expect(lookupGalleryPreviewCache(cache, 91_000, 121_000)).toBeNull();
   });
 
   it("requests a bounded preview window for heavy recordings", () => {
@@ -297,6 +525,122 @@ describe("results gallery composition and playback bounds", () => {
     });
     expect(playback.needsPreviewWindow).toBe(true);
     expect(playback.src).toBe("");
+  });
+
+  it("does not reuse a preview window that only covers a later card start", () => {
+    const heavy = media({
+      previewPath: "C:\\data\\preview_window_v2_12000.mp4",
+      previewWindowStartMs: 12_000,
+      previewWindows: [
+        {
+          windowStartMs: 12_000,
+          path: "C:\\data\\preview_window_v2_12000.mp4",
+        },
+      ],
+      probe: {
+        durationMs: 3_600_000,
+        width: 1920,
+        height: 1080,
+        frameRate: 60,
+        videoCodec: "h264",
+        audioCodec: "aac",
+        sizeBytes: 9_000_000_000,
+      },
+      sourceBytes: 9_000_000_000,
+    });
+    const first = resolveGalleryPlayback({
+      media: heavy,
+      startMs: 12_000,
+      endMs: 22_000,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    const second = resolveGalleryPlayback({
+      media: heavy,
+      startMs: 35_000,
+      endMs: 45_000,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+      cachedPreviewPath: heavy.previewPath,
+      cachedPreviewWindowStartMs: 12_000,
+    });
+    expect(first.needsPreviewWindow).toBe(false);
+    expect(first.src).toContain("preview_window_v2_12000.mp4");
+    expect(first.range.startSec).toBe(0);
+    expect(second.needsPreviewWindow).toBe(true);
+    expect(second.src).toBe("");
+    expect(second.sourcePath).not.toBe(first.sourcePath);
+  });
+
+  it("asks for a covering window again after the previous window is evicted", () => {
+    const heavy = media({
+      previewPath: "C:\\data\\preview_window_v2_18400.mp4",
+      previewWindowStartMs: 18_400,
+      previewWindows: [
+        {
+          windowStartMs: 18_400,
+          path: "C:\\data\\preview_window_v2_18400.mp4",
+        },
+      ],
+      probe: {
+        durationMs: 3_600_000,
+        width: 1920,
+        height: 1080,
+        frameRate: 60,
+        videoCodec: "h264",
+        audioCodec: "aac",
+        sizeBytes: 9_000_000_000,
+      },
+      sourceBytes: 9_000_000_000,
+    });
+    const covered = resolveGalleryPlayback({
+      media: heavy,
+      startMs: 18_400,
+      endMs: 27_900,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    const evicted = resolveGalleryPlayback({
+      media: {
+        ...heavy,
+        previewPath: "C:\\data\\preview_window_v2_91000.mp4",
+        previewWindowStartMs: 91_000,
+        previewWindows: [
+          {
+            windowStartMs: 91_000,
+            path: "C:\\data\\preview_window_v2_91000.mp4",
+          },
+        ],
+      },
+      startMs: 18_400,
+      endMs: 27_900,
+      previewOrigin: "http://127.0.0.1:9",
+      dataDir: "C:\\data",
+    });
+    expect(covered.needsPreviewWindow).toBe(false);
+    expect(evicted.needsPreviewWindow).toBe(true);
+    expect(evicted.src).toBe("");
+  });
+
+
+  it("keeps still cache keys distinct for two cards on the same recording", () => {
+    const left = galleryThumbnailCacheKey({
+      projectId: "proj_unseen",
+      momentId: "card-a",
+      aspect: "horizontal",
+      startMs: 12_000,
+      endMs: 22_000,
+      layout: "full",
+    });
+    const right = galleryThumbnailCacheKey({
+      projectId: "proj_unseen",
+      momentId: "card-b",
+      aspect: "horizontal",
+      startMs: 35_000,
+      endMs: 45_000,
+      layout: "full",
+    });
+    expect(left).not.toBe(right);
   });
 });
 
@@ -482,7 +826,7 @@ describe("results gallery quick edit and export plan", () => {
     expect(galleryExportLayout("full", "vertical", "78,8,18,24", media().webcamGeometry)).toBe(
       "floating",
     );
-    expect(galleryExportLayout("full", "vertical", "", null)).toBe("gameplay");
+    expect(galleryExportLayout("full", "vertical", "", null)).toBe("floating");
     expect(
       galleryExportLayout("full", "vertical", "78,8,18,24", {
         crop: "78,8,18,24",
@@ -491,7 +835,7 @@ describe("results gallery quick edit and export plan", () => {
         confidence: "low",
         source: "detected",
       }),
-    ).toBe("gameplay");
+    ).toBe("floating");
     const persisted = galleryCardsFromProject(
       project([moment({ momentId: "enc_a", category: "Recommended" })]),
       persistGalleryEdit(
@@ -518,13 +862,74 @@ describe("results gallery quick edit and export plan", () => {
     );
     const cards = galleryCardsFromProject(
       project([
-        moment({ momentId: "enc_a", category: "Recommended" }),
-        moment({ momentId: "enc_b", category: "Recommended" }),
+        moment({ momentId: "enc_a", category: "Recommended", startMs: 1000, endMs: 8000 }),
+        moment({ momentId: "enc_b", category: "Recommended", startMs: 12000, endMs: 18000 }),
       ]),
       state,
     );
     expect(galleryBatchExportIds(cards, ["enc_b"])).toEqual(["enc_b"]);
     expect(galleryBatchExportIds(cards, [])).toEqual(["enc_a"]);
+  });
+
+  it("keeps Quick Edit trim inside a compact window around the clip", () => {
+    expect(
+      galleryTrimWindow({
+        startMs: 12_000,
+        endMs: 18_000,
+        durationMs: 1_800_000,
+      }),
+    ).toEqual({ minMs: 6_000, maxMs: 24_000 });
+    expect(
+      galleryTrimWindow({
+        startMs: 1_000,
+        endMs: 6_000,
+        durationMs: 120_000,
+      }),
+    ).toEqual({ minMs: 0, maxMs: 11_000 });
+  });
+
+  it("keeps Floating Webcam selected when webcam extraction is uncertain", () => {
+    const start = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media({ webcamGeometry: null }),
+    );
+    const next = applyGalleryWebcamLayout(start, "floating", "");
+    expect(next.edit.layout).toBe("floating");
+    expect(
+      galleryAssemblyLayout(next.edit, media({ webcamGeometry: null }), "vertical").layout,
+    ).toBe("floating");
+  });
+
+  it("consolidates near-identical windows without dropping distinct events", () => {
+    const cards = galleryCardsFromProject(
+      project([
+        moment({ momentId: "enc_a", category: "Needs Review", startMs: 1000, endMs: 8000 }),
+        moment({ momentId: "enc_b", category: "Recommended", startMs: 1100, endMs: 8050 }),
+        moment({ momentId: "enc_c", category: "Recommended", startMs: 20000, endMs: 26000 }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards.map((card) => card.momentId)).toEqual(["enc_b", "enc_c"]);
+    const distinct = galleryCardsFromProject(
+      project([
+        moment({
+          momentId: "enc_keep_a",
+          category: "Recommended",
+          quote: "Clutch",
+          startMs: 1000,
+          endMs: 8000,
+        }),
+        moment({
+          momentId: "enc_keep_b",
+          category: "Needs Review",
+          quote: "Maybe",
+          startMs: 1000,
+          endMs: 8000,
+        }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(distinct.map((card) => card.momentId)).toEqual(["enc_keep_a", "enc_keep_b"]);
   });
 
   it("pages a 310-moment gallery without mounting every card player", () => {

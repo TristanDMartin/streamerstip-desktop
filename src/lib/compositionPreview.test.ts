@@ -159,10 +159,12 @@ describe("compositionPreview", () => {
       }),
     );
     const geometry = compositionPreviewGeometry(spec);
-    expect(geometry.balancedSplit).toEqual({
-      webcamShare: 0.35,
-      gameplayShare: 0.65,
-    });
+    expect(geometry.balancedSplit?.webcamShare).toBeGreaterThan(0.2);
+    expect(geometry.balancedSplit?.gameplayShare).toBeLessThan(0.8);
+    expect(
+      (geometry.balancedSplit?.webcamShare ?? 0) +
+        (geometry.balancedSplit?.gameplayShare ?? 0),
+    ).toBeCloseTo(1, 5);
     expect(geometry.webcamPip).toBeNull();
   });
 });

@@ -9,6 +9,7 @@ import {
   libraryDragData,
   LIBRARY_ROOT_DROP_ID,
   matchesLibraryQuery,
+  friendlyRecordingName,
   normalizeSourcePath,
   parseLibraryDragData,
   resolveFolderDropTarget,
@@ -158,6 +159,14 @@ describe("library helpers", () => {
     expect(visibleLibraryItems([starred, vertical], memberships, "vertical").map((r) => r.id)).toEqual([
       "vert",
     ]);
+  });
+
+  it("shows a friendly recording name instead of a technical path", () => {
+    expect(
+      friendlyRecordingName(
+        "E:\\Tippy-Test-Media\\phase32-unseen\\2021-07-07-apex-legends-2x-knockdown-3x-kill-kill-leader.mp4",
+      ),
+    ).toBe("2021 07 07 apex legends 2x knockdown 3x kill kill leader");
   });
 
   it("encodes drag payloads and drop-target ids", () => {

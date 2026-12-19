@@ -1,5 +1,9 @@
 import type { ExportCompositionSpec } from "./exportCompositionSpec";
 import { GENERATE_SAVED_NOTE } from "./generateOutputFolder";
+import {
+  DEFAULT_SOURCE_PIXELS,
+  balancedPanelSharesForCrop,
+} from "./lightweightComposition";
 import type { CompositionSegment } from "./timelineCompositionPlayback";
 
 export const COMPOSITION_PREVIEW_UNAVAILABLE =
@@ -177,10 +181,7 @@ export function compositionPreviewGeometry(
       gameplayFit: "cover",
       gameplayPosition: "50% 50%",
       webcamPip: null,
-      balancedSplit: {
-        webcamShare: spec.vertical.webcamPanelShare ?? 0.35,
-        gameplayShare: spec.vertical.gameplayPanelShare ?? 0.65,
-      },
+      balancedSplit: balancedPreviewShares(spec),
     };
   }
   return {
@@ -189,6 +190,20 @@ export function compositionPreviewGeometry(
     gameplayPosition: "50% 50%",
     webcamPip: spec.layout === "floating" || spec.layout === "reaction" ? pip : null,
     balancedSplit: null,
+  };
+}
+
+function balancedPreviewShares(spec: ExportCompositionSpec): {
+  webcamShare: number;
+  gameplayShare: number;
+} {
+  const shares = balancedPanelSharesForCrop(
+    spec.webcam?.crop ?? null,
+    DEFAULT_SOURCE_PIXELS,
+  );
+  return {
+    webcamShare: shares.webcamPanelShare,
+    gameplayShare: shares.gameplayPanelShare,
   };
 }
 

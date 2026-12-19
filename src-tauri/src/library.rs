@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::atomic::write_json;
+use crate::atomic::{atomic_write, write_json};
 use crate::error::{DesktopError, DesktopResult};
 use crate::project::{new_id, now_iso, Project, ProjectStore, WebcamGeometry};
 
@@ -177,13 +177,21 @@ impl LibraryStore {
     }
 
     pub fn snapshot(&mut self) -> LibrarySnapshot {
-        self.refresh_missing();
-        self.refresh_aspects();
         let catalog = self.catalog.items.clone();
         let items = catalog
             .iter()
             .map(|item| {
                 let mut hydrated = item.clone();
+                hydrated.missing = !Path::new(&hydrated.source_path).is_file();
+                if hydrated.aspect == ASPECT_UNKNOWN {
+                    let next = aspect_from_dimensions(hydrated.width, hydrated.height);
+                    if next != ASPECT_UNKNOWN {
+                        hydrated.aspect = next;
+                    }
+                } else if hydrated.width.is_some() && hydrated.height.is_some() {
+                    hydrated.aspect =
+                        aspect_from_dimensions(hydrated.width, hydrated.height);
+                }
                 if hydrated.webcam_geometry.is_none() {
                     if let Some(geometry) = inherited_webcam_geometry(item, &catalog) {
                         hydrated.webcam_geometry = Some(geometry.clone());
@@ -425,6 +433,7 @@ impl LibraryStore {
         for row in rows {
             let id = format!("encounter:{}", row.id);
             if let Some(item) = self.catalog.items.iter_mut().find(|item| item.id == id) {
+                item.title = refreshed_encounter_title(item, &row);
                 item.thumbnail_path = row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned());
                 item.duration_ms = Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64);
                 item.encounter = Some(row);
@@ -438,6 +447,7 @@ impl LibraryStore {
                     && same_path(&item.source_path, source)
                     && item.encounter.as_ref().is_some_and(|existing| {
                         overlapping_same_event(existing, &row)
+                            || crate::highlight_identity::same_highlight_event(existing, &row)
                     })
             }) {
                 let existing_outcome = self.catalog.items[index]
@@ -445,14 +455,31 @@ impl LibraryStore {
                     .as_ref()
                     .map(|encounter| encounter.outcome.as_str())
                     .unwrap_or("");
-                if outcome_rank(&row.outcome) > outcome_rank(existing_outcome) {
-                    let item = &mut self.catalog.items[index];
-                    // Keep stable library item id so prior Export links / UI selection survive.
-                    item.title = row.title.clone().filter(|value| !value.trim().is_empty())
-                        .unwrap_or_else(|| format!("Encounter at {:.1}s", row.start_sec));
-                    item.duration_ms = Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64);
-                    item.thumbnail_path = row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned());
-                    item.encounter = Some(row);
+                if outcome_rank(&row.outcome) >= outcome_rank(existing_outcome) {
+                    let previous_id = self.catalog.items[index]
+                        .encounter
+                        .as_ref()
+                        .map(|encounter| encounter.id.clone())
+                        .unwrap_or_default();
+                    let next_id = format!("encounter:{}", row.id);
+                    let id_taken = self.catalog.items.iter().any(|other| other.id == next_id);
+                    {
+                        let item = &mut self.catalog.items[index];
+                        item.title = refreshed_encounter_title(item, &row);
+                        item.duration_ms = Some(((row.end_sec - row.start_sec) * 1000.0).round() as u64);
+                        item.thumbnail_path = row.thumbnail_path.as_ref().map(|path| path.to_string_lossy().into_owned());
+                        item.encounter = Some(row.clone());
+                        if item.id != next_id && !id_taken {
+                            item.id = next_id;
+                        }
+                    }
+                    if !previous_id.is_empty() && previous_id != row.id {
+                        for linked in &mut self.catalog.items {
+                            if linked.encounter_id.as_deref() == Some(previous_id.as_str()) {
+                                linked.encounter_id = Some(row.id.clone());
+                            }
+                        }
+                    }
                 }
                 continue;
             }
@@ -694,10 +721,18 @@ impl LibraryStore {
         else {
             return Ok(false);
         };
+        let aspect = aspect_from_dimensions(Some(width), Some(height));
+        if existing.width == Some(width)
+            && existing.height == Some(height)
+            && existing.duration_ms == Some(duration_ms)
+            && existing.aspect == aspect
+        {
+            return Ok(false);
+        }
         existing.width = Some(width);
         existing.height = Some(height);
         existing.duration_ms = Some(duration_ms);
-        existing.aspect = aspect_from_dimensions(Some(width), Some(height));
+        existing.aspect = aspect;
         self.persist()?;
         Ok(true)
     }
@@ -782,26 +817,19 @@ impl LibraryStore {
     }
 
     fn persist(&self) -> DesktopResult<()> {
-        write_json(&self.path, &self.catalog)?;
+        let mut bytes = serde_json::to_vec_pretty(&self.catalog)
+            .map_err(|err| DesktopError::Message(err.to_string()))?;
+        bytes.push(b'\n');
+        if fs::read(&self.path).ok().as_deref() == Some(bytes.as_slice()) {
+            return Ok(());
+        }
+        atomic_write(&self.path, &bytes)?;
         Ok(())
     }
 
     fn refresh_missing(&mut self) {
         for item in &mut self.catalog.items {
             item.missing = !Path::new(&item.source_path).is_file();
-        }
-    }
-
-    fn refresh_aspects(&mut self) {
-        for item in &mut self.catalog.items {
-            if item.aspect == ASPECT_UNKNOWN {
-                let next = aspect_from_dimensions(item.width, item.height);
-                if next != ASPECT_UNKNOWN {
-                    item.aspect = next;
-                }
-            } else if item.width.is_some() && item.height.is_some() {
-                item.aspect = aspect_from_dimensions(item.width, item.height);
-            }
         }
     }
 
@@ -1061,6 +1089,33 @@ fn title_similarity(left: &str, right: &str) -> f64 {
     }
     let denom = left_tokens.len() + right_tokens.len() - shared;
     if denom == 0 { 0.0 } else { shared as f64 / denom as f64 }
+}
+
+fn refreshed_encounter_title(
+    item: &LibraryItem,
+    row: &crate::scanner_library::ScannerEncounter,
+) -> String {
+    let next = row
+        .title
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| row.description.clone().filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| format!("Encounter at {:.1}s", row.start_sec));
+    let current = item.title.trim();
+    let previous = item
+        .encounter
+        .as_ref()
+        .and_then(|encounter| encounter.title.clone())
+        .unwrap_or_default();
+    if current.is_empty()
+        || current == previous.trim()
+        || current.eq_ignore_ascii_case("unexpected visual beat")
+        || current.eq_ignore_ascii_case("visual beat under review")
+        || current.eq_ignore_ascii_case("speech moment under review")
+    {
+        return next;
+    }
+    item.title.clone()
 }
 
 fn outcome_rank(outcome: &str) -> u8 {
@@ -1550,6 +1605,47 @@ mod tests {
     }
 
     #[test]
+    fn listing_a_completed_catalog_does_not_rewrite_library_or_add_encounters() {
+        let (dir, mut library) = store();
+        let original = write_video(&dir, "stream.mp4");
+        let project = project_with_media(&dir, &original, None);
+        let projects = ProjectStore::new(dir.clone()).unwrap();
+        index_project(&projects, &mut library, &project.project_id).unwrap();
+        library
+            .ingest_scanner(
+                &original.display().to_string(),
+                vec![encounter_row(
+                    "clip-1",
+                    "recommended",
+                    10.0,
+                    18.0,
+                    Some("Door open"),
+                )],
+                Vec::new(),
+            )
+            .unwrap();
+        let before = fs::read(dir.join("library.json")).unwrap();
+        let encounter_count = library
+            .catalog
+            .items
+            .iter()
+            .filter(|item| item.kind == "encounter")
+            .count();
+        let snapshot = index_all(&projects, &mut library).unwrap();
+        let after = fs::read(dir.join("library.json")).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(
+            snapshot
+                .items
+                .iter()
+                .filter(|item| item.kind == "encounter")
+                .count(),
+            encounter_count
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn index_all_registers_on_disk_identity_mp4_not_uuid() {
         let (dir, mut library) = store();
         let original = write_video(&dir, "stream.mp4");
@@ -1821,12 +1917,55 @@ mod tests {
             .collect();
         assert_eq!(encounters.len(), 1, "overlap must merge, not duplicate");
         let item = &encounters[0];
-        assert_eq!(item.id, "encounter:job-hash-lf-visual-196000");
+        assert_eq!(item.id, "encounter:lf-visual-191000");
         let row = item.encounter.as_ref().unwrap();
         assert_eq!(row.outcome, "recommended");
         assert_eq!(row.id, "lf-visual-191000");
         assert!((row.start_sec - 187.0).abs() < f64::EPSILON);
         assert!((row.end_sec - 197.0).abs() < f64::EPSILON);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ingest_refreshes_stale_title_and_keeps_current_encounter_id() {
+        let (dir, mut store) = store();
+        let source = write_video(&dir, "reaction.mp4");
+        let source_s = source.to_string_lossy().into_owned();
+        store
+            .ingest_scanner(
+                &source_s,
+                vec![encounter_row(
+                    "local-gaming-12500",
+                    "recommended",
+                    12.5,
+                    32.5,
+                    Some("Unexpected visual beat"),
+                )],
+                Vec::new(),
+            )
+            .unwrap();
+        store
+            .ingest_scanner(
+                &source_s,
+                vec![encounter_row(
+                    "local-gaming-11000",
+                    "recommended",
+                    15.0,
+                    22.5,
+                    Some("Knockdown and elimination"),
+                )],
+                Vec::new(),
+            )
+            .unwrap();
+        let encounters: Vec<_> = store
+            .snapshot()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == "encounter")
+            .collect();
+        assert_eq!(encounters.len(), 1);
+        assert_eq!(encounters[0].id, "encounter:local-gaming-11000");
+        assert_eq!(encounters[0].title, "Knockdown and elimination");
         let _ = fs::remove_dir_all(dir);
     }
 

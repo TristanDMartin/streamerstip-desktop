@@ -45,7 +45,7 @@ function sample(overrides: Partial<ResourceSample> = {}): ResourceSample {
 
 test('default import excludes full proxy; size alone does not defer', () => {
   assert.equal(importIncludesFullProxy(DEFAULT_IMPORT_STAGES), false)
-  assert.deepEqual([...DEFAULT_IMPORT_STAGES], ['probe_media', 'create_thumbnail'])
+  assert.deepEqual([...DEFAULT_IMPORT_STAGES], ['probe_media'])
   assert.equal(importIncludesFullProxy([...DEFAULT_IMPORT_STAGES, 'create_proxy']), true)
   assert.equal(shouldDeferIntensiveImport(40_000_000_000), false)
   assert.equal(isIntensiveImportJob('create_proxy'), true)

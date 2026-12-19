@@ -25,6 +25,22 @@ export function previewWindowCovers(
   return sourceMs >= start && sourceMs < end;
 }
 
+export function previewWindowCoversRange(
+  startMs: number,
+  endMs: number,
+  windowStartMs: number,
+  windowMs: number = PREVIEW_WINDOW_MS,
+): boolean {
+  const start = Math.max(0, Math.floor(startMs));
+  const end = Math.max(start, Math.floor(endMs));
+  const windowStart = Math.max(0, Math.floor(windowStartMs));
+  const windowEnd = windowStart + Math.max(1, windowMs);
+  if (end - start > windowMs) {
+    return previewWindowCovers(start, windowStart, windowMs);
+  }
+  return start >= windowStart && end <= windowEnd;
+}
+
 export function sourceMsToPreviewTimeSec(
   sourceMs: number,
   windowStartMs: number,

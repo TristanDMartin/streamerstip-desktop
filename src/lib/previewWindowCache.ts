@@ -2,6 +2,7 @@ import {
   PREVIEW_WINDOW_MS,
   alignPreviewWindowStart,
   previewWindowCovers,
+  previewWindowCoversRange,
 } from "./previewWindow";
 
 /** Cap prepared windows retained client-side (3 covers a 5 min / 120 s smoke). */
@@ -51,9 +52,12 @@ export function lookupPreviewWindowCache(
   cache: PreviewWindowCache,
   sourceMs: number,
   windowMs: number = PREVIEW_WINDOW_MS,
+  endMs?: number,
 ): PreviewWindowCacheEntry | null {
   const hit = cache.entries.find((entry) =>
-    previewWindowCovers(sourceMs, entry.windowStartMs, windowMs),
+    endMs == null
+      ? previewWindowCovers(sourceMs, entry.windowStartMs, windowMs)
+      : previewWindowCoversRange(sourceMs, endMs, entry.windowStartMs, windowMs),
   );
   return hit ?? null;
 }

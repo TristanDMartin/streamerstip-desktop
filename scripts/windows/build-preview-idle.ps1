@@ -4,11 +4,23 @@
 
 [CmdletBinding()]
 param(
-    [string]$OutputName = "tippy-studio-preview.exe"
+    [string]$OutputName = "tippy-studio-preview.exe",
+    [string]$EngineRoot = $env:TIPPY_STREAMERSTIP_REACT_ROOT,
+    [string]$IntendedEngineSha = ""
 )
 $ErrorActionPreference = "Stop"
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $desktop
+
+Write-Host "Checking engine pin compatibility before compile..."
+$pinCheck = Join-Path $PSScriptRoot "check-engine-pin-compat.mjs"
+$pinArgs = @($pinCheck, "--desktop-root", $desktop)
+if ($EngineRoot) { $pinArgs += @("--engine-root", $EngineRoot) }
+if ($IntendedEngineSha) { $pinArgs += @("--intended-engine-sha", $IntendedEngineSha) }
+node @pinArgs
+if ($LASTEXITCODE -ne 0) {
+  throw "Engine pin compatibility check failed. Preview build refused before compile."
+}
 
 Write-Host "Building Tippy Preview (idle verification only)..."
 npm run build
@@ -32,5 +44,9 @@ if ($LASTEXITCODE) { throw "Preview whisper runtime provision failed: $LASTEXITC
 if ($LASTEXITCODE) { throw "Preview canonical runtime provision failed: $LASTEXITCODE" }
 Write-Host "Preview build ready: $dst"
 Write-Host "Whisper runtime: $(Join-Path $runtime 'bin\whisper-cli.exe')"
+node $pinCheck --desktop-root $desktop --packaged-runtime $runtime
+if ($LASTEXITCODE -ne 0) {
+  throw "Packaged runtime engine pin does not match the embedded engine-version.json pin."
+}
 Write-Host "Canonical tippy-runtime staged (speech/ocr/vision + engine junctions)."
 Write-Host "Founder app untouched. Launch with launch-preview-idle.ps1 only after Codex safety readiness."

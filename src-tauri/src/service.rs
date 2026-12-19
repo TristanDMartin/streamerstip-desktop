@@ -281,10 +281,78 @@ pub fn create_project(state: &AppState, name: &str) -> DesktopResult<Project> {
 pub fn open_project(state: &AppState, project_id: &str) -> DesktopResult<Project> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
-    if crate::runtime::repair_cancelled_media_import(&mut project) {
-        store.save_project(&project, true)?;
+    let mut dirty = crate::runtime::repair_cancelled_media_import(&mut project);
+    if crate::canonical::recover_canonical_highlights_from_project_media(&mut project, store.root())
+    {
+        dirty = true;
+    }
+    if hydrate_webcam_geometry_from_scanner(&mut project, store.root()) {
+        dirty = true;
+    }
+    drop(store);
+    if hydrate_webcam_geometry_from_library(state, &mut project) {
+        dirty = true;
+    }
+    if dirty {
+        lock(&state.store).save_project(&project, true)?;
     }
     Ok(project)
+}
+
+fn hydrate_webcam_geometry_from_library(
+    state: &AppState,
+    project: &mut crate::project::Project,
+) -> bool {
+    let catalog = lock(&state.library).snapshot();
+    let mut changed = false;
+    for media in &mut project.media {
+        if media.webcam_geometry.is_some() {
+            continue;
+        }
+        let Some(geometry) = catalog.items.iter().find_map(|item| {
+            if item.kind != "original" || item.trashed_at.is_some() {
+                return None;
+            }
+            if item.source_path != media.original_path
+                && item.source_path.replace('\\', "/") != media.original_path.replace('\\', "/")
+            {
+                return None;
+            }
+            item.webcam_geometry.clone()
+        }) else {
+            continue;
+        };
+        media.webcam_geometry = Some(geometry);
+        changed = true;
+    }
+    changed
+}
+
+fn hydrate_webcam_geometry_from_scanner(
+    project: &mut crate::project::Project,
+    project_root: &Path,
+) -> bool {
+    let mut changed = false;
+    for media in &mut project.media {
+        if media.webcam_geometry.is_some() {
+            continue;
+        }
+        let jobs = crate::canonical::scanner_work_dir(project_root, &project.project_id, &media.media_id)
+            .join("jobs");
+        let Ok(entries) = std::fs::read_dir(&jobs) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if let Some(geometry) =
+                crate::library::webcam_geometry_from_detection_file(&entry.path())
+            {
+                media.webcam_geometry = Some(geometry);
+                changed = true;
+                break;
+            }
+        }
+    }
+    changed
 }
 
 pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> DesktopResult<Project> {
@@ -317,7 +385,7 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         media.source_bytes = source_bytes;
     }
     record_version(&mut project, "Imported video");
-    // Milestone 1: import is media foundation only (probe + thumbnail). AI analysis is explicit.
+    // Opening or importing a video probes media only. Clip stills come from highlight ranges.
     let plan = crate::runtime::plan_import_media_only();
     Orchestrator.enqueue(&mut project, &media_id, &plan);
     if let Err(reason) = &commit_gate {
@@ -368,7 +436,6 @@ mod bounded_first {
 
     fn eligible_history(project: &Project, media_id: &str, running: Option<&str>) -> bool {
         let mut probe = false;
-        let mut thumbnail = false;
         let mut found = false;
         for job in &project.jobs {
             if job.media_id != media_id {
@@ -382,7 +449,7 @@ mod bounded_first {
             }
             match (job.job_type.as_str(), job.state) {
                 ("probe_media", JobState::Completed) => probe = true,
-                ("create_thumbnail", JobState::Completed) => thumbnail = true,
+                ("create_thumbnail", JobState::Completed) => (),
                 ("create_preview_window", JobState::Completed | JobState::Cancelled) => (),
                 ("canonical_vod_job", JobState::Running)
                     if !found && Some(job.job_id.as_str()) == running
@@ -390,7 +457,7 @@ mod bounded_first {
                 _ => return false,
             }
         }
-        probe && thumbnail && found == running.is_some()
+        probe && found == running.is_some()
     }
 
     fn bounds(bytes: u64, duration: u64) -> bool {
@@ -2312,6 +2379,17 @@ fn finalize(
                     _ => None,
                 };
                 apply_execution(&mut project, &claimed.media_id, execution);
+                if claimed.job_type == "canonical_vod_job" {
+                    let scanner_work = crate::canonical::scanner_work_dir(
+                        store.root(),
+                        project_id,
+                        &claimed.media_id,
+                    );
+                    crate::canonical::copy_canonical_highlights_after_mapping(
+                        &mut project,
+                        &scanner_work,
+                    );
+                }
                 project.jobs[index].state = JobState::Completed;
                 project.jobs[index].progress = 1.0;
                 project.jobs[index].message = if result_line.is_empty() {
@@ -2855,7 +2933,7 @@ pub fn recover_canonical_moments(
     drop(store);
     let scanner = crate::scanner_library::ScannerJob {
         source: PathBuf::from(&media.original_path),
-        root: out_dir,
+        root: out_dir.clone(),
         owner,
         audio_track: 0,
     };
@@ -2868,10 +2946,11 @@ pub fn recover_canonical_moments(
                 .into(),
         ));
     }
-    let mut store = lock(&state.store);
+    let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
     project.moments.retain(|moment| moment.media_id != media_id);
     project.moments.extend(moments);
+    crate::canonical::copy_canonical_highlights_after_mapping(&mut project, &out_dir);
     // Mark failed canonical job completed-from-salvage so UI stops showing Failed.
     for job in project.jobs.iter_mut() {
         if job.media_id == media_id
@@ -2884,7 +2963,12 @@ pub fn recover_canonical_moments(
             job.message = "Recovered intelligence without Director encode".into();
         }
     }
+    let _ = hydrate_webcam_geometry_from_scanner(&mut project, store.root());
     store.save_project(&project, true)?;
+    drop(store);
+    if hydrate_webcam_geometry_from_library(state, &mut project) {
+        lock(&state.store).save_project(&project, true)?;
+    }
     log_line(
         &state.log_path,
         "info",
@@ -3027,7 +3111,8 @@ fn reliable_scanner_webcam(region: &str, geometry: Option<&WebcamGeometry>) -> b
 }
 
 /// Horizontal Full / Fit letterboxes a 16:9 frame into 1080×1920. Vertical export
-/// uses Floating Webcam when geometry is reliable, otherwise Gameplay Only.
+/// keeps Floating or Balanced when requested. Gameplay Only is used only when
+/// that layout was selected. Missing webcam geometry does not become a center crop.
 fn resolve_vertical_scanner_layout(
     layout: &str,
     region: &str,
@@ -3036,10 +3121,10 @@ fn resolve_vertical_scanner_layout(
     let reliable = reliable_scanner_webcam(region, geometry);
     match layout {
         "gameplay" | "gameplay-only" => "gameplay",
-        "balanced" | "balanced-split" if reliable => "balanced",
-        "floating" | "floating-webcam" if reliable => "floating",
+        "balanced" | "balanced-split" => "balanced",
+        "floating" | "floating-webcam" => "floating",
         _ if reliable => "floating",
-        _ => "gameplay",
+        _ => "floating",
     }
 }
 
@@ -4595,8 +4680,8 @@ mod tests {
         std::fs::write(&source, b"original-bytes").unwrap();
         let created = create_project(&state, "Evening stream").unwrap();
         let imported = import_video(&state, &created.project_id, &source).unwrap();
-        // Milestone 1 media-only: probe + thumbnail. No AI / proxy on import.
-        assert_eq!(imported.jobs.len(), 2);
+        // Media-only import probes the recording. It does not create a recording thumbnail.
+        assert_eq!(imported.jobs.len(), 1);
         assert!(!imported
             .jobs
             .iter()
@@ -5011,7 +5096,7 @@ mod tests {
         let media = &loaded.media[0];
         assert!(media.probe.as_ref().unwrap().duration_ms >= 1500);
         assert!(media.proxy_path.is_none());
-        assert!(media.thumbnail_path.is_some());
+        assert!(media.thumbnail_path.is_none());
         assert!(media.waveform.is_empty());
         assert!(!loaded
             .jobs
@@ -5023,7 +5108,7 @@ mod tests {
                 .iter()
                 .filter(|job| job.job_type == "probe_media" || job.job_type == "create_thumbnail")
                 .count(),
-            2
+            1
         );
         export_video(&state, &loaded.project_id, &media.media_id).unwrap();
         run_pending(&state, &loaded.project_id, &mut |_, _| {}).unwrap();
@@ -5144,7 +5229,13 @@ mod tests {
         let flags = crate::flags::FeatureFlags::default();
         let err = crate::engine_pin::require_expected_engine(&flags).unwrap_err();
         assert!(err.contains("Generate refused"));
-        assert!(err.contains("expected: fc63404b"));
+        assert!(err.contains("expected: 0292bab5"));
+        assert!(!err.contains("expected: 5e9fb55e"));
+        assert!(!err.contains("expected: 05baf90e"));
+        assert!(!err.contains("expected: 53a626b4"));
+        assert!(!err.contains("expected: 23e1295f"));
+        assert!(!err.contains("expected: 8be1613d"));
+        assert!(!err.contains("expected: fc63404b"));
         assert!(!err.contains("expected: 352a423f"));
         assert!(!err.contains("expected: 29cffe26"));
         assert!(!err.contains("expected: af50ef84"));
@@ -5199,7 +5290,7 @@ mod tests {
         assert_eq!(canonical_scanner_layout("floating"), Some("floating"));
         assert_eq!(canonical_scanner_layout("gameplay-only"), Some("gameplay"));
         assert_eq!(canonical_scanner_layout("reaction"), None);
-        assert_eq!(resolve_vertical_scanner_layout("full", "", None), "gameplay");
+        assert_eq!(resolve_vertical_scanner_layout("full", "", None), "floating");
         assert_eq!(
             resolve_vertical_scanner_layout("full", "78,8,18,24", None),
             "floating"
@@ -5210,7 +5301,7 @@ mod tests {
         );
         assert_eq!(
             resolve_vertical_scanner_layout("horizontal-full", "", None),
-            "gameplay"
+            "floating"
         );
         assert!(!is_finished_portrait_clip(1080, 1920, "full"));
         assert!(is_finished_portrait_clip(1080, 1920, "gameplay"));
@@ -5627,6 +5718,79 @@ mod tests {
                 .unwrap()
                 .job_id,
             job_id
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reopen_hydrates_recovered_webcam_geometry_without_changing_highlights() {
+        let (root, state, project_id, media) = prepared_canonical_project();
+        let mut project = open_project(&state, &project_id).unwrap();
+        project.media[0].webcam_geometry = None;
+        project.moments = vec![crate::project::Moment {
+            moment_id: "enc_keep".into(),
+            media_id: media.media_id.clone(),
+            start_ms: 1500,
+            end_ms: 7200,
+            usable_ms: 5700,
+            category: "Recommended".into(),
+            quote: "Shield hold".into(),
+            explanation: "Payoff after the wait".into(),
+            preview_path: Some("frames/w1/sample-18.jpg".into()),
+            scores: crate::project::MomentScores {
+                hook_strength: 0.8,
+                emotion: 0.7,
+                clarity: 0.8,
+                payoff: 0.9,
+                pacing: 0.6,
+                standalone_context: 0.8,
+            },
+        }];
+        lock(&state.store).save_project(&project, true).unwrap();
+        let job = crate::canonical::scanner_work_dir(&root, &project_id, &media.media_id)
+            .join("jobs")
+            .join("recovered");
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(
+            job.join("webcam-detection.json"),
+            r#"{"state":"uncertain","reason":"YuNet face boxes disagree on corner. Presence is not confirmed."}"#,
+        )
+        .unwrap();
+        let uncertain = open_project(&state, &project_id).unwrap();
+        assert!(uncertain.media[0].webcam_geometry.is_none());
+        assert_eq!(uncertain.moments[0].moment_id, "enc_keep");
+        assert_eq!(uncertain.moments[0].start_ms, 1500);
+        assert_eq!(uncertain.moments[0].end_ms, 7200);
+        std::fs::write(
+            job.join("webcam-detection.json"),
+            r#"{"state":"detected","corner":"bottom_right","shape":"rectangular","cropPercent":"74,68,22,24","reason":"Webcam detected at bottom-right (rectangular).","boxes":[{"corner":"bottom_right"},{"corner":"bottom_right"}]}"#,
+        )
+        .unwrap();
+        let recovered = open_project(&state, &project_id).unwrap();
+        let geometry = recovered.media[0]
+            .webcam_geometry
+            .as_ref()
+            .expect("recovered crop");
+        assert_eq!(geometry.crop, "74,68,22,24");
+        assert_eq!(geometry.shape, "rectangular");
+        assert_eq!(geometry.corner, "bottom-right");
+        assert_eq!(geometry.source, "detected");
+        assert_eq!(recovered.moments.len(), 1);
+        assert_eq!(recovered.moments[0].moment_id, "enc_keep");
+        assert_eq!(recovered.moments[0].start_ms, 1500);
+        assert_eq!(recovered.moments[0].end_ms, 7200);
+        assert_eq!(recovered.moments[0].category, "Recommended");
+        assert_eq!(
+            recovered.moments[0].preview_path.as_deref(),
+            Some("frames/w1/sample-18.jpg")
+        );
+        let persisted = open_project(&state, &project_id).unwrap();
+        assert_eq!(
+            persisted.media[0]
+                .webcam_geometry
+                .as_ref()
+                .map(|item| item.crop.as_str()),
+            Some("74,68,22,24")
         );
         let _ = std::fs::remove_dir_all(root);
     }

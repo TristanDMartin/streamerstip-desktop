@@ -217,7 +217,7 @@ describe("generateComposition", () => {
   });
 
   it("resolves vertical export to an accepted portrait layout", () => {
-    expect(resolvePortraitLayout({ requested: "full" })).toBe("gameplay");
+    expect(resolvePortraitLayout({ requested: "full" })).toBe("floating");
     expect(
       resolvePortraitLayout({
         requested: "full",
@@ -250,24 +250,23 @@ describe("generateComposition", () => {
           source: "detected",
         },
       }),
-    ).toBe("gameplay");
+    ).toBe("floating");
     const generated = prepareGenerate({
       orientation: "vertical",
       settings: defaultAssemblyLayout({ layout: "full" }),
     });
-    expect(generated.ok).toBe(true);
-    if (!generated.ok) {
+    expect(generated.ok).toBe(false);
+    if (generated.ok) {
       return;
     }
-    expect(generated.settings.layout).toBe("gameplay");
-    expect(generated.spec.layout).toBe("gameplay");
+    expect(generated.code).toBe("webcam-missing");
   });
 
-  it("recommends Gameplay Only when the recording has no reliable webcam", () => {
+  it("does not recommend Gameplay Only when webcam geometry is missing", () => {
     expect(recommendedGenerateLayout({
       hasReliableWebcam: false,
       orientation: "vertical",
-    })).toBe("gameplay-only");
+    })).toBe("floating-webcam");
     expect(recommendedGenerateLayout({
       hasReliableWebcam: true,
       orientation: "vertical",
@@ -287,11 +286,11 @@ describe("generateComposition", () => {
         ) ?? "gameplay",
       }),
     });
-    expect(generated.ok).toBe(true);
-    if (!generated.ok) {
+    expect(generated.ok).toBe(false);
+    if (generated.ok) {
       return;
     }
-    expect(generated.spec.layout).toBe("gameplay");
+    expect(generated.code).toBe("webcam-missing");
   });
 
   it("fails if vertical export letterboxes a 16:9 frame and calls it a portrait clip", () => {
@@ -311,7 +310,7 @@ describe("generateComposition", () => {
     expect(resolveScannerExportLayout({
       orientation: "vertical",
       layout: "full",
-    })).toBe("gameplay");
+    })).toBe("floating");
     expect(resolveScannerExportLayout({
       orientation: "vertical",
       layout: "full",
@@ -326,7 +325,7 @@ describe("generateComposition", () => {
     expect(resolveScannerExportLayout({
       orientation: "vertical",
       layout: "balanced",
-    })).toBe("gameplay");
+    })).toBe("balanced");
     expect(resolvePortraitLayout({
       requested: "balanced",
       facecam: "75,0,25,25",
@@ -340,19 +339,11 @@ describe("generateComposition", () => {
       orientation: "vertical",
       settings: defaultAssemblyLayout({ layout: "full" }),
     });
-    expect(generated.ok).toBe(true);
-    if (!generated.ok) {
+    expect(generated.ok).toBe(false);
+    if (generated.ok) {
       return;
     }
-    expect(generated.spec.layout).not.toBe("full");
-    expect(generated.spec.vertical.layout).not.toBe("full");
-    expect(generated.spec.layout).toBe("gameplay");
-    expect(isFinishedPortraitClip({
-      width: 1080,
-      height: 1920,
-      orientation: "vertical",
-      layout: generated.spec.layout,
-    })).toBe(true);
+    expect(generated.code).toBe("webcam-missing");
     const floating = prepareGenerate({
       orientation: "vertical",
       settings: defaultAssemblyLayout({ layout: "full" }),
@@ -372,11 +363,11 @@ describe("generateComposition", () => {
     expect(floating.spec.maskShape).toBe("circular");
   });
 
-  it("uses Gameplay Only on positive no-webcam and documents unavailable fallback", () => {
+  it("keeps Floating Webcam until the creator selects Gameplay Only", () => {
     expect(recommendedGenerateLayoutForDetection({
       detection: "none",
       orientation: "vertical",
-    })).toEqual({ layout: "gameplay-only", fallbackNotice: null });
+    }).layout).toBe("floating-webcam");
     expect(recommendedGenerateLayoutForDetection({
       detection: "detected",
       orientation: "vertical",
@@ -385,7 +376,8 @@ describe("generateComposition", () => {
       detection: "unavailable",
       orientation: "vertical",
     });
-    expect(unavailable.layout).toBe("gameplay-only");
-    expect(unavailable.fallbackNotice).toMatch(/not ruled out/);
+    expect(unavailable.layout).toBe("floating-webcam");
+    expect(unavailable.fallbackNotice).toMatch(/Select the webcam/);
+    expect(resolvePortraitLayout({ requested: "gameplay" })).toBe("gameplay");
   });
 });
