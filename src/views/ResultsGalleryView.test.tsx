@@ -114,7 +114,7 @@ function renderGallery(project: Project = galleryProject()) {
     <ResultsGalleryView
       project={project}
       previewOrigin="http://127.0.0.1:9"
-      dataDir="C:\\data"
+      dataDir={"C:\\data"}
       onExportAssembly={async () => project}
     />,
   );
@@ -158,12 +158,37 @@ describe("ResultsGalleryView", () => {
     );
   });
 
-  it("keeps an unscored unique still in preparation until a scored capture exists", () => {
+  it("shows a unique clip still instead of staying on Preparing preview", () => {
     const project = galleryProject();
     project.moments[0]!.previewPath = "C:\\data\\clip-rec.jpg";
     renderGallery(project);
-    expect(screen.getByTestId("gallery-thumb-preparing-enc_rec")).toBeTruthy();
-    expect(document.querySelector(".results-gallery-thumb img")).toBeNull();
+    expect(screen.queryByTestId("gallery-thumb-preparing-enc_rec")).toBeNull();
+    expect(document.querySelector(".results-gallery-thumb img")).toBeTruthy();
+  });
+
+  it("hides engine hashes and paths when Generate is unavailable", () => {
+    render(
+      <ResultsGalleryView
+        project={galleryProject()}
+        previewOrigin=""
+        engineIdentity={{
+          expectedSha: "23e1295f4a4ca3995d663518894213602c0ca1c1",
+          actualSha: "29340c3be702b5d98c424b8800745e3643491542",
+          loadedRoot: "E:\\streamerstipReact-phase33-offline-29340c3",
+          canonicalRoot: "E:\\streamerstipReact-phase33-offline-29340c3",
+          source: "env",
+          matches: false,
+          refuseMessage:
+            "Generate refused: loaded engine SHA does not match expected.\nexpected: 23e1295f4a4ca3995d663518894213602c0ca1c1\nactual:   29340c3be702b5d98c424b8800745e3643491542\nloaded:   E:\\streamerstipReact-phase33-offline-29340c3",
+        }}
+        onExportAssembly={async () => galleryProject()}
+      />,
+    );
+    const notice = screen.getByTestId("gallery-engine-unavailable");
+    expect(notice.textContent).toContain("Open Settings");
+    expect(notice.textContent).not.toContain("23e1295f");
+    expect(notice.textContent).not.toContain("29340c3");
+    expect(notice.textContent).not.toContain("E:\\");
   });
 
   it("keeps Needs Review on its queue and shows a saved canonical count", () => {
@@ -219,7 +244,7 @@ describe("ResultsGalleryView", () => {
       <ResultsGalleryView
         project={project}
         previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
+        dataDir={"C:\\data"}
         onRequestPreviewWindow={onRequestPreviewWindow}
         onExportAssembly={async () => project}
       />,
@@ -519,7 +544,7 @@ describe("ResultsGalleryView", () => {
       <ResultsGalleryView
         project={project}
         previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
+        dataDir={"C:\\data"}
         onRequestPreviewWindow={onRequestPreviewWindow}
         onExportAssembly={async () => project}
       />,
@@ -547,7 +572,7 @@ describe("ResultsGalleryView", () => {
       <ResultsGalleryView
         project={galleryProject()}
         previewOrigin="http://127.0.0.1:9"
-        dataDir="C:\\data"
+        dataDir={"C:\\data"}
         onExportAssembly={async () => galleryProject()}
       />,
     );

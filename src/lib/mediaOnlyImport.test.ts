@@ -7,7 +7,7 @@ import {
 } from "./mediaOnlyImport";
 
 describe("mediaOnlyImport helpers", () => {
-  it("recognizes probe and thumbnail as media-only import jobs", () => {
+  it("recognizes probe as the media-only import job", () => {
     expect(isMediaOnlyImportJobType("probe_media")).toBe(true);
     expect(isMediaOnlyImportJobType("create_thumbnail")).toBe(true);
     expect(isMediaOnlyImportJobType("create_preview_window")).toBe(false);

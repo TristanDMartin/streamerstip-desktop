@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 
 import {
+  GALLERY_THUMBNAIL_FAIL_LABEL,
   GALLERY_THUMBNAIL_PREP_LABEL,
   readCachedGalleryStill,
   uniqueClipStillPath,
@@ -64,10 +65,10 @@ export function ClipStillThumb({
       setCaptured(cached);
     }
   }, [cacheKey]);
-  const capturePending = !captured && (capture || Boolean(captureSrc));
+  const [failed, setFailed] = useState(false);
   const ready =
     captured ||
-    (!capturePending && uniqueStill) ||
+    uniqueStill ||
     readCachedGalleryStill(cacheKey) ||
     "";
   if (ready) {
@@ -83,8 +84,10 @@ export function ClipStillThumb({
   }
   return (
     <>
-      <span data-testid={testId}>{GALLERY_THUMBNAIL_PREP_LABEL}</span>
-      {capture && captureSrc ? (
+      <span data-testid={testId}>
+        {failed ? GALLERY_THUMBNAIL_FAIL_LABEL : GALLERY_THUMBNAIL_PREP_LABEL}
+      </span>
+      {capture && captureSrc && !failed ? (
         <GalleryStillCapture
           src={captureSrc}
           seekSec={seekSec}
@@ -98,6 +101,7 @@ export function ClipStillThumb({
             setCaptured(dataUrl);
             onReady?.(dataUrl);
           }}
+          onFailed={() => setFailed(true)}
         />
       ) : null}
     </>

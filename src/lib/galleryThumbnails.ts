@@ -1,15 +1,18 @@
 import type { GalleryAspect } from "./resultsGallery";
 
 export const GALLERY_THUMBNAIL_CACHE_PREFIX = "tippy-gallery-thumb-v3:";
+export const GALLERY_LAYOUT_REVISION = "portrait-v1";
 export const GALLERY_THUMBNAIL_PREP_LABEL = "Preparing preview";
+export const GALLERY_THUMBNAIL_FAIL_LABEL = "Preview unavailable. Try again.";
 
-export type GalleryThumbnailState = "ready" | "preparing" | "missing";
+export type GalleryThumbnailState = "ready" | "preparing" | "failed" | "missing";
 
 export interface GalleryThumbnailSource {
   momentPreviewPath: string | null;
   mediaThumbnailPath: string | null;
   cachedStill: string | null;
   capturePending?: boolean;
+  captureFailed?: boolean;
 }
 
 const STILL_EXT = /\.(jpe?g|png|webp|gif)$/i;
@@ -42,33 +45,66 @@ export function galleryThumbnailCacheKey(input: {
     String(input.startMs),
     String(input.endMs),
     input.layout,
+    GALLERY_LAYOUT_REVISION,
   ].join(":");
+}
+
+function galleryStillStorages(
+  storage?: Pick<Storage, "getItem">,
+): Array<Pick<Storage, "getItem">> {
+  if (storage) {
+    return [storage];
+  }
+  const stores: Array<Pick<Storage, "getItem">> = [];
+  try {
+    stores.push(localStorage);
+  } catch {
+    // localStorage can be unavailable in locked-down previews.
+  }
+  try {
+    stores.push(sessionStorage);
+  } catch {
+    // sessionStorage is optional once localStorage holds the still.
+  }
+  return stores;
 }
 
 export function readCachedGalleryStill(
   key: string,
-  storage: Pick<Storage, "getItem"> = sessionStorage,
+  storage?: Pick<Storage, "getItem">,
 ): string | null {
-  try {
-    const value = storage.getItem(key)?.trim() ?? "";
-    return value.startsWith("data:image/") ? value : null;
-  } catch {
-    return null;
+  for (const store of galleryStillStorages(storage)) {
+    try {
+      const value = store.getItem(key)?.trim() ?? "";
+      if (value.startsWith("data:image/")) {
+        return value;
+      }
+    } catch {
+      // Try the next store.
+    }
   }
+  return null;
 }
 
 export function writeCachedGalleryStill(
   key: string,
   dataUrl: string,
-  storage: Pick<Storage, "setItem"> = sessionStorage,
+  storage?: Pick<Storage, "setItem">,
 ): void {
   if (!dataUrl.startsWith("data:image/")) {
     return;
   }
-  try {
-    storage.setItem(key, dataUrl);
-  } catch {
-    // Session cache is best-effort; gallery still shows a preparation state.
+  const stores = storage
+    ? [storage]
+    : galleryStillStorages().filter(
+        (store): store is Storage => "setItem" in store,
+      );
+  for (const store of stores) {
+    try {
+      store.setItem(key, dataUrl);
+    } catch {
+      // Persistent cache is best-effort; a unique clip still can still show.
+    }
   }
 }
 
@@ -101,15 +137,18 @@ export function resolveGalleryThumbnail(
   if (isStillImagePath(source.cachedStill)) {
     return { state: "ready", path: source.cachedStill };
   }
-  if (source.capturePending) {
-    return { state: "preparing", path: null };
-  }
   const uniqueMoment = uniqueClipStillPath(
     source.momentPreviewPath,
     source.mediaThumbnailPath,
   );
   if (uniqueMoment) {
     return { state: "ready", path: uniqueMoment };
+  }
+  if (source.captureFailed) {
+    return { state: "failed", path: null };
+  }
+  if (source.capturePending) {
+    return { state: "preparing", path: null };
   }
   return { state: "preparing", path: null };
 }

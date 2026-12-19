@@ -286,10 +286,40 @@ pub fn open_project(state: &AppState, project_id: &str) -> DesktopResult<Project
     {
         dirty = true;
     }
+    if hydrate_webcam_geometry_from_scanner(&mut project, store.root()) {
+        dirty = true;
+    }
     if dirty {
         store.save_project(&project, true)?;
     }
     Ok(project)
+}
+
+fn hydrate_webcam_geometry_from_scanner(
+    project: &mut crate::project::Project,
+    project_root: &Path,
+) -> bool {
+    let mut changed = false;
+    for media in &mut project.media {
+        if media.webcam_geometry.is_some() {
+            continue;
+        }
+        let jobs = crate::canonical::scanner_work_dir(project_root, &project.project_id, &media.media_id)
+            .join("jobs");
+        let Ok(entries) = std::fs::read_dir(&jobs) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if let Some(geometry) =
+                crate::library::webcam_geometry_from_detection_file(&entry.path())
+            {
+                media.webcam_geometry = Some(geometry);
+                changed = true;
+                break;
+            }
+        }
+    }
+    changed
 }
 
 pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> DesktopResult<Project> {
@@ -322,7 +352,7 @@ pub fn import_video(state: &AppState, project_id: &str, source: &Path) -> Deskto
         media.source_bytes = source_bytes;
     }
     record_version(&mut project, "Imported video");
-    // Milestone 1: import is media foundation only (probe + thumbnail). AI analysis is explicit.
+    // Opening or importing a video probes media only. Clip stills come from highlight ranges.
     let plan = crate::runtime::plan_import_media_only();
     Orchestrator.enqueue(&mut project, &media_id, &plan);
     if let Err(reason) = &commit_gate {
@@ -373,7 +403,6 @@ mod bounded_first {
 
     fn eligible_history(project: &Project, media_id: &str, running: Option<&str>) -> bool {
         let mut probe = false;
-        let mut thumbnail = false;
         let mut found = false;
         for job in &project.jobs {
             if job.media_id != media_id {
@@ -387,7 +416,7 @@ mod bounded_first {
             }
             match (job.job_type.as_str(), job.state) {
                 ("probe_media", JobState::Completed) => probe = true,
-                ("create_thumbnail", JobState::Completed) => thumbnail = true,
+                ("create_thumbnail", JobState::Completed) => (),
                 ("create_preview_window", JobState::Completed | JobState::Cancelled) => (),
                 ("canonical_vod_job", JobState::Running)
                     if !found && Some(job.job_id.as_str()) == running
@@ -395,7 +424,7 @@ mod bounded_first {
                 _ => return false,
             }
         }
-        probe && thumbnail && found == running.is_some()
+        probe && found == running.is_some()
     }
 
     fn bounds(bytes: u64, duration: u64) -> bool {
@@ -4612,8 +4641,8 @@ mod tests {
         std::fs::write(&source, b"original-bytes").unwrap();
         let created = create_project(&state, "Evening stream").unwrap();
         let imported = import_video(&state, &created.project_id, &source).unwrap();
-        // Milestone 1 media-only: probe + thumbnail. No AI / proxy on import.
-        assert_eq!(imported.jobs.len(), 2);
+        // Media-only import probes the recording. It does not create a recording thumbnail.
+        assert_eq!(imported.jobs.len(), 1);
         assert!(!imported
             .jobs
             .iter()
@@ -5028,7 +5057,7 @@ mod tests {
         let media = &loaded.media[0];
         assert!(media.probe.as_ref().unwrap().duration_ms >= 1500);
         assert!(media.proxy_path.is_none());
-        assert!(media.thumbnail_path.is_some());
+        assert!(media.thumbnail_path.is_none());
         assert!(media.waveform.is_empty());
         assert!(!loaded
             .jobs
@@ -5040,7 +5069,7 @@ mod tests {
                 .iter()
                 .filter(|job| job.job_type == "probe_media" || job.job_type == "create_thumbnail")
                 .count(),
-            2
+            1
         );
         export_video(&state, &loaded.project_id, &media.media_id).unwrap();
         run_pending(&state, &loaded.project_id, &mut |_, _| {}).unwrap();

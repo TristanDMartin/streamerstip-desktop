@@ -250,7 +250,7 @@ describe("generateComposition", () => {
           source: "detected",
         },
       }),
-    ).toBe("gameplay");
+    ).toBe("floating");
     const generated = prepareGenerate({
       orientation: "vertical",
       settings: defaultAssemblyLayout({ layout: "full" }),
@@ -326,7 +326,7 @@ describe("generateComposition", () => {
     expect(resolveScannerExportLayout({
       orientation: "vertical",
       layout: "balanced",
-    })).toBe("gameplay");
+    })).toBe("balanced");
     expect(resolvePortraitLayout({
       requested: "balanced",
       facecam: "75,0,25,25",

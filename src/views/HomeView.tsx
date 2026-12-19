@@ -15,6 +15,7 @@ import {
   visibleCreatorProjects,
 } from "../lib/creatorProjects";
 import { formatWhen } from "../lib/format";
+import { pathWithinDataDir } from "../lib/mediaPlaybackUrl";
 import {
   gallerySeekCandidatesSec,
   galleryThumbnailCacheKey,
@@ -407,7 +408,9 @@ function HomeRecentClips({
                         stillPath={card.thumbnailPath}
                         sharedStillPath={sharedStill}
                         captureSrc={
-                          cardPlayback && !cardPlayback.needsPreviewWindow
+                          cardPlayback &&
+                          !cardPlayback.needsPreviewWindow &&
+                          pathWithinDataDir(dataDir, cardPlayback.sourcePath)
                             ? cardPlayback.src
                             : ""
                         }

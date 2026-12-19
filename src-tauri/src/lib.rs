@@ -82,7 +82,7 @@ fn app_meta(state: State<'_, AppState>) -> AppMeta {
         .root()
         .display()
         .to_string();
-    let identity = engine_pin::resolve_from_flags(&state.flags);
+    let identity = engine_pin::validate_startup_engine(&state.flags);
     let react_root = identity.loaded_root.clone();
     let vod_scanner_cli = react_root.as_ref().map(|root| {
         let normalized = root.trim_end_matches(['/', '\\']);
@@ -1304,6 +1304,18 @@ pub fn run() {
             } else if std::env::var_os("TIPPY_PACKAGED_RUNTIME").is_some() {
                 state.flags.desktop_vod_intelligence = true;
             }
+            let startup_engine = engine_pin::validate_startup_engine(&state.flags);
+            log::log_line(
+                &state.log_path,
+                if startup_engine.matches { "info" } else { "warn" },
+                &format!(
+                    "engine pin startup expected={} actual={} matches={} source={}",
+                    startup_engine.expected_sha,
+                    startup_engine.actual_sha.as_deref().unwrap_or("unreadable"),
+                    startup_engine.matches,
+                    startup_engine.source
+                ),
+            );
             let data_dir = {
                 let store = state.store.lock().expect("store");
                 store.root().to_path_buf()

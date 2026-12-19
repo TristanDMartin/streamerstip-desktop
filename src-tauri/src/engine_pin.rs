@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::flags::FeatureFlags;
 
 const ENGINE_PIN_MD: &str = include_str!("../../ENGINE_PIN.md");
+const ENGINE_VERSION_JSON: &str = include_str!("../../engine-version.json");
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -27,8 +28,15 @@ struct Candidate {
 }
 
 pub fn expected_engine_sha() -> String {
-    parse_expected_engine_sha(ENGINE_PIN_MD)
+    parse_manifest_engine_sha(ENGINE_VERSION_JSON)
+        .or_else(|| parse_expected_engine_sha(ENGINE_PIN_MD))
         .unwrap_or_else(|| "23e1295f4a4ca3995d663518894213602c0ca1c1".into())
+}
+
+pub fn parse_manifest_engine_sha(manifest: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(manifest).ok()?;
+    let sha = value.get("expectedEngineSha")?.as_str()?.trim();
+    hex_sha(sha)
 }
 
 pub fn parse_expected_engine_sha(markdown: &str) -> Option<String> {
@@ -244,6 +252,25 @@ pub fn require_expected_engine(flags: &FeatureFlags) -> Result<EngineIdentity, S
 
 /// Bind PATH tools from a packaged runtime, but never let a stale engine junction
 /// overwrite an env/flags checkout that matches ENGINE_PIN.
+pub fn validate_startup_engine(flags: &FeatureFlags) -> EngineIdentity {
+    let identity = resolve_from_flags(flags);
+    let Some(runtime) = packaged_engine_root() else {
+        return identity;
+    };
+    let packaged = identity_from_candidate(
+        &identity.expected_sha,
+        Some(&Candidate {
+            source: "packaged",
+            root: runtime,
+        }),
+    );
+    if packaged.matches {
+        identity
+    } else {
+        packaged
+    }
+}
+
 pub fn bind_packaged_engine_root(runtime: &Path) {
     let packaged_engine = runtime.join("engine");
     let existing = crate::sidecar::streamerstip_react_root_from_env();
@@ -286,9 +313,14 @@ mod tests {
 
     #[test]
     fn engine_pin_markdown_first_sha_is_unified_candidate() {
-        let parsed = parse_expected_engine_sha(ENGINE_PIN_MD).unwrap();
+        let parsed = parse_manifest_engine_sha(ENGINE_VERSION_JSON).unwrap();
         assert_eq!(parsed, "23e1295f4a4ca3995d663518894213602c0ca1c1");
         assert_eq!(expected_engine_sha(), parsed);
+        assert_eq!(
+            parse_expected_engine_sha(ENGINE_PIN_MD).as_deref(),
+            Some(parsed.as_str())
+        );
+        assert!(!parsed.starts_with("29340c3"));
         assert_ne!(parsed, "fc63404b02ef572bdd672b74f0adc5ea71c2006d");
         assert!(ENGINE_PIN_MD.contains("5edfed96807c4230176f1137a7f286d5fef3020b"));
         assert!(ENGINE_PIN_MD.contains("9d0b6b6180882fc799edd2215e4610f3d6e129ca"));

@@ -717,7 +717,7 @@ describe("results gallery quick edit and export plan", () => {
     expect(next.edit.layout).toBe("floating");
     expect(
       galleryAssemblyLayout(next.edit, media({ webcamGeometry: null }), "vertical").layout,
-    ).toBe("gameplay");
+    ).toBe("floating");
   });
 
   it("consolidates near-identical windows without dropping distinct events", () => {

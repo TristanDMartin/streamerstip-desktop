@@ -34,7 +34,7 @@ import {
   transcriptForWindow,
   type RangeEvidenceMap,
 } from "./highlightIdentity";
-import { videoPlaybackSrc } from "./mediaPlaybackUrl";
+import { pathWithinDataDir, videoPlaybackSrc } from "./mediaPlaybackUrl";
 import { applySafeStudioLayout } from "./studioLayout";
 import { reliableWebcamCrop, validStoredCrop } from "./webcamGeometry";
 import {
@@ -283,11 +283,22 @@ export function defaultGalleryComposition(media: MediaAsset | null): AssemblyLay
     hasReliableWebcam: Boolean(storedCrop),
     orientation: "vertical",
   });
+  const shape = media?.webcamGeometry?.shape === "rectangular"
+    ? "rectangular"
+    : "circular";
   return defaultAssemblyLayout({
     layout: layoutId === "floating-webcam" ? "floating" : "gameplay",
     facecam: storedCrop,
     gameplay: layoutId === "gameplay-only" ? "0,0,100,100" : "",
+    cameraShape: shape,
   });
+}
+
+export function galleryCaptureSourceAllowed(
+  dataDir: string,
+  sourcePath: string,
+): boolean {
+  return Boolean(sourcePath.trim()) && pathWithinDataDir(dataDir, sourcePath);
 }
 
 export function galleryEditGeometry(

@@ -60,7 +60,7 @@ describe("ClipStillThumb", () => {
     expect(screen.getByTestId("home-thumb-unseen").tagName).toBe("IMG");
   });
 
-  it("waits for a scored capture instead of showing an unscored unique still", () => {
+  it("shows a unique clip still while composition capture continues", () => {
     render(
       <ClipStillThumb
         stillPath="/tmp/clip-unseen.jpg"
@@ -72,8 +72,6 @@ describe("ClipStillThumb", () => {
         testId="home-thumb-pending"
       />,
     );
-    expect(screen.getByTestId("home-thumb-pending").textContent).toMatch(
-      /Preparing preview/i,
-    );
+    expect(screen.getByTestId("home-thumb-pending").tagName).toBe("IMG");
   });
 });

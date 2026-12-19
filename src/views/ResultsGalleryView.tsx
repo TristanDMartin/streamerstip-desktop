@@ -17,8 +17,13 @@ import {
   previewAndRenderSpec,
   resolvePortraitLayout,
 } from "../lib/generateComposition";
+import {
+  creatorEngineMismatchMessage,
+  creatorSafeGalleryMessage,
+} from "../lib/enginePin";
 import { registeredGenerateOutputPath } from "../lib/generateOutputFolder";
 import {
+  GALLERY_THUMBNAIL_FAIL_LABEL,
   GALLERY_THUMBNAIL_PREP_LABEL,
   galleryCardAspectRatio,
   gallerySeekCandidatesSec,
@@ -40,6 +45,7 @@ import {
   galleryAssemblyLayout,
   galleryBatchExportIds,
   galleryCaptionFrame,
+  galleryCaptureSourceAllowed,
   galleryCardsFromProject,
   galleryEditGeometry,
   galleryExportLayout,
@@ -123,6 +129,7 @@ export function ResultsGalleryView({
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stills, setStills] = useState<Record<string, string>>({});
+  const [failedStills, setFailedStills] = useState<Record<string, boolean>>({});
   const [exportConfirmIds, setExportConfirmIds] = useState<string[] | null>(null);
   const cacheRef = useRef(createGalleryPreviewCache());
   const swipeStartX = useRef<number | null>(null);
@@ -371,7 +378,11 @@ export function ResultsGalleryView({
     const timer = window.setTimeout(() => {
       void onRequestPreviewWindow(media.mediaId, activeCard.startMs)
         .catch((err: unknown) => {
-          setNote(err instanceof Error ? err.message : String(err));
+          setNote(
+            creatorSafeGalleryMessage(
+              err instanceof Error ? err.message : String(err),
+            ),
+          );
         })
         .finally(() => {
           if (!cancelled) {
@@ -392,12 +403,13 @@ export function ResultsGalleryView({
   ]);
 
   useEffect(() => {
-    if (
-      !captureCard ||
-      !media ||
-      !onRequestPreviewWindow ||
-      !capturePlayback?.needsPreviewWindow
-    ) {
+    const captureNeedsWindow =
+      Boolean(capturePlayback?.needsPreviewWindow) ||
+      Boolean(
+        capturePlayback?.sourcePath &&
+          !galleryCaptureSourceAllowed(dataDir, capturePlayback.sourcePath),
+      );
+    if (!captureCard || !media || !onRequestPreviewWindow || !captureNeedsWindow) {
       return;
     }
     if (captureRetry >= 8) {
@@ -426,7 +438,9 @@ export function ResultsGalleryView({
   }, [
     captureCard,
     capturePlayback?.needsPreviewWindow,
+    capturePlayback?.sourcePath,
     captureRetry,
+    dataDir,
     media,
     onRequestPreviewWindow,
   ]);
@@ -600,14 +614,19 @@ export function ResultsGalleryView({
       }
       setNote("Export is ready. Original recordings stay intact.");
     } catch (err: unknown) {
-      setNote(err instanceof Error ? err.message : String(err));
+      setNote(
+        creatorSafeGalleryMessage(err instanceof Error ? err.message : String(err)),
+      );
     } finally {
       setBusy(false);
       setExportConfirmIds(null);
     }
   }
 
-  function cardStill(card: GalleryCard): { state: "ready" | "preparing"; path: string | null } {
+  function cardStill(card: GalleryCard): {
+    state: "ready" | "preparing" | "failed";
+    path: string | null;
+  } {
     const layout = galleryAssemblyLayout(card.edit, media, aspect).layout;
     const key = galleryThumbnailCacheKey({
       projectId: project.projectId,
@@ -622,10 +641,16 @@ export function ResultsGalleryView({
       momentPreviewPath: card.thumbnailPath,
       mediaThumbnailPath: media?.thumbnailPath ?? null,
       cachedStill,
-      capturePending: Boolean(media) && !cachedStill,
+      capturePending: Boolean(media) && !cachedStill && !failedStills[key],
+      captureFailed: Boolean(failedStills[key]),
     });
     return {
-      state: resolved.state === "ready" ? "ready" : "preparing",
+      state:
+        resolved.state === "ready"
+          ? "ready"
+          : resolved.state === "failed"
+            ? "failed"
+            : "preparing",
       path: thumbnailSrc(resolved.path),
     };
   }
@@ -705,7 +730,9 @@ export function ResultsGalleryView({
         />
       </div>
       {engineIdentity && !engineIdentity.matches ? (
-        <p className="notice">{engineIdentity.refuseMessage}</p>
+        <p className="notice" data-testid="gallery-engine-unavailable">
+          {creatorEngineMismatchMessage(engineIdentity)}
+        </p>
       ) : null}
       <span hidden data-testid="gallery-player-bound">
         {`${cards.filter((card) => card.decision === "approved").length} approved`}
@@ -941,8 +968,16 @@ export function ResultsGalleryView({
                       {still.path ? (
                         <img src={still.path} alt="" />
                       ) : (
-                        <span data-testid={`gallery-thumb-preparing-${card.momentId}`}>
-                          {GALLERY_THUMBNAIL_PREP_LABEL}
+                        <span
+                          data-testid={
+                            still.state === "failed"
+                              ? `gallery-thumb-failed-${card.momentId}`
+                              : `gallery-thumb-preparing-${card.momentId}`
+                          }
+                        >
+                          {still.state === "failed"
+                            ? GALLERY_THUMBNAIL_FAIL_LABEL
+                            : GALLERY_THUMBNAIL_PREP_LABEL}
                         </span>
                       )}
                     </button>
@@ -1064,7 +1099,8 @@ export function ResultsGalleryView({
       ) : null}
       {capturePlayback?.src &&
       captureCard &&
-      !capturePlayback.needsPreviewWindow ? (
+      !capturePlayback.needsPreviewWindow &&
+      galleryCaptureSourceAllowed(dataDir, capturePlayback.sourcePath) ? (
         <GalleryStillCapture
           src={capturePlayback.src}
           seekSecs={captureSeekSecs}
@@ -1073,6 +1109,17 @@ export function ResultsGalleryView({
           layout={galleryAssemblyLayout(captureCard.edit, media, aspect)}
           aspect={aspect}
           onReady={rememberStillForCapture}
+          onFailed={() => {
+            const key = galleryThumbnailCacheKey({
+              projectId: project.projectId,
+              momentId: captureCard.momentId,
+              aspect,
+              startMs: captureCard.startMs,
+              endMs: captureCard.endMs,
+              layout: galleryAssemblyLayout(captureCard.edit, media, aspect).layout,
+            });
+            setFailedStills((current) => ({ ...current, [key]: true }));
+          }}
         />
       ) : null}
       <span hidden data-testid="gallery-active-player-count">

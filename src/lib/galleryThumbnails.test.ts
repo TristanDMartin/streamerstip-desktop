@@ -83,7 +83,15 @@ describe("gallery thumbnails", () => {
         cachedStill: null,
         capturePending: true,
       }),
-    ).toEqual({ state: "preparing", path: null });
+    ).toEqual({ state: "ready", path: "/tmp/clip-164.jpg" });
+    expect(
+      resolveGalleryThumbnail({
+        momentPreviewPath: null,
+        mediaThumbnailPath: "/tmp/recording-thumb.png",
+        cachedStill: null,
+        captureFailed: true,
+      }),
+    ).toEqual({ state: "failed", path: null });
   });
 
   it("keys stills by clip, format, and layout", () => {
@@ -97,6 +105,16 @@ describe("gallery thumbnails", () => {
         layout: "gameplay",
       }),
     ).toContain("vertical");
+    expect(
+      galleryThumbnailCacheKey({
+        projectId: "proj",
+        momentId: "enc_1",
+        aspect: "vertical",
+        startMs: 1000,
+        endMs: 6000,
+        layout: "gameplay",
+      }),
+    ).toContain("portrait-v1");
     expect(galleryCardAspectRatio("vertical")).toBe("9 / 16");
     expect(galleryCardAspectRatio("horizontal")).toBe("16 / 9");
     expect(gallerySeekMs(1000, 6000)).toBe(3500);

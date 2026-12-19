@@ -25,6 +25,7 @@ export function GalleryStillCapture({
   layout,
   aspect,
   onReady,
+  onFailed,
 }: {
   src: string;
   seekSec?: number;
@@ -34,10 +35,13 @@ export function GalleryStillCapture({
   layout: AssemblyLayout;
   aspect: GalleryAspect;
   onReady: (dataUrl: string) => void;
+  onFailed?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  const onFailedRef = useRef(onFailed);
+  onFailedRef.current = onFailed;
   const rawCandidates = (seekSecs?.length ? seekSecs : [seekSec ?? 0]).filter(
     (value) => Number.isFinite(value),
   );
@@ -102,6 +106,8 @@ export function GalleryStillCapture({
         const readyUrl = bestScore > 0 ? bestUrl : fallbackUrl;
         if (readyUrl) {
           onReadyRef.current(readyUrl);
+        } else {
+          onFailedRef.current?.();
         }
         return;
       }
@@ -125,16 +131,25 @@ export function GalleryStillCapture({
       const readyUrl = bestScore > 0 ? bestUrl : fallbackUrl;
       if (readyUrl) {
         onReadyRef.current(readyUrl);
+      } else {
+        onFailedRef.current?.();
+      }
+    };
+    const onError = () => {
+      if (!cancelled) {
+        onFailedRef.current?.();
       }
     };
     video.addEventListener("seeked", onSeeked);
     video.addEventListener("loadeddata", seekNext);
+    video.addEventListener("error", onError);
     video.src = src;
     video.load();
     return () => {
       cancelled = true;
       video.removeEventListener("seeked", onSeeked);
       video.removeEventListener("loadeddata", seekNext);
+      video.removeEventListener("error", onError);
       video.removeAttribute("src");
     };
   }, [

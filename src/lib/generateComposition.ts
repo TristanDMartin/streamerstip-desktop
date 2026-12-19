@@ -113,10 +113,10 @@ export function resolvePortraitLayout(input: {
     return "gameplay";
   }
   if (requested === "balanced") {
-    return crop ? "balanced" : "gameplay";
+    return "balanced";
   }
   if (requested === "floating") {
-    return crop ? "floating" : "gameplay";
+    return "floating";
   }
   return crop ? "floating" : "gameplay";
 }

@@ -44,5 +44,9 @@ if ($LASTEXITCODE) { throw "Preview whisper runtime provision failed: $LASTEXITC
 if ($LASTEXITCODE) { throw "Preview canonical runtime provision failed: $LASTEXITCODE" }
 Write-Host "Preview build ready: $dst"
 Write-Host "Whisper runtime: $(Join-Path $runtime 'bin\whisper-cli.exe')"
+node $pinCheck --desktop-root $desktop --packaged-runtime $runtime
+if ($LASTEXITCODE -ne 0) {
+  throw "Packaged runtime engine pin does not match the embedded engine-version.json pin."
+}
 Write-Host "Canonical tippy-runtime staged (speech/ocr/vision + engine junctions)."
 Write-Host "Founder app untouched. Launch with launch-preview-idle.ps1 only after Codex safety readiness."

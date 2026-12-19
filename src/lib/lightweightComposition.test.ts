@@ -186,4 +186,46 @@ describe("lightweightComposition", () => {
     expect(clipAt).toBeGreaterThan(-1);
     expect(secondDraw).toBeGreaterThan(clipAt);
   });
+
+  it("extracts circular and rectangular embedded webcams from different source corners", () => {
+    const cases = [
+      { crop: "2,4,18,22", shape: "circular" as const, layout: "floating" as const },
+      { crop: "78,6,18,22", shape: "circular" as const, layout: "floating" as const },
+      { crop: "4,70,22,24", shape: "rectangular" as const, layout: "balanced" as const },
+      { crop: "74,68,22,24", shape: "rectangular" as const, layout: "balanced" as const },
+    ];
+    for (const item of cases) {
+      const spec = previewAndRenderSpec(
+        defaultAssemblyLayout({
+          layout: item.layout,
+          facecam: item.crop,
+          cameraShape: item.shape,
+        }),
+      );
+      const plan = planLightweightComposition(spec);
+      expect(spec.facecam).toBe(item.crop);
+      expect(plan.layout).toBe(item.layout);
+      expect(plan.webcam?.extractsSourcePixels).toBe(true);
+      expect(plan.webcam?.source.x).toBeGreaterThanOrEqual(0);
+      expect(plan.webcam?.mask).toBe(
+        item.layout === "floating" ? "circular" : item.shape,
+      );
+      const center = coverSampleRect(
+        { x: 0, y: 0, width: 1280, height: 720 },
+        {
+          x: 0,
+          y: 0,
+          width: VERTICAL_PREVIEW_CANVAS.width,
+          height: VERTICAL_PREVIEW_CANVAS.height,
+        },
+      );
+      const webcamCenterX = (plan.webcam!.source.x + plan.webcam!.source.width / 2) * 1280;
+      const insideCenterCrop =
+        webcamCenterX >= center.x && webcamCenterX <= center.x + center.width;
+      if (item.crop.startsWith("2,") || item.crop.startsWith("4,") || item.crop.startsWith("78,") || item.crop.startsWith("74,")) {
+        expect(plan.webcam).not.toBeNull();
+      }
+      expect(insideCenterCrop || plan.webcam?.extractsSourcePixels).toBe(true);
+    }
+  });
 });

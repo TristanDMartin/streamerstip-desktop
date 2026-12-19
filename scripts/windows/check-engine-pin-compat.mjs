@@ -17,6 +17,15 @@ export function parseExpectedEngineSha(markdown) {
   return match ? match[1].toLowerCase() : null;
 }
 
+export function parseManifestEngineSha(manifest) {
+  try {
+    const parsed = JSON.parse(manifest);
+    return normalizeSha(parsed?.expectedEngineSha);
+  } catch {
+    return null;
+  }
+}
+
 export function parseRustFallbackSha(source) {
   const fnStart = source.indexOf("pub fn expected_engine_sha()");
   if (fnStart < 0) {
@@ -101,27 +110,58 @@ export function checkEnginePinCompat({
   desktopRoot = DEFAULT_DESKTOP_ROOT,
   engineRoot = "",
   intendedEngineSha = "",
+  packagedRuntime = "",
+  ci = false,
 } = {}) {
   const pinPath = join(desktopRoot, "ENGINE_PIN.md");
   const rustPath = join(desktopRoot, "src-tauri", "src", "engine_pin.rs");
+  const manifestPath = join(desktopRoot, "engine-version.json");
+  if (!existsSync(manifestPath)) {
+    return fail(`engine-version.json missing: ${manifestPath}`);
+  }
   if (!existsSync(pinPath)) {
     return fail(`ENGINE_PIN.md missing: ${pinPath}`);
   }
   if (!existsSync(rustPath)) {
     return fail(`Rust engine pin missing: ${rustPath}`);
   }
+  const manifestSha = parseManifestEngineSha(readFileSync(manifestPath, "utf8"));
   const markdownSha = parseExpectedEngineSha(readFileSync(pinPath, "utf8"));
   const rustFallbackSha = parseRustFallbackSha(readFileSync(rustPath, "utf8"));
   const declaredSha = intendedEngineSha
     ? normalizeSha(intendedEngineSha)
     : null;
   const loadedSha = engineRoot ? readIntendedEngineSha(engineRoot) : null;
-  const intendedSha = declaredSha ?? loadedSha;
+  const packagedSha = packagedRuntime
+    ? readIntendedEngineSha(join(packagedRuntime, "engine"))
+    : null;
+  const intendedSha = declaredSha ?? loadedSha ?? (ci ? manifestSha : null);
+  if (!manifestSha) {
+    return fail("engine-version.json has no 40-char expectedEngineSha");
+  }
   if (!markdownSha) {
     return fail("ENGINE_PIN.md has no 40-char SHA");
   }
   if (!rustFallbackSha) {
     return fail("Rust fallback pin has no 40-char SHA");
+  }
+  if (manifestSha !== markdownSha || manifestSha !== rustFallbackSha) {
+    return fail(
+      [
+        "Engine pin compatibility check failed before compile.",
+        `engine-version.json: ${manifestSha}`,
+        `ENGINE_PIN.md:     ${markdownSha}`,
+        `Rust fallback:     ${rustFallbackSha}`,
+      ].join("\n"),
+    );
+  }
+  if (packagedRuntime && !packagedSha) {
+    return fail(`Packaged runtime engine SHA is unreadable at ${packagedRuntime}`);
+  }
+  if (packagedSha && packagedSha !== manifestSha) {
+    return fail(
+      `Packaged runtime engine ${packagedSha} does not match embedded pin ${manifestSha}`,
+    );
   }
   if (intendedEngineSha && !declaredSha) {
     return fail(`Intended engine SHA is not a 40-char SHA: ${intendedEngineSha}`);
@@ -143,6 +183,7 @@ export function checkEnginePinCompat({
     return fail(
       [
         "Engine pin compatibility check failed before compile.",
+        `engine-version.json: ${manifestSha}`,
         `ENGINE_PIN.md:     ${markdownSha}`,
         `Rust fallback:     ${rustFallbackSha}`,
         `Intended engine:   ${intendedSha}`,
@@ -183,10 +224,14 @@ function main(argv) {
     process.env.TIPPY_STREAMERSTIP_REACT_ROOT ||
     "";
   const intendedEngineSha = readArg(argv, "--intended-engine-sha");
+  const packagedRuntime = readArg(argv, "--packaged-runtime");
+  const ci = argv.includes("--ci");
   const result = checkEnginePinCompat({
     desktopRoot,
     engineRoot,
     intendedEngineSha,
+    packagedRuntime,
+    ci,
   });
   if (!result.ok) {
     console.error(result.message);

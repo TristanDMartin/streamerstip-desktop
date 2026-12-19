@@ -63,6 +63,10 @@ function writeDesktopFixture(options: {
   const root = mkdtempSync(join(tmpdir(), "tippy-pin-compat-"));
   mkdirSync(join(root, "src-tauri", "src"), { recursive: true });
   writeFileSync(
+    join(root, "engine-version.json"),
+    `${JSON.stringify({ expectedEngineSha: options.markdownSha })}\n`,
+  );
+  writeFileSync(
     join(root, "ENGINE_PIN.md"),
     `| **Commit SHA** | \`${options.markdownSha}\` |\n`,
   );
@@ -126,6 +130,34 @@ describe("check-engine-pin-compat", () => {
     });
     expect(actual.ok).toBe(false);
     expect(actual.message).toContain(STALE_SHA);
+  });
+
+  it("passes CI manifest agreement without an engine checkout", () => {
+    const desktopRoot = writeDesktopFixture({
+      markdownSha: MATCHING_SHA,
+      rustSha: MATCHING_SHA,
+    });
+    const actual = checkEnginePinCompat({ desktopRoot, ci: true });
+    expect(actual.ok).toBe(true);
+    expect(actual.intendedSha).toBe(MATCHING_SHA);
+  });
+
+  it("fails when the packaged runtime engine does not match the embedded pin", () => {
+    const desktopRoot = writeDesktopFixture({
+      markdownSha: MATCHING_SHA,
+      rustSha: MATCHING_SHA,
+    });
+    const packagedRuntime = mkdtempSync(join(tmpdir(), "tippy-pin-packaged-"));
+    const engineRoot = join(packagedRuntime, "engine");
+    mkdirSync(engineRoot, { recursive: true });
+    writeGitHead(engineRoot, STALE_SHA);
+    const actual = checkEnginePinCompat({
+      desktopRoot,
+      intendedEngineSha: MATCHING_SHA,
+      packagedRuntime,
+    });
+    expect(actual.ok).toBe(false);
+    expect(actual.message).toContain("Packaged runtime engine");
   });
 
   it("fails when the intended engine SHA is missing", () => {
