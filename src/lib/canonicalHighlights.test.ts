@@ -189,6 +189,52 @@ describe("persisted canonical highlights", () => {
     expect(pendingHighlightSampleRanges(restarted, {})).toEqual([]);
   });
 
+  it("accepts job-prefixed engine ids on saved moments", () => {
+    const jobId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const saved = project({
+      canonicalHighlights: {
+        schemaVersion: 1,
+        groups: [
+          {
+            representativeId: `enc_job-${jobId}-keep`,
+            memberIds: [`enc_job-${jobId}-keep`, `enc_job-${jobId}-copy`],
+            reasons: ["repeated-footage"],
+          },
+          {
+            representativeId: `enc_job-${jobId}-other`,
+            memberIds: [`enc_job-${jobId}-other`],
+          },
+        ],
+      },
+    });
+    expect(hasPersistedCanonicalHighlights(saved)).toBe(true);
+    expect(readCanonicalHighlights(saved)?.groups[0]?.memberIds).toEqual([
+      "enc_keep",
+      "enc_copy",
+    ]);
+    expect(
+      galleryCardsFromProject(saved, readGalleryState(saved.projectId)).map(
+        (card) => card.momentId,
+      ),
+    ).toEqual(["enc_keep", "enc_other"]);
+    expect(homeHighlightCountsFromProject(saved)).toEqual({
+      recommended: 1,
+      needsReview: 1,
+      uniqueMoments: 2,
+    });
+    expect(pendingHighlightSampleRanges(saved, {})).toEqual([]);
+  });
+
+  it("does not regroup gallery cards from browser session hashes", () => {
+    const missing = project();
+    expect(readCanonicalHighlights(missing)).toBeNull();
+    expect(
+      galleryCardsFromProject(missing, readGalleryState(missing.projectId)).map(
+        (card) => card.momentId,
+      ),
+    ).toEqual(["enc_keep", "enc_copy", "enc_other"]);
+  });
+
   it("falls back when a member id is missing without dropping moments", () => {
     const ingested = project({
       canonicalHighlights: {

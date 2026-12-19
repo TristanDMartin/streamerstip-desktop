@@ -1090,7 +1090,7 @@ describe("highlight identity duplicate prevention", () => {
     expect(elapsed).toBeLessThan(250);
   });
 
-  it("uses session range hashes at read time without rewriting saved evidence", () => {
+  it("does not regroup gallery cards from browser session hashes", () => {
     clearRangeEvidenceCache();
     sessionStorage.clear();
     const frames = [
@@ -1136,8 +1136,10 @@ describe("highlight identity duplicate prevention", () => {
       saved,
       readGalleryState("proj_unseen_session"),
     );
-    expect(cards).toHaveLength(1);
-    expect(cards[0]?.momentId).toBe("unseen-session-late");
+    expect(cards.map((card) => card.momentId)).toEqual([
+      "unseen-session-early",
+      "unseen-session-late",
+    ]);
     expect(JSON.stringify(saved.moments)).not.toContain("frameHashes");
     expect(saved.moments).toHaveLength(2);
     clearRangeEvidenceCache();
@@ -1593,7 +1595,7 @@ describe("highlight identity duplicate prevention", () => {
     ]);
   });
 
-  it("reads session range hashes and keeps a distant copy with its overlapping neighbor", () => {
+  it("does not use session range hashes to hide a Needs Review neighbor", () => {
     clearRangeEvidenceCache();
     sessionStorage.clear();
     const core = [
@@ -1661,8 +1663,8 @@ describe("highlight identity duplicate prevention", () => {
       saved,
       readGalleryState("proj_unseen_session_group"),
     );
-    expect(cards).toHaveLength(1);
-    expect(cards[0]?.momentId).toBe("unseen-session-late");
+    expect(cards.map((card) => card.momentId)).toContain("unseen-session-neighbor");
+    expect(cards.map((card) => card.momentId)).toContain("unseen-session-late");
     expect(JSON.stringify(saved.moments)).not.toContain("frameHashes");
     clearRangeEvidenceCache();
     sessionStorage.clear();

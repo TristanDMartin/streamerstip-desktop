@@ -2,7 +2,6 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 
 import { ClipStillThumb } from "../components/ClipStillThumb";
-import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
 import { TippyMascot } from "../components/TippyMascot";
 import { IconSparkles, IconUpload } from "../components/Icons";
 import { listLibrary } from "../api";
@@ -33,7 +32,6 @@ import {
   readGalleryState,
   resolveGalleryPlayback,
 } from "../lib/resultsGallery";
-import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
 import type {
   AssemblyLayout,
   JobListItem,
@@ -114,29 +112,19 @@ export function HomeView({
         .slice(0, 6),
     [creatorProjects],
   );
-  const rangeEvidence = useHighlightRangeEvidence(
-    project,
-    previewOrigin,
-    dataDir,
-    onRequestPreviewWindow,
-  );
   const galleryCards = useMemo(
     () =>
       project && project.moments.length > 0
-        ? galleryCardsFromProject(
-            project,
-            readGalleryState(project.projectId),
-            rangeEvidence.evidence,
-          )
+        ? galleryCardsFromProject(project, readGalleryState(project.projectId))
         : [],
-    [project, rangeEvidence.evidence],
+    [project],
   );
   const counts = useMemo(
     () =>
       project && project.moments.length > 0
-        ? homeHighlightCountsFromProject(project, rangeEvidence.evidence)
+        ? homeHighlightCountsFromProject(project)
         : homeHighlightCounts(libraryItems),
-    [libraryItems, project, rangeEvidence.evidence],
+    [libraryItems, project],
   );
   const recentGalleryClips = useMemo(
     () => galleryCards.filter((card) => card.queue === "recommended").slice(0, 6),
@@ -281,19 +269,6 @@ export function HomeView({
           dataDir={dataDir}
           onRequestPreviewWindow={onRequestPreviewWindow}
           onOpenHighlights={onOpenHighlights}
-        />
-      ) : null}
-      {rangeEvidence.sample ? (
-        <HighlightRangeSampler
-          key={`${rangeEvidence.sample.key}:${rangeEvidence.sample.attempt}`}
-          src={rangeEvidence.sample.src}
-          seekSecs={rangeEvidence.sample.seekSecs}
-          rangeStartSec={rangeEvidence.sample.rangeStartSec}
-          rangeEndSec={rangeEvidence.sample.rangeEndSec}
-          onReady={(frameHashes) =>
-            rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
-          }
-          onFailed={() => rangeEvidence.skipSample(rangeEvidence.sample!.key)}
         />
       ) : null}
     </section>

@@ -408,6 +408,19 @@ fn moment_id_set(moments: &[Moment]) -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// Engine persist prefixes `enc_` onto job-scoped library ids
+/// (`enc_job-<jobId>-<libraryRowId>`). Desktop moments stay `enc_<libraryRowId>`.
+fn library_row_id_from_engine_moment_id(candidate_id: &str) -> Option<&str> {
+    let id = candidate_id.trim();
+    let rest = id.strip_prefix("enc_").unwrap_or(id);
+    let after_job = rest.strip_prefix("job-")?;
+    let (job, row) = after_job.split_once('-')?;
+    if job.len() < 8 || row.is_empty() || !job.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(row)
+}
+
 fn resolve_canonical_moment_id(
     candidate_id: &str,
     moment_ids: &std::collections::HashSet<String>,
@@ -423,7 +436,12 @@ fn resolve_canonical_moment_id(
     if moment_ids.contains(&prefixed) {
         return Some(prefixed);
     }
-    None
+    let row_id = library_row_id_from_engine_moment_id(id)?;
+    if moment_ids.contains(row_id) {
+        return Some(row_id.to_string());
+    }
+    let mapped = desktop_moment_id(row_id);
+    moment_ids.contains(&mapped).then_some(mapped)
 }
 
 /// Remap engine or library ids onto `enc_<libraryRowId>` and accept the payload
@@ -564,6 +582,51 @@ pub fn copy_canonical_highlights_after_mapping(
         .as_ref()
         .and_then(|payload| remap_canonical_highlights(payload, &project.moments));
     project.canonical_highlights = from_scanner.or(from_project);
+}
+
+/// Recover remapped groups for an already-saved project that still has scanner
+/// artifacts and no valid `canonicalHighlights`. Does not reanalyze.
+pub fn recover_canonical_highlights_from_project_media(
+    project: &mut crate::project::Project,
+    project_root: &Path,
+) -> bool {
+    if project.moments.is_empty() {
+        return false;
+    }
+    let before = project.canonical_highlights.clone();
+    if let Some(payload) = project.canonical_highlights.clone() {
+        if let Some(remapped) = remap_canonical_highlights(&payload, &project.moments) {
+            project.canonical_highlights = Some(remapped);
+        }
+    }
+    let valid = project
+        .canonical_highlights
+        .as_ref()
+        .and_then(|payload| remap_canonical_highlights(payload, &project.moments))
+        .is_some();
+    if !valid {
+        let mut media_ids: Vec<String> = project
+            .media
+            .iter()
+            .map(|media| media.media_id.clone())
+            .collect();
+        for moment in &project.moments {
+            if !media_ids.iter().any(|id| id == &moment.media_id) {
+                media_ids.push(moment.media_id.clone());
+            }
+        }
+        for media_id in media_ids {
+            let scanner_work = scanner_work_dir(project_root, &project.project_id, &media_id);
+            if !scanner_work.is_dir() {
+                continue;
+            }
+            copy_canonical_highlights_after_mapping(project, &scanner_work);
+            if project.canonical_highlights.is_some() {
+                break;
+            }
+        }
+    }
+    project.canonical_highlights != before
 }
 
 fn menu_or_loading_should_stay_library_only(row: &ScannerEncounter) -> bool {
@@ -1099,6 +1162,86 @@ mod tests {
             .collect();
         assert_eq!(mapped_ids, vec!["enc_keep", "enc_copy"]);
         assert!(loaded.canonical_highlights.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job_prefixed_engine_ids_remap_onto_saved_moments() {
+        let root = std::env::temp_dir().join(format!("tippy-canonical-job-{}", uuid::Uuid::new_v4()));
+        let store = crate::project::ProjectStore::new(root.clone()).unwrap();
+        let mut project = store.create_project("Canonical job ids", "owner_1").unwrap();
+        let media_id = "media_unseen";
+        let rows = vec![
+            encounter("keep", "recommended", 12.0, 20.0, None),
+            encounter("copy", "recommended", 48.0, 56.0, None),
+            encounter("review", "needs-review", 90.0, 98.0, None),
+        ];
+        project.moments = moments_from_encounters(media_id, &rows);
+        project.exports.push(crate::project::ExportRecord {
+            export_id: "exp_kept".into(),
+            media_id: media_id.into(),
+            path: "exports/kept.mp4".into(),
+            created_at: "2026-12-18T00:00:00.000Z".into(),
+            sequence_id: String::new(),
+        });
+        let job_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let scanner_work = scanner_work_dir(&store.root, &project.project_id, media_id);
+        write_scanner_highlights(
+            &scanner_work,
+            job_id,
+            json!({
+                "schemaVersion": 1,
+                "groups": [
+                    {
+                        "representativeId": format!("enc_job-{job_id}-keep"),
+                        "memberIds": [
+                            format!("enc_job-{job_id}-keep"),
+                            format!("enc_job-{job_id}-copy")
+                        ],
+                        "reasons": ["repeated-footage"],
+                    },
+                    {
+                        "representativeId": format!("enc_job-{job_id}-review"),
+                        "memberIds": [format!("enc_job-{job_id}-review")],
+                    }
+                ]
+            }),
+        );
+        copy_canonical_highlights_after_mapping(&mut project, &scanner_work);
+        store.save_project(&project, true).unwrap();
+        let loaded = store.load_project(&project.project_id).unwrap();
+        let mapped_ids: Vec<_> = loaded
+            .moments
+            .iter()
+            .map(|moment| moment.moment_id.as_str())
+            .collect();
+        assert_eq!(mapped_ids, vec!["enc_keep", "enc_copy", "enc_review"]);
+        let payload = loaded.canonical_highlights.expect("saved payload");
+        assert_eq!(payload["schemaVersion"], 1);
+        assert_eq!(payload["groups"][0]["representativeId"], "enc_keep");
+        assert_eq!(
+            payload["groups"][0]["memberIds"],
+            json!(["enc_keep", "enc_copy"])
+        );
+        assert_eq!(payload["groups"][1]["memberIds"], json!(["enc_review"]));
+        assert_eq!(loaded.exports.len(), 1);
+        let mut recovered = store.load_project(&project.project_id).unwrap();
+        recovered.canonical_highlights = None;
+        store.save_project(&recovered, true).unwrap();
+        let mut opened = store.load_project(&project.project_id).unwrap();
+        assert!(opened.canonical_highlights.is_none());
+        assert!(recover_canonical_highlights_from_project_media(
+            &mut opened,
+            &store.root
+        ));
+        store.save_project(&opened, true).unwrap();
+        let restored = store.load_project(&project.project_id).unwrap();
+        assert_eq!(
+            restored.canonical_highlights.unwrap()["groups"][1]["memberIds"],
+            json!(["enc_review"])
+        );
+        assert_eq!(restored.moments.len(), 3);
+        assert_eq!(restored.exports.len(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 

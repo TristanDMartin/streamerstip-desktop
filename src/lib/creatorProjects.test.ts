@@ -108,6 +108,25 @@ describe("creator projects", () => {
       }),
     ).toBe("Clip at 0:41");
     expect(
+      creatorClipTitle({
+        quote: "Unexpected visual beat",
+        explanation: "A significant visual change is eligible without speech.",
+        startMs: 4500,
+      }),
+    ).toBe("Clip at 0:05");
+    expect(
+      creatorClipTitle({
+        quote: "Visual beat under review",
+        startMs: 11_000,
+      }),
+    ).toBe("Clip at 0:11");
+    expect(
+      creatorClipTitle({
+        quote: "Door opens",
+        startMs: 164_000,
+      }),
+    ).toBe("Door opens");
+    expect(
       libraryCreatorTitle(
         {
           id: "export:saved-vertical",

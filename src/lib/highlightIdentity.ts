@@ -10,7 +10,6 @@ import { isCreatorClipTitle } from "./highlightClassification";
 import {
   audioSignatureFromWaveform,
   rangeEvidenceKey,
-  readRangeEvidence,
 } from "./highlightFrameEvidence";
 
 export const NEAR_WINDOW_MS = 350;
@@ -832,8 +831,11 @@ function sampledEvidence(
   moment: Moment,
   rangeEvidence: RangeEvidenceMap | undefined,
 ): HighlightIdentityEvidence | undefined {
+  if (!rangeEvidence) {
+    return undefined;
+  }
   const key = rangeEvidenceKey(moment.mediaId, moment.startMs, moment.endMs);
-  return rangeEvidence?.[key] ?? readRangeEvidence(key) ?? undefined;
+  return rangeEvidence[key];
 }
 
 function mediaAudioSignature(

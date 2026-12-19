@@ -166,6 +166,71 @@ describe("ResultsGalleryView", () => {
     expect(document.querySelector(".results-gallery-thumb img")).toBeNull();
   });
 
+  it("keeps Needs Review on its queue and shows a saved canonical count", () => {
+    const project = galleryProject();
+    project.canonicalHighlights = {
+      schemaVersion: 1,
+      groups: [
+        {
+          representativeId: "enc_rec",
+          memberIds: ["enc_rec"],
+        },
+        {
+          representativeId: "enc_need",
+          memberIds: ["enc_need"],
+        },
+      ],
+    };
+    renderGallery(project);
+    expect(screen.getByTestId("gallery-queue-needs-review").textContent).toMatch(
+      /Needs Review \(1\)/,
+    );
+    fireEvent.click(screen.getByTestId("gallery-queue-needs-review"));
+    expect(screen.getByTestId("gallery-card-enc_need")).toBeTruthy();
+  });
+
+  it("uses a neutral title instead of an internal visual-beat label", () => {
+    const project = galleryProject();
+    project.moments[0]!.quote = "Unexpected visual beat";
+    project.moments[0]!.explanation =
+      "A significant visual change is eligible without speech.";
+    project.moments[0]!.startMs = 4500;
+    project.moments[0]!.endMs = 11500;
+    renderGallery(project);
+    expect(screen.getByText("Clip at 0:05")).toBeTruthy();
+    expect(screen.queryByText("Unexpected visual beat")).toBeNull();
+  });
+
+  it("prepares a recommended preview window without playing the card", async () => {
+    vi.useFakeTimers();
+    const project = galleryProject();
+    project.media[0]!.probe = {
+      durationMs: 3_600_000,
+      width: 1920,
+      height: 1080,
+      frameRate: 60,
+      videoCodec: "h264",
+      audioCodec: "aac",
+      sizeBytes: 9_000_000_000,
+    };
+    project.media[0]!.sourceBytes = 9_000_000_000;
+    const onRequestPreviewWindow = vi.fn(async () => undefined);
+    render(
+      <ResultsGalleryView
+        project={project}
+        previewOrigin="http://127.0.0.1:9"
+        dataDir="C:\\data"
+        onRequestPreviewWindow={onRequestPreviewWindow}
+        onExportAssembly={async () => project}
+      />,
+    );
+    await vi.waitFor(() => {
+      expect(onRequestPreviewWindow).toHaveBeenCalled();
+    });
+    expect(screen.queryByTestId("gallery-active-preview")).toBeNull();
+    vi.useRealTimers();
+  });
+
   it("does not reuse the recording still or eligibility titles on gallery cards", () => {
     const project = galleryProject();
     project.media[0]!.thumbnailPath = "C:\\data\\thumb.png";

@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { ClipRangeControls, ClipRangeVideo } from "../components/ClipRangeVideo";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { GalleryStillCapture } from "../components/GalleryStillCapture";
-import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
 import { WebcamRegionPicker } from "../components/WebcamRegionPicker";
 import {
   decideHighlight,
@@ -65,7 +64,6 @@ import {
   type GalleryQueue,
 } from "../lib/resultsGallery";
 import { DIRECTOR_PRESETS } from "../lib/studioLayout";
-import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
 import type { AssemblyLayout, EngineIdentity, Project } from "../types";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 
@@ -121,6 +119,7 @@ export function ResultsGalleryView({
   const [playheadMs, setPlayheadMs] = useState(0);
   const [previewRetry, setPreviewRetry] = useState(0);
   const [captureRetry, setCaptureRetry] = useState(0);
+  const [windowRetry, setWindowRetry] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stills, setStills] = useState<Record<string, string>>({});
@@ -179,15 +178,9 @@ export function ResultsGalleryView({
   }
 
   const media = project.media[0] ?? null;
-  const rangeEvidence = useHighlightRangeEvidence(
-    project,
-    previewOrigin,
-    dataDir,
-    onRequestPreviewWindow,
-  );
   const cards = useMemo(
-    () => galleryCardsFromProject(project, state, rangeEvidence.evidence),
-    [project, rangeEvidence.evidence, state],
+    () => galleryCardsFromProject(project, state),
+    [project, state],
   );
   const visible = useMemo(
     () => visibleGalleryCards(cards, state.queue),
@@ -264,7 +257,16 @@ export function ResultsGalleryView({
         })
       : null;
   const needsWebcam = galleryNeedsWebcamSelection(previewEdit, media);
-  const captureCard = pageCards.find((card) => {
+  const recommendedCards = cards.filter(
+    (card) => card.queue === "recommended" && card.decision !== "passed",
+  );
+  const capturePool = [
+    ...recommendedCards,
+    ...pageCards.filter(
+      (card) => !recommendedCards.some((item) => item.momentId === card.momentId),
+    ),
+  ];
+  const captureCard = capturePool.find((card) => {
     const key = galleryThumbnailCacheKey({
       projectId: project.projectId,
       momentId: card.momentId,
@@ -275,6 +277,26 @@ export function ResultsGalleryView({
     });
     return !stills[key] && !readCachedGalleryStill(key);
   }) ?? null;
+  const pendingWindowCard =
+    recommendedCards.find((card) => {
+      if (!media) {
+        return false;
+      }
+      const cached = lookupGalleryPreviewWindow(
+        cacheRef.current,
+        card.startMs,
+        card.endMs,
+      );
+      return resolveGalleryPlayback({
+        media,
+        startMs: card.startMs,
+        endMs: card.endMs,
+        previewOrigin,
+        dataDir,
+        cachedPreviewPath: cached?.path,
+        cachedPreviewWindowStartMs: cached?.windowStartMs,
+      }).needsPreviewWindow;
+    }) ?? null;
   const captureCached = captureCard
     ? lookupGalleryPreviewWindow(
         cacheRef.current,
@@ -334,6 +356,9 @@ export function ResultsGalleryView({
   useEffect(() => {
     setCaptureRetry(0);
   }, [captureCard?.momentId]);
+  useEffect(() => {
+    setWindowRetry(0);
+  }, [pendingWindowCard?.momentId]);
 
   useEffect(() => {
     if (!activeCard || !media || !onRequestPreviewWindow || !playback?.needsPreviewWindow) {
@@ -407,6 +432,40 @@ export function ResultsGalleryView({
   ]);
 
   useEffect(() => {
+    if (!pendingWindowCard || !media || !onRequestPreviewWindow) {
+      return;
+    }
+    if (windowRetry >= 8) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onRequestPreviewWindow(
+        media.mediaId,
+        pendingWindowCard.startMs,
+        true,
+      )
+        .catch(() => {
+          // Recommended clips stay in Preparing preview until a window is admitted.
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setWindowRetry((current) => current + 1);
+          }
+        });
+    }, windowRetry === 0 ? 0 : 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    media,
+    onRequestPreviewWindow,
+    pendingWindowCard,
+    windowRetry,
+  ]);
+
+  useEffect(() => {
     if (!media?.previewPath || media.previewWindowStartMs == null) {
       return;
     }
@@ -447,7 +506,7 @@ export function ResultsGalleryView({
     }
     if (state.mode === "swipe") {
       const remaining = visibleGalleryCards(
-        galleryCardsFromProject(project, next, rangeEvidence.evidence),
+        galleryCardsFromProject(project, next),
         next.queue,
       );
       setActiveMomentId(nextUndecidedCard(remaining, momentId)?.momentId ?? null);
@@ -1002,19 +1061,6 @@ export function ResultsGalleryView({
         <p className="banner" role="status">
           {note}
         </p>
-      ) : null}
-      {rangeEvidence.sample ? (
-        <HighlightRangeSampler
-          key={`${rangeEvidence.sample.key}:${rangeEvidence.sample.attempt}`}
-          src={rangeEvidence.sample.src}
-          seekSecs={rangeEvidence.sample.seekSecs}
-          rangeStartSec={rangeEvidence.sample.rangeStartSec}
-          rangeEndSec={rangeEvidence.sample.rangeEndSec}
-          onReady={(frameHashes) =>
-            rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
-          }
-          onFailed={() => rangeEvidence.skipSample(rangeEvidence.sample!.key)}
-        />
       ) : null}
       {capturePlayback?.src &&
       captureCard &&

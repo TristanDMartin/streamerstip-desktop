@@ -1,6 +1,5 @@
 import { ClipRangeControls, ClipRangeVideo } from "../components/ClipRangeVideo";
 import { ClipStillThumb } from "../components/ClipStillThumb";
-import { HighlightRangeSampler } from "../components/HighlightRangeSampler";
 import { CompositionCanvas } from "../components/CompositionCanvas";
 import { isHeavyLibraryPreviewSource, resolveClipPlayback } from "../lib/clipPlayback";
 import {
@@ -75,7 +74,6 @@ import {
 } from "../lib/library";
 import type { EncounterBounds, LibraryCatalog, LibraryFolder, LibraryItem, MediaAsset, Project } from "../types";
 import { alignLibraryItemsToProjectHighlights } from "../lib/highlightIdentity";
-import { useHighlightRangeEvidence } from "../lib/useHighlightRangeEvidence";
 import {
   homeHighlightCounts,
   homeHighlightCountsFromProject,
@@ -168,12 +166,6 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
 
   const folders = catalog.folders;
   const selectedFolder = folders.find((folder) => folder.id === filter) ?? null;
-  const rangeEvidence = useHighlightRangeEvidence(
-    project,
-    previewOrigin,
-    dataDir,
-    onRequestPreviewWindow,
-  );
   const items = useMemo(() => {
     const visible = visibleLibraryItems(catalog.items, catalog.memberships, filter);
     const matched = visible.filter((item) => {
@@ -196,12 +188,8 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
     if (!highlights || !project?.moments.length) {
       return contracted;
     }
-    return alignLibraryItemsToProjectHighlights(
-      contracted,
-      project,
-      rangeEvidence.evidence,
-    );
-  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter, project, rangeEvidence.evidence]);
+    return alignLibraryItemsToProjectHighlights(contracted, project);
+  }, [catalog.items, catalog.memberships, filter, query, sort, highlights, classificationFilter, project]);
   const clipGroups = useMemo(
     () => (highlights ? items.map((item) => ({
       key: item.id,
@@ -214,10 +202,10 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
   );
   const highlightCounts = useMemo(() => {
     if (project?.moments.length) {
-      return homeHighlightCountsFromProject(project, rangeEvidence.evidence);
+      return homeHighlightCountsFromProject(project);
     }
     return homeHighlightCounts(catalog.items);
-  }, [catalog.items, project, rangeEvidence.evidence]);
+  }, [catalog.items, project]);
 
   // Keep bulk selection and filtering over the full catalog. Only materialize
   // one page of variable-height cards and one explicitly requested decoder.
@@ -823,19 +811,6 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
           )}
         </div>
       </div>
-      {rangeEvidence.sample ? (
-        <HighlightRangeSampler
-          key={`${rangeEvidence.sample.key}:${rangeEvidence.sample.attempt}`}
-          src={rangeEvidence.sample.src}
-          seekSecs={rangeEvidence.sample.seekSecs}
-          rangeStartSec={rangeEvidence.sample.rangeStartSec}
-          rangeEndSec={rangeEvidence.sample.rangeEndSec}
-          onReady={(frameHashes) =>
-            rangeEvidence.rememberHashes(rangeEvidence.sample!.key, frameHashes)
-          }
-          onFailed={() => rangeEvidence.skipSample(rangeEvidence.sample!.key)}
-        />
-      ) : null}
     </section>
   );
 }

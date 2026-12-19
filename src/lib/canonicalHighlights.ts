@@ -55,6 +55,53 @@ export function readCanonicalHighlights(
   return { schemaVersion: CANONICAL_HIGHLIGHTS_SCHEMA_VERSION, groups };
 }
 
+export function libraryRowIdFromEngineMomentId(
+  candidateId: string,
+): string | null {
+  const id = candidateId.trim();
+  const rest = id.startsWith("enc_") ? id.slice(4) : id;
+  if (!rest.startsWith("job-")) {
+    return null;
+  }
+  const afterJob = rest.slice(4);
+  const splitAt = afterJob.indexOf("-");
+  if (splitAt < 8) {
+    return null;
+  }
+  const job = afterJob.slice(0, splitAt);
+  const row = afterJob.slice(splitAt + 1);
+  if (!row || !/^[0-9a-fA-F]+$/.test(job)) {
+    return null;
+  }
+  return row;
+}
+
+export function resolveCanonicalMomentId(
+  candidateId: string,
+  momentIds: Set<string>,
+): string | null {
+  const id = candidateId.trim();
+  if (!id) {
+    return null;
+  }
+  if (momentIds.has(id)) {
+    return id;
+  }
+  const prefixed = id.startsWith("enc_") ? id : `enc_${id}`;
+  if (momentIds.has(prefixed)) {
+    return prefixed;
+  }
+  const rowId = libraryRowIdFromEngineMomentId(id);
+  if (!rowId) {
+    return null;
+  }
+  if (momentIds.has(rowId)) {
+    return rowId;
+  }
+  const mapped = rowId.startsWith("enc_") ? rowId : `enc_${rowId}`;
+  return momentIds.has(mapped) ? mapped : null;
+}
+
 export function groupsFromPersistedCanonicalHighlights(
   project: Project,
   flags: {
@@ -128,11 +175,20 @@ function parseCanonicalGroup(
   momentIds: Set<string>,
   seen: Set<string>,
 ): CanonicalHighlightGroup | null {
-  const representativeId = group?.representativeId?.trim() ?? "";
-  const memberIds = Array.isArray(group?.memberIds)
+  const representativeId = resolveCanonicalMomentId(
+    group?.representativeId ?? "",
+    momentIds,
+  );
+  const rawMemberIds = Array.isArray(group?.memberIds)
     ? group.memberIds.map((id) => String(id).trim()).filter(Boolean)
     : [];
+  const memberIds = rawMemberIds
+    .map((id) => resolveCanonicalMomentId(id, momentIds))
+    .filter((id): id is string => Boolean(id));
   if (!representativeId || memberIds.length === 0) {
+    return null;
+  }
+  if (memberIds.length !== rawMemberIds.length) {
     return null;
   }
   if (!memberIds.includes(representativeId)) {

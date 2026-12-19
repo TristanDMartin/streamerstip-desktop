@@ -281,7 +281,12 @@ pub fn create_project(state: &AppState, name: &str) -> DesktopResult<Project> {
 pub fn open_project(state: &AppState, project_id: &str) -> DesktopResult<Project> {
     let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
-    if crate::runtime::repair_cancelled_media_import(&mut project) {
+    let mut dirty = crate::runtime::repair_cancelled_media_import(&mut project);
+    if crate::canonical::recover_canonical_highlights_from_project_media(&mut project, store.root())
+    {
+        dirty = true;
+    }
+    if dirty {
         store.save_project(&project, true)?;
     }
     Ok(project)
