@@ -30,7 +30,7 @@ struct Candidate {
 pub fn expected_engine_sha() -> String {
     parse_manifest_engine_sha(ENGINE_VERSION_JSON)
         .or_else(|| parse_expected_engine_sha(ENGINE_PIN_MD))
-        .unwrap_or_else(|| "23e1295f4a4ca3995d663518894213602c0ca1c1".into())
+        .unwrap_or_else(|| "53a626b4ba3461ef44570cec03492e1551424835".into())
 }
 
 pub fn parse_manifest_engine_sha(manifest: &str) -> Option<String> {
@@ -314,13 +314,15 @@ mod tests {
     #[test]
     fn engine_pin_markdown_first_sha_is_unified_candidate() {
         let parsed = parse_manifest_engine_sha(ENGINE_VERSION_JSON).unwrap();
-        assert_eq!(parsed, "23e1295f4a4ca3995d663518894213602c0ca1c1");
+        assert_eq!(parsed, "53a626b4ba3461ef44570cec03492e1551424835");
         assert_eq!(expected_engine_sha(), parsed);
         assert_eq!(
             parse_expected_engine_sha(ENGINE_PIN_MD).as_deref(),
             Some(parsed.as_str())
         );
         assert!(!parsed.starts_with("29340c3"));
+        assert_ne!(parsed, "8be1613db33c778090a5d34bd1a2316086b4a676");
+        assert_ne!(parsed, "23e1295f4a4ca3995d663518894213602c0ca1c1");
         assert_ne!(parsed, "fc63404b02ef572bdd672b74f0adc5ea71c2006d");
         assert!(ENGINE_PIN_MD.contains("5edfed96807c4230176f1137a7f286d5fef3020b"));
         assert!(ENGINE_PIN_MD.contains("9d0b6b6180882fc799edd2215e4610f3d6e129ca"));
@@ -485,6 +487,14 @@ mod tests {
         ));
         let pin = expected_engine_sha();
         assert!(engine_sha_matches(
+            "53a626b4ba3461ef44570cec03492e1551424835",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
+            "8be1613db33c778090a5d34bd1a2316086b4a676",
+            &pin
+        ));
+        assert!(!engine_sha_matches(
             "23e1295f4a4ca3995d663518894213602c0ca1c1",
             &pin
         ));
