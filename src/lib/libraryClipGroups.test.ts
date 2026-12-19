@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { groupLibraryClips, libraryClipFormats } from "./libraryClipGroups";
+import {
+  groupLibraryClips,
+  isLibraryClipFile,
+  libraryClipFormats,
+} from "./libraryClipGroups";
 import type { LibraryItem } from "../types";
 
 function item(partial: Partial<LibraryItem> & Pick<LibraryItem, "id" | "kind" | "title">): LibraryItem {
@@ -74,5 +78,14 @@ describe("library clip groups", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]?.vertical?.id).toBe("export:only-vertical");
     expect(libraryClipFormats(groups[0]!)).toEqual(["Vertical"]);
+  });
+
+  it("treats generated outputs as clip files", () => {
+    expect(isLibraryClipFile(item({ id: "export:v", kind: "export", title: "vertical.mp4" }))).toBe(
+      true,
+    );
+    expect(
+      isLibraryClipFile(item({ id: "original:1", kind: "original", title: "source.mp4" })),
+    ).toBe(false);
   });
 });

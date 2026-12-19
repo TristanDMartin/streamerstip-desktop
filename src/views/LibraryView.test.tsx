@@ -711,6 +711,18 @@ describe("LibraryView", () => {
     await waitFor(() =>
       expect(revealLibraryAsset).toHaveBeenCalledWith("/tmp/saved-vertical.mp4"),
     );
+    expect(screen.getByTestId("library-file-meta-export:saved-vertical").textContent).toMatch(
+      /Vertical/,
+    );
+    expect(screen.queryByText("/tmp/saved-vertical.mp4")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Play Saved clip" }));
+    expect(screen.getByTestId("library-file-preview-export:saved-vertical")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Clip playback" })).toBeTruthy();
+    expect(
+      screen
+        .getByTestId("library-file-preview-export:saved-vertical")
+        .querySelector(".clip-range-video .clip-range-controls"),
+    ).toBeNull();
   });
 
   it("offers Export when a generated file is missing", async () => {

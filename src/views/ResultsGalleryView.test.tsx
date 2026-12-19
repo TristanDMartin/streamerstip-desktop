@@ -272,8 +272,18 @@ describe("ResultsGalleryView", () => {
     }
     expect(screen.getByTestId("gallery-trim-labels").textContent).toMatch(/0:01/);
     expect(screen.getByTestId("gallery-trim-timeline")).toBeTruthy();
+    expect(screen.getByTestId("gallery-trim-start").getAttribute("max")).toBe("11000");
+    expect(screen.getByTestId("gallery-trim-end").getAttribute("min")).toBe("0");
     expect(screen.queryByText(/Start \(ms\)/)).toBeNull();
     expect(screen.queryByText(/\(ms\)/)).toBeNull();
+  });
+
+  it("opens Quick Edit from Swipe Review", () => {
+    renderGallery();
+    fireEvent.click(screen.getByTestId("gallery-mode-swipe"));
+    fireEvent.click(screen.getByTestId("gallery-swipe-edit"));
+    expect(screen.getByTestId("gallery-quick-edit")).toBeTruthy();
+    expect(screen.getByTestId("gallery-quick-edit-stage")).toBeTruthy();
   });
 
   it("opens Quick Edit for trim, captions, and webcam layouts", async () => {

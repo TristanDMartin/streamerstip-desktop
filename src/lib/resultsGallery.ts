@@ -47,6 +47,8 @@ export const GALLERY_PAGE_SIZE = 24;
 export const GALLERY_ACTIVE_PLAYER_CAP = 1;
 export const GALLERY_PREVIEW_CACHE_CAP = PREVIEW_WINDOW_CACHE_CAP;
 export const GALLERY_SWIPE_THRESHOLD_PX = 72;
+export const GALLERY_TRIM_MIN_SPAN_MS = 400;
+export const GALLERY_TRIM_STEP_MS = 100;
 
 export type GalleryQueue = "recommended" | "needs-review" | "passed";
 export type GalleryMode = "grid" | "swipe";
@@ -378,6 +380,21 @@ function finiteCamera(
     return fallback;
   }
   return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+export function galleryTrimWindow(input: {
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+}): { minMs: number; maxMs: number } {
+  const durationMs = Math.max(0, input.durationMs);
+  const startMs = Math.max(0, input.startMs);
+  const endMs = Math.max(startMs + GALLERY_TRIM_MIN_SPAN_MS, input.endMs);
+  const padMs = Math.max(GALLERY_TRIM_MIN_SPAN_MS, endMs - startMs);
+  return {
+    minMs: Math.max(0, startMs - padMs),
+    maxMs: durationMs > 0 ? Math.min(durationMs, endMs + padMs) : endMs + padMs,
+  };
 }
 
 export function defaultCardEdit(

@@ -2183,7 +2183,8 @@ textarea:focus,
   box-shadow: 0 0 0 1px rgba(0, 242, 254, 0.2);
 }
 
-.library-composition-preview {
+.library-composition-preview,
+.library-file-preview {
   position: relative;
   display: grid;
   gap: 8px;
@@ -4488,7 +4489,8 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
 }
 
 .results-gallery-preview .clip-range-controls,
-.library-composition-preview .clip-range-controls {
+.library-composition-preview .clip-range-controls,
+.library-file-preview .clip-range-controls {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas:
@@ -4497,17 +4499,20 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
 }
 
 .results-gallery-preview .clip-range-controls button,
-.library-composition-preview .clip-range-controls button {
+.library-composition-preview .clip-range-controls button,
+.library-file-preview .clip-range-controls button {
   grid-area: play;
 }
 
 .results-gallery-preview .clip-range-controls input[type="range"],
-.library-composition-preview .clip-range-controls input[type="range"] {
+.library-composition-preview .clip-range-controls input[type="range"],
+.library-file-preview .clip-range-controls input[type="range"] {
   grid-area: seek;
 }
 
 .results-gallery-preview .clip-range-controls span,
-.library-composition-preview .clip-range-controls span {
+.library-composition-preview .clip-range-controls span,
+.library-file-preview .clip-range-controls span {
   grid-area: clock;
   justify-self: end;
 }
@@ -4543,12 +4548,13 @@ html[data-resizing="1"] .new-project-progress-track .indeterminate {
 .results-gallery-trim {
   position: relative;
   display: grid;
-  gap: 4px;
+  gap: 0;
   padding: 8px 0;
 }
 
 .results-gallery-trim input[type="range"] {
   width: 100%;
+  margin: 0;
 }
 
 .results-gallery-editor {

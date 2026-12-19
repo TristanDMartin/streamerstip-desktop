@@ -111,3 +111,7 @@ export function libraryFileExists(
 ): boolean {
   return Boolean(item && !item.missing && item.sourcePath.trim());
 }
+
+export function isLibraryClipFile(item: LibraryItem): boolean {
+  return item.kind === "export" || item.kind === "generated" || item.kind === "clip";
+}

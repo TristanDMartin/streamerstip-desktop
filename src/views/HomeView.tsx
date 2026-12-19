@@ -451,7 +451,7 @@ function HomeRecentClips({
                 </li>
               );
             })
-          : libraryClips.map((clip, index) => {
+          : libraryClips.map((clip) => {
               const startMs = Math.round((clip.encounter?.startSec ?? 0) * 1000);
               const layout: AssemblyLayout = defaultGalleryComposition(null);
               return (
@@ -467,7 +467,7 @@ function HomeRecentClips({
                         sharedStillPath={sharedStill}
                         layout={layout}
                         cacheKey={`home-library:${clip.id}`}
-                        capture={index === 0}
+                        capture={false}
                         testId={`home-clip-thumb-${clip.id}`}
                       />
                     </span>

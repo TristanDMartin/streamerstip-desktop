@@ -31,6 +31,7 @@ import {
 import {
   GALLERY_ACTIVE_PLAYER_CAP,
   GALLERY_PAGE_SIZE,
+  GALLERY_TRIM_STEP_MS,
   applyGalleryDecision,
   applyGalleryWebcamLayout,
   boundGalleryPreviewCache,
@@ -44,6 +45,7 @@ import {
   galleryEditGeometry,
   galleryExportLayout,
   galleryNeedsWebcamSelection,
+  galleryTrimWindow,
   libraryDecisionForGallery,
   sanitizeGalleryCardEdit,
   lookupGalleryPreviewWindow,
@@ -649,7 +651,7 @@ export function ResultsGalleryView({
       <span hidden data-testid="gallery-player-bound">
         {`${cards.filter((card) => card.decision === "approved").length} approved`}
       </span>
-      {state.mode === "swipe" ? (
+      {state.mode === "swipe" && !editingCard ? (
         <div
           className="results-gallery-swipe panel"
           data-testid="gallery-swipe"
@@ -700,6 +702,20 @@ export function ResultsGalleryView({
                   onClick={() => void undoLast()}
                 >
                   Undo
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  data-testid="gallery-swipe-edit"
+                  onClick={() => {
+                    setEditingId(swipeCard.momentId);
+                    setActiveMomentId(swipeCard.momentId);
+                    setLiveEdit(swipeCard.edit);
+                    setUndoEdits([]);
+                    setRedoEdits([]);
+                  }}
+                >
+                  Edit
                 </button>
                 <button
                   type="button"
@@ -755,7 +771,17 @@ export function ResultsGalleryView({
           ) : null}
           <GalleryQuickEdit
             edit={liveEdit ?? editingCard.edit}
-            durationMs={mediaDurationMs}
+            trimWindow={galleryTrimWindow({
+              startMs: Math.min(
+                editingCard.startMs,
+                (liveEdit ?? editingCard.edit).startMs,
+              ),
+              endMs: Math.max(
+                editingCard.endMs,
+                (liveEdit ?? editingCard.edit).endMs,
+              ),
+              durationMs: mediaDurationMs,
+            })}
             recordingCrop={media?.webcamGeometry?.crop ?? ""}
             aspect={aspect}
             onAspect={setAspect}
@@ -1174,7 +1200,7 @@ function GalleryClock({
 
 function GalleryQuickEdit({
   edit,
-  durationMs,
+  trimWindow,
   recordingCrop,
   aspect,
   onAspect,
@@ -1188,7 +1214,7 @@ function GalleryQuickEdit({
   onExport,
 }: {
   edit: GalleryCardEdit;
-  durationMs: number;
+  trimWindow: { minMs: number; maxMs: number };
   recordingCrop: string;
   aspect: GalleryAspect;
   onAspect: (aspect: GalleryAspect) => void;
@@ -1228,26 +1254,38 @@ function GalleryQuickEdit({
       <div className="results-gallery-trim" data-testid="gallery-trim-timeline">
         <input
           type="range"
-          min={0}
-          max={Math.max(durationMs, edit.endMs)}
-          step={100}
+          min={trimWindow.minMs}
+          max={trimWindow.maxMs}
+          step={GALLERY_TRIM_STEP_MS}
           aria-label="Clip start"
           data-testid="gallery-trim-start"
           value={edit.startMs}
           onChange={(event) =>
-            onChange({ ...edit, startMs: Number(event.target.value) })
+            onChange({
+              ...edit,
+              startMs: Math.min(
+                Number(event.target.value),
+                edit.endMs - GALLERY_TRIM_STEP_MS,
+              ),
+            })
           }
         />
         <input
           type="range"
-          min={0}
-          max={Math.max(durationMs, edit.endMs)}
-          step={100}
+          min={trimWindow.minMs}
+          max={trimWindow.maxMs}
+          step={GALLERY_TRIM_STEP_MS}
           aria-label="Clip end"
           data-testid="gallery-trim-end"
           value={edit.endMs}
           onChange={(event) =>
-            onChange({ ...edit, endMs: Number(event.target.value) })
+            onChange({
+              ...edit,
+              endMs: Math.max(
+                Number(event.target.value),
+                edit.startMs + GALLERY_TRIM_STEP_MS,
+              ),
+            })
           }
         />
       </div>

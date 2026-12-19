@@ -20,6 +20,7 @@ import {
   galleryCaptionFrame,
   galleryCardsFromProject,
   galleryExportLayout,
+  galleryTrimWindow,
   libraryDecisionForGallery,
   libraryItemIdForMoment,
   lookupGalleryPreviewCache,
@@ -688,6 +689,23 @@ describe("results gallery quick edit and export plan", () => {
     );
     expect(galleryBatchExportIds(cards, ["enc_b"])).toEqual(["enc_b"]);
     expect(galleryBatchExportIds(cards, [])).toEqual(["enc_a"]);
+  });
+
+  it("keeps Quick Edit trim inside a compact window around the clip", () => {
+    expect(
+      galleryTrimWindow({
+        startMs: 12_000,
+        endMs: 18_000,
+        durationMs: 1_800_000,
+      }),
+    ).toEqual({ minMs: 6_000, maxMs: 24_000 });
+    expect(
+      galleryTrimWindow({
+        startMs: 1_000,
+        endMs: 6_000,
+        durationMs: 120_000,
+      }),
+    ).toEqual({ minMs: 0, maxMs: 11_000 });
   });
 
   it("keeps Floating Webcam selected when webcam extraction is uncertain", () => {

@@ -49,9 +49,11 @@ import {
 } from "../lib/resultsGallery";
 import {
   groupLibraryClips,
+  isLibraryClipFile,
   libraryClipFormats,
   libraryFileExists,
 } from "../lib/libraryClipGroups";
+import { defaultAssemblyLayout } from "../lib/exportCompositionSpec";
 import type { FloatingCameraControls } from "../lib/floatingWebcamInteraction";
 import {
   ASPECT_FILTERS,
@@ -259,7 +261,15 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
         item.encounter &&
         !capturedIds.includes(item.id) &&
         !uniqueClipStillPath(item.thumbnailPath, sharedStillPath),
-    ) ?? null;
+    ) ??
+    pageItems.find(
+      (item) =>
+        isLibraryClipFile(item) &&
+        !item.missing &&
+        !item.thumbnailPath &&
+        !capturedIds.includes(item.id),
+    ) ??
+    null;
   const captureMedia =
     projectMedia.find((media) => media.originalPath === captureItem?.sourcePath) ??
     (captureItem ? mediaFromLibraryItem(captureItem) : null);
@@ -280,7 +290,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
 
   useEffect(() => {
     if (
-      !captureItem ||
+      !captureItem?.encounter ||
       !captureMedia ||
       !onRequestPreviewWindow ||
       !capturePlayback?.needsPreviewWindow
@@ -519,7 +529,7 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
         <h1>{highlights ? "AI Highlights" : initialFilter === "recordings" ? "Recordings" : "Media Library"}</h1>
         {!highlights && (
           <p className="lede">
-            Browse recordings and exports on this PC. Original files stay where they are.
+            Browse recordings, saved clips, and finished exports on this PC. Original files stay where they are.
           </p>
         )}
         {highlightCounts.uniqueMoments > 0 ? (
@@ -709,6 +719,21 @@ export function LibraryView({ projectId, project = null, projectMedia = [], prev
                   onOpenEditor={
                     item.encounter && onOpenHighlight
                       ? (version) => run(() => onOpenHighlight(item.id, version))
+                      : isLibraryClipFile(item) && onOpenHighlight
+                        ? (() => {
+                            const parentId =
+                              catalog.items.find((row) => {
+                                if (!row.encounter) {
+                                  return false;
+                                }
+                                const parent = item.encounterId?.trim() ?? "";
+                                return Boolean(parent) && row.encounter.id === parent;
+                              })?.id ?? null;
+                            return parentId
+                              ? (version: string | null) =>
+                                  run(() => onOpenHighlight(parentId, version))
+                              : undefined;
+                          })()
                       : !item.encounter && item.projectId && onOpenProject
                         ? async () => {
                             onOpenProject(item.projectId!);
@@ -1168,6 +1193,25 @@ function LibraryCard({
     pathWithinDataDir(dataDir, cardPlayback.sourcePath)
       ? videoPlaybackSrc(previewOrigin, cardPlayback.sourcePath)
       : "";
+  const fileCaptureSrc =
+    !encounter &&
+    canPreview &&
+    pathWithinDataDir(dataDir, item.sourcePath)
+      ? videoPlaybackSrc(previewOrigin, item.sourcePath)
+      : "";
+  const clipFile = isLibraryClipFile(item);
+  const fileLayout = defaultAssemblyLayout({
+    layout: portrait ? "gameplay" : "full",
+    facecam: "",
+  });
+  const fileFormats = libraryClipFormats({
+    key: item.id,
+    item,
+    horizontal:
+      clipGroup?.horizontal ?? (item.aspect === "horizontal" ? item : null),
+    vertical: clipGroup?.vertical ?? (item.aspect === "vertical" ? item : null),
+    extras: [],
+  });
   const versions = encounter?.editorial?.versions ?? [];
   const playback = resolveClipPlayback(item, {
     versionId: versionId || null,
@@ -1246,16 +1290,39 @@ function LibraryCard({
               onReady={() => onThumbReady?.()}
               testId={`library-thumb-${item.id}`}
             />
+          ) : clipFile ? (
+            <ClipStillThumb
+              stillPath={item.thumbnailPath ?? null}
+              captureSrc={item.thumbnailPath ? "" : fileCaptureSrc}
+              seekSecs={gallerySeekCandidatesSec(range.startSec, range.endSec)}
+              rangeStartSec={range.startSec}
+              rangeEndSec={range.endSec}
+              layout={fileLayout}
+              aspect={portrait ? "vertical" : "horizontal"}
+              cacheKey={galleryThumbnailCacheKey({
+                projectId: item.projectId ?? "library",
+                momentId: item.id,
+                aspect: portrait ? "vertical" : "horizontal",
+                startMs: Math.round(range.startSec * 1000),
+                endMs: Math.round(range.endSec * 1000),
+                layout: fileLayout.layout,
+              })}
+              capture={Boolean(captureEnabled && !item.thumbnailPath)}
+              onReady={() => onThumbReady?.()}
+              testId={`library-thumb-${item.id}`}
+            />
           ) : item.thumbnailPath ? (
             <img loading="lazy" decoding="async" src={convertFileSrc(item.thumbnailPath)} alt="" />
           ) : null}
-          <span>Play</span>
+          {encounter ? <span>Play</span> : null}
         </button>
       ) : canPreview ? (
         <div
-          className={encounter ? "library-composition-preview" : undefined}
+          className={
+            encounter ? "library-composition-preview" : "library-file-preview"
+          }
           data-testid={
-            encounter ? `library-composition-${item.id}` : undefined
+            encounter ? `library-composition-${item.id}` : `library-file-preview-${item.id}`
           }
           data-composition-tick={compositionTick}
         >
@@ -1275,7 +1342,7 @@ function LibraryCard({
             src={previewSrc}
             poster={item.thumbnailPath ? convertFileSrc(item.thumbnailPath) : undefined}
             muted
-            hideControls={Boolean(encounter)}
+            hideControls
             range={range}
             width={item.width ?? undefined}
             height={item.height ?? undefined}
@@ -1289,9 +1356,7 @@ function LibraryCard({
               onFloatingCameraChange={applyLibraryWebcam}
             />
           ) : null}
-          {encounter ? (
-            <ClipRangeControls videoRef={video} range={range} />
-          ) : null}
+          <ClipRangeControls videoRef={video} range={range} />
         </div>
       ) : heavySource && !item.missing ? (
         <div className="library-preview" style={{ aspectRatio }} data-testid="library-heavy-offline">
@@ -1311,6 +1376,12 @@ function LibraryCard({
           </span>
         ) : null}
       </div>
+      {clipFile ? (
+        <p data-testid={`library-file-meta-${item.id}`}>
+          {formatDuration(item.durationMs ?? playback.durationSec * 1000)}
+          {fileFormats.length ? ` · ${fileFormats.join(" · ")}` : ""}
+        </p>
+      ) : null}
       {encounter && !showEvidence && (
         <div onClick={(event) => event.stopPropagation()} data-testid={`library-clip-${item.id}`}>
           <p>
@@ -1560,7 +1631,7 @@ function LibraryCard({
             data-testid="library-open-in-editor"
             onClick={() => void onOpenEditor(null)}
           >
-            Open in editor
+            {clipFile ? "Edit again" : "Open in editor"}
           </button>
         </div>
       )}
@@ -1571,15 +1642,21 @@ function LibraryCard({
       ) : null}
       {showEvidence || !encounter ? (
       <>
+      {clipFile ? null : (
       <p className="notice library-path" title={item.sourcePath}>
         {item.sourcePath}
       </p>
+      )}
       <p className="notice">
+        {clipFile ? formatWhen(item.createdAt) : (
+          <>
         {sizeLabel}
         {" · "}
         <span data-testid="library-clip-duration">{formatDuration(playback.durationSec * 1000)}</span>
         {playback.isSourceView ? " · source recording" : ""}
         {` · ${formatWhen(item.createdAt)}`}
+          </>
+        )}
       </p>
       <div className="library-card-actions">
         <button
