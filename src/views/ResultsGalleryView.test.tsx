@@ -475,26 +475,23 @@ describe("ResultsGalleryView", () => {
     );
   });
 
-  it("previews and exports Gameplay Only when webcam geometry is missing", async () => {
+  it("asks for the webcam instead of center-cropping when geometry is missing", async () => {
     const project = galleryProject();
     project.media[0]!.webcamGeometry = null;
     renderGallery(project);
     fireEvent.click(screen.getByTestId("gallery-play-enc_rec"));
-    expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(
-      "gameplay",
+    expect(screen.getByTestId("gallery-active-preview").getAttribute("data-layout")).toBe(
+      "source",
     );
-    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Gameplay Only");
+    expect(screen.getByTestId("gallery-layout-enc_rec").textContent).toBe("Floating Webcam");
+    expect(screen.getByTestId("gallery-webcam-needed").textContent).toMatch(/Select the webcam/);
+    expect(screen.queryByTestId("editor-vertical-preview")).toBeNull();
     fireEvent.click(screen.getByTestId("gallery-export-enc_rec"));
     fireEvent.click(screen.getByTestId("gallery-export-confirm-go"));
     await waitFor(() => {
-      expect(exportScannerEncounter).toHaveBeenCalledWith(
-        expect.objectContaining({
-          itemId: "encounter:rec",
-          orientation: "vertical",
-          layout: "gameplay",
-        }),
-      );
+      expect(screen.getAllByText(/Select the webcam/).length).toBeGreaterThan(0);
     });
+    expect(exportScannerEncounter).not.toHaveBeenCalled();
   });
 
   it("does not preview a persisted Horizontal Full layout as a vertical clip", () => {

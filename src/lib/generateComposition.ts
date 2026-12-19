@@ -82,7 +82,8 @@ export function recommendedGenerateLayout(input: {
   if (input.orientation === "horizontal") {
     return "horizontal-full";
   }
-  return input.hasReliableWebcam ? "floating-webcam" : "gameplay-only";
+  void input.hasReliableWebcam;
+  return "floating-webcam";
 }
 
 export function hasReliableWebcamGeometry(input: {
@@ -104,10 +105,6 @@ export function resolvePortraitLayout(input: {
   facecam?: string | null;
   geometry?: Pick<WebcamGeometry, "crop" | "confidence" | "source"> | null;
 }): PortraitLayout {
-  const crop = reliableWebcamCrop({
-    crop: input.facecam,
-    geometry: input.geometry,
-  });
   const requested = canonicalScannerLayout(input.requested ?? "");
   if (requested === "gameplay") {
     return "gameplay";
@@ -115,10 +112,7 @@ export function resolvePortraitLayout(input: {
   if (requested === "balanced") {
     return "balanced";
   }
-  if (requested === "floating") {
-    return "floating";
-  }
-  return crop ? "floating" : "gameplay";
+  return "floating";
 }
 
 /** Vertical Export must not keep Horizontal Full / Fit as the portrait layout. */
@@ -168,14 +162,17 @@ export function recommendedGenerateLayoutForDetection(input: {
     return { layout: "floating-webcam", fallbackNotice: null };
   }
   if (input.detection === "none") {
-    return { layout: "gameplay-only", fallbackNotice: null };
+    return {
+      layout: "floating-webcam",
+      fallbackNotice: "No webcam was confirmed. Choose Gameplay Only only if you want that layout.",
+    };
   }
   return {
-    layout: "gameplay-only",
+    layout: "floating-webcam",
     fallbackNotice:
       input.detection === "unavailable"
-        ? "Detection unavailable. Gameplay Only is a fallback; webcam was not ruled out."
-        : "Detection uncertain. Gameplay Only is a fallback; webcam was not ruled out.",
+        ? "Detection unavailable. Select the webcam, or choose Gameplay Only."
+        : "Detection uncertain. Select the webcam, or choose Gameplay Only.",
   };
 }
 

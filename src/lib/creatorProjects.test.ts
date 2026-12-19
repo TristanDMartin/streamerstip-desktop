@@ -160,6 +160,21 @@ describe("creator projects", () => {
         ],
       ),
     ).toBe("Door slam");
+    expect(
+      libraryCreatorTitle({
+        ...encounter("fight-c", "recommended", 69),
+        title: "Unexpected visual beat",
+        encounter: {
+          id: "fight-c",
+          startSec: 69,
+          endSec: 77.5,
+          outcome: "recommended",
+          reason: "Saved",
+          title: "Fight ending in an achievement banner",
+          description: "The banner stays up",
+        },
+      }),
+    ).toBe("Fight ending in an achievement banner");
   });
 
   it("counts Home highlights from the same gallery cards as Highlights", () => {

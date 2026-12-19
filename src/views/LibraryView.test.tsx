@@ -196,7 +196,7 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
       itemId: "encounter:fixture",
       orientation: "vertical",
-      layout: "gameplay",
+      layout: "floating",
       region: "",
       captions: true,
       version: "quick",
@@ -210,7 +210,7 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenLastCalledWith({
       itemId: "encounter:fixture",
       orientation: "vertical",
-      layout: "gameplay",
+      layout: "floating",
       region: "",
       captions: true,
       version: "quick",
@@ -253,7 +253,7 @@ describe("LibraryView", () => {
     await waitFor(() => expect(exportScannerEncounter).toHaveBeenCalledWith({
       itemId: "encounter:fixture",
       orientation: "vertical",
-      layout: "gameplay",
+      layout: "floating",
       region: "",
       captions: true,
       version: null,

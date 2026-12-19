@@ -108,7 +108,7 @@ export function libraryCreatorTitle(
     return item.title;
   }
   return creatorClipTitle({
-    title: encounterItem.title,
+    title: encounter.title || encounterItem.title,
     description: encounter.description,
     explanation: encounter.reason,
     startMs: Math.round(encounter.startSec * 1000),

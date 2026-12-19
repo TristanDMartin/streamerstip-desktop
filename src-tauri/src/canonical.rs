@@ -355,12 +355,7 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
         } else {
             "Recommended".into()
         };
-        let quote = row
-            .title
-            .clone()
-            .filter(|text| !text.trim().is_empty())
-            .or_else(|| row.why_worth_clipping.clone())
-            .unwrap_or_else(|| row.reason.clone());
+        let quote = creator_moment_title(row);
         let explanation = row
             .description
             .clone()
@@ -390,6 +385,33 @@ pub fn moments_from_encounters(media_id: &str, rows: &[ScannerEncounter]) -> Vec
         });
     }
     moments
+}
+
+fn creator_moment_title(row: &ScannerEncounter) -> String {
+    let candidates = [
+        row.title.clone(),
+        row.description.clone(),
+        row.why_worth_clipping.clone(),
+        Some(row.reason.clone()),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        let text = candidate.trim();
+        if text.is_empty() || is_internal_moment_title(text) {
+            continue;
+        }
+        return text.to_string();
+    }
+    row.reason.clone()
+}
+
+fn is_internal_moment_title(text: &str) -> bool {
+    let value = text.trim().to_ascii_lowercase();
+    value == "unexpected visual beat"
+        || value == "visual beat under review"
+        || value == "speech moment under review"
+        || value.contains("eligible without speech")
+        || value.contains("significant visual change")
+        || value.starts_with("encounter at ")
 }
 
 pub fn desktop_moment_id(library_row_id: &str) -> String {
@@ -974,6 +996,15 @@ mod tests {
         assert_eq!(moments[0].category, "Recommended");
         assert_eq!(moments[1].category, "Needs Review");
         assert!(moments.iter().all(|moment| moment.moment_id.starts_with("enc_")));
+    }
+
+    #[test]
+    fn needs_review_moment_uses_evidence_title_instead_of_generic_label() {
+        let mut row = encounter("review", "needs-review", 4.5, 11.5, None);
+        row.title = Some("Speech moment under review".into());
+        row.description = Some("Rooftop traversal before the fight".into());
+        let moments = moments_from_encounters("media_1", &[row]);
+        assert_eq!(moments[0].quote, "Rooftop traversal before the fight");
     }
 
     #[test]

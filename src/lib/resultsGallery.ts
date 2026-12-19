@@ -18,7 +18,6 @@ import {
 import { defaultAssemblyLayout } from "./exportCompositionSpec";
 import {
   canonicalScannerLayout,
-  recommendedGenerateLayout,
   resolvePortraitLayout,
 } from "./generateComposition";
 import {
@@ -64,6 +63,7 @@ export interface GalleryCardEdit {
   captionsEnabled: boolean;
   captionStyle?: GalleryCaptionStyle;
   layout: AssemblyLayout["layout"];
+  layoutChoice?: "creator";
   facecam: string;
   facecamSource?: "manual" | "stored";
   cameraSize?: number;
@@ -279,17 +279,13 @@ export function defaultGalleryComposition(media: MediaAsset | null): AssemblyLay
       crop: media?.webcamGeometry?.crop,
       geometry: media?.webcamGeometry,
     }) ?? "";
-  const layoutId = recommendedGenerateLayout({
-    hasReliableWebcam: Boolean(storedCrop),
-    orientation: "vertical",
-  });
   const shape = media?.webcamGeometry?.shape === "rectangular"
     ? "rectangular"
     : "circular";
   return defaultAssemblyLayout({
-    layout: layoutId === "floating-webcam" ? "floating" : "gameplay",
+    layout: "floating",
     facecam: storedCrop,
-    gameplay: layoutId === "gameplay-only" ? "0,0,100,100" : "",
+    gameplay: "",
     cameraShape: shape,
   });
 }
@@ -354,14 +350,19 @@ export function sanitizeGalleryCardEdit(
       geometry,
     }) ?? "";
   const requested = canonicalScannerLayout(edit.layout);
-  const layout =
-    requested === "floating" || requested === "balanced" || requested === "gameplay"
-      ? requested
-      : resolvePortraitLayout({
-          requested: edit.layout,
-          facecam: edit.facecam,
-          geometry,
-        });
+  const creatorChoseGameplay =
+    requested === "gameplay" && edit.layoutChoice === "creator";
+  const layout = creatorChoseGameplay
+    ? "gameplay"
+    : requested === "balanced"
+      ? "balanced"
+      : requested === "floating" || requested === "gameplay"
+        ? "floating"
+        : resolvePortraitLayout({
+            requested: edit.layout,
+            facecam: edit.facecam,
+            geometry,
+          });
   const defaults = defaultGalleryComposition(media);
   return {
     ...edit,
@@ -419,6 +420,7 @@ export function defaultCardEdit(
     captionsEnabled: true,
     captionStyle: "dynamic",
     layout: composition.layout,
+    layoutChoice: undefined,
     facecam: composition.facecam,
     facecamSource: "stored",
     cameraSize: composition.cameraSize,
@@ -426,6 +428,33 @@ export function defaultCardEdit(
     cameraY: composition.cameraY,
     placementMode: composition.placementMode,
     gameplayFraming: "center",
+  };
+}
+
+export function pruneGalleryDecisions(
+  state: GalleryPersistedState,
+  moments: Array<Pick<Moment, "momentId" | "category">>,
+): GalleryPersistedState {
+  const recommended = new Set(
+    moments
+      .filter((moment) => moment.category === "Recommended")
+      .map((moment) => moment.momentId),
+  );
+  const known = new Set(moments.map((moment) => moment.momentId));
+  const decisions: Record<string, GalleryDecision> = {};
+  for (const [momentId, decision] of Object.entries(state.decisions)) {
+    if (!known.has(momentId)) {
+      continue;
+    }
+    if (decision === "approved" && !recommended.has(momentId)) {
+      continue;
+    }
+    decisions[momentId] = decision;
+  }
+  return {
+    ...state,
+    decisions,
+    undoStack: state.undoStack.filter((entry) => known.has(entry.momentId)),
   };
 }
 
@@ -586,6 +615,8 @@ export function galleryCardsFromProject(
       mediaId: moment.mediaId,
       title: creatorClipTitle({
         quote: moment.quote,
+        title: moment.quote,
+        description: moment.explanation,
         explanation: moment.explanation,
         transcript: transcriptForWindow(
           project.transcript?.segments ?? [],
@@ -733,7 +764,8 @@ export function applyGalleryWebcamLayout(
   const sanitized = sanitizeGalleryCardEdit(
     {
       ...edit,
-      layout: requested === "full" ? "gameplay" : requested,
+      layout: requested === "full" ? "floating" : requested,
+      layoutChoice: "creator",
       facecam: applied.settings.facecam || edit.facecam || recordingCrop,
     },
     null,
@@ -743,8 +775,7 @@ export function applyGalleryWebcamLayout(
     note: applied.note,
     canPreview:
       applied.canGenerate ||
-      sanitized.layout === "gameplay" ||
-      nextLayout === "gameplay",
+      sanitized.layout === "gameplay",
   };
 }
 

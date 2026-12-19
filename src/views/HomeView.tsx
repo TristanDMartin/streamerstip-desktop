@@ -30,6 +30,7 @@ import {
   defaultGalleryComposition,
   galleryAssemblyLayout,
   galleryCardsFromProject,
+  pruneGalleryDecisions,
   readGalleryState,
   resolveGalleryPlayback,
 } from "../lib/resultsGallery";
@@ -116,7 +117,10 @@ export function HomeView({
   const galleryCards = useMemo(
     () =>
       project && project.moments.length > 0
-        ? galleryCardsFromProject(project, readGalleryState(project.projectId))
+        ? galleryCardsFromProject(
+            project,
+            pruneGalleryDecisions(readGalleryState(project.projectId), project.moments),
+          )
         : [],
     [project],
   );
@@ -472,7 +476,7 @@ function HomeRecentClips({
                     </span>
                     <strong>
                       {creatorClipTitle({
-                        title: clip.title,
+                        title: clip.encounter?.title || clip.title,
                         description: clip.encounter?.description,
                         explanation: clip.encounter?.reason,
                         startMs,

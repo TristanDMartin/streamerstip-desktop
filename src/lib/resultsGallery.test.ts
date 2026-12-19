@@ -27,7 +27,9 @@ import {
   momentGalleryQueue,
   paginateGalleryCards,
   persistGalleryEdit,
+  pruneGalleryDecisions,
   readGalleryState,
+  sanitizeGalleryCardEdit,
   resolveGalleryPlayback,
   shouldAutoOpenResultsGallery,
   swipeDecisionFromDelta,
@@ -183,6 +185,45 @@ describe("results gallery queues", () => {
     expect(cards[0]?.title).toBe("Clip at 2:44");
   });
 
+  it("uses an evidence title for Needs Review instead of a generic review label", () => {
+    const cards = galleryCardsFromProject(
+      project([
+        moment({
+          momentId: "enc_review",
+          category: "Needs Review",
+          quote: "Speech moment under review",
+          explanation: "Rooftop traversal before the fight",
+          startMs: 4500,
+          endMs: 11500,
+        }),
+      ]),
+      readGalleryState("proj_gallery", memoryStorage()),
+    );
+    expect(cards[0]?.title).toBe("Rooftop traversal before the fight");
+  });
+
+  it("drops an approval for a moment that is no longer recommended", () => {
+    const pruned = pruneGalleryDecisions(
+      {
+        decisions: {
+          enc_old: "approved",
+          enc_keep: "approved",
+          enc_pass: "passed",
+        },
+        undoStack: [{ momentId: "enc_old", previous: null }],
+        edits: {},
+        mode: "grid",
+        queue: "recommended",
+      },
+      [
+        moment({ momentId: "enc_keep", category: "Recommended" }),
+        moment({ momentId: "enc_review", category: "Needs Review" }),
+      ],
+    );
+    expect(pruned.decisions).toEqual({ enc_keep: "approved" });
+    expect(pruned.undoStack).toEqual([]);
+  });
+
   it("uses in-range transcript when the saved title is eligibility text", () => {
     const saved = project([
       moment({
@@ -248,12 +289,20 @@ describe("results gallery composition and playback bounds", () => {
     expect(composition.cameraShape).toBe("circular");
   });
 
-  it("falls back to Gameplay Only when webcam geometry is missing", () => {
+  it("keeps Floating Webcam when webcam geometry is missing", () => {
     const composition = defaultGalleryComposition(media({ webcamGeometry: null }));
-    expect(composition.layout).toBe("gameplay");
+    expect(composition.layout).toBe("floating");
+    expect(composition.facecam).toBe("");
+    const edit = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media({ webcamGeometry: null }),
+    );
+    expect(galleryAssemblyLayout(edit, media({ webcamGeometry: null }), "vertical").layout).toBe(
+      "floating",
+    );
   });
 
-  it("falls back to Gameplay Only when stored webcam confidence is unreliable", () => {
+  it("keeps Floating Webcam when stored webcam confidence is unreliable", () => {
     const composition = defaultGalleryComposition(
       media({
         webcamGeometry: {
@@ -265,7 +314,26 @@ describe("results gallery composition and playback bounds", () => {
         },
       }),
     );
-    expect(composition.layout).toBe("gameplay");
+    expect(composition.layout).toBe("floating");
+    expect(composition.facecam).toBe("");
+  });
+
+  it("uses Gameplay Only only after the creator selects it", () => {
+    const start = defaultCardEdit(
+      moment({ momentId: "enc_a", category: "Recommended" }),
+      media({ webcamGeometry: null }),
+    );
+    const silent = sanitizeGalleryCardEdit(
+      { ...start, layout: "gameplay" },
+      media({ webcamGeometry: null }),
+    );
+    expect(silent.layout).toBe("floating");
+    const chosen = applyGalleryWebcamLayout(start, "gameplay", "");
+    expect(chosen.edit.layout).toBe("gameplay");
+    expect(chosen.edit.layoutChoice).toBe("creator");
+    expect(
+      galleryAssemblyLayout(chosen.edit, media({ webcamGeometry: null }), "vertical").layout,
+    ).toBe("gameplay");
   });
 
   it("applies captions from existing sourceWords", () => {
@@ -646,7 +714,7 @@ describe("results gallery quick edit and export plan", () => {
     expect(galleryExportLayout("full", "vertical", "78,8,18,24", media().webcamGeometry)).toBe(
       "floating",
     );
-    expect(galleryExportLayout("full", "vertical", "", null)).toBe("gameplay");
+    expect(galleryExportLayout("full", "vertical", "", null)).toBe("floating");
     expect(
       galleryExportLayout("full", "vertical", "78,8,18,24", {
         crop: "78,8,18,24",
@@ -655,7 +723,7 @@ describe("results gallery quick edit and export plan", () => {
         confidence: "low",
         source: "detected",
       }),
-    ).toBe("gameplay");
+    ).toBe("floating");
     const persisted = galleryCardsFromProject(
       project([moment({ momentId: "enc_a", category: "Recommended" })]),
       persistGalleryEdit(

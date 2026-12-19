@@ -44,7 +44,7 @@ const ELIGIBILITY_TITLE =
   /eligible without speech|significant visual change|speech alone does not|available observations do not|observation did not|built-in hud|corroborated typed evidence|typed evidence for another category|^encounter at\s+\d/i;
 
 const INTERNAL_CLASSIFICATION_TITLE =
-  /^(unexpected visual beat|visual beat under review)$/i;
+  /^(unexpected visual beat|visual beat under review|speech moment under review)$/i;
 
 export function isCreatorClipTitle(text: string | null | undefined): boolean {
   const value = text?.trim() ?? "";

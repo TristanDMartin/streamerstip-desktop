@@ -57,6 +57,7 @@ import {
   nextUndecidedCard,
   paginateGalleryCards,
   persistGalleryEdit,
+  pruneGalleryDecisions,
   readGalleryState,
   resolveGalleryPlayback,
   swipeDecisionFromDelta,
@@ -112,7 +113,7 @@ export function ResultsGalleryView({
   onExportAssembly,
 }: ResultsGalleryViewProps) {
   const [state, setState] = useState<GalleryPersistedState>(() =>
-    readGalleryState(project.projectId),
+    pruneGalleryDecisions(readGalleryState(project.projectId), project.moments),
   );
   const [page, setPage] = useState(0);
   const [activeMomentId, setActiveMomentId] = useState<string | null>(null);
@@ -136,14 +137,19 @@ export function ResultsGalleryView({
   const videoRef = useRef<HTMLVideoElement | null>(null) as MutableRefObject<HTMLVideoElement | null>;
 
   useEffect(() => {
-    setState(readGalleryState(project.projectId));
+    const stored = readGalleryState(project.projectId);
+    const pruned = pruneGalleryDecisions(stored, project.moments);
+    if (JSON.stringify(pruned.decisions) !== JSON.stringify(stored.decisions)) {
+      writeGalleryState(project.projectId, pruned);
+    }
+    setState(pruned);
     setPage(0);
     setActiveMomentId(null);
     setSelectedIds([]);
     setEditingId(null);
     setLiveEdit(null);
     setExportConfirmIds(null);
-  }, [project.projectId]);
+  }, [project.moments, project.projectId]);
 
   const persist = (next: GalleryPersistedState) => {
     setState(next);
@@ -263,7 +269,8 @@ export function ResultsGalleryView({
           captionsEnabled: previewEdit.captionsEnabled,
         })
       : null;
-  const needsWebcam = galleryNeedsWebcamSelection(previewEdit, media);
+  const needsWebcam =
+    aspect === "vertical" && galleryNeedsWebcamSelection(previewEdit, media);
   const recommendedCards = cards.filter(
     (card) => card.queue === "recommended" && card.decision !== "passed",
   );
@@ -579,6 +586,13 @@ export function ResultsGalleryView({
         const edit =
           liveEdit && card.momentId === editingId ? liveEdit : card.edit;
         const layout = galleryAssemblyLayout(edit, media, orientation);
+        if (
+          orientation === "vertical" &&
+          galleryNeedsWebcamSelection(edit, media)
+        ) {
+          setNote(WEBCAM_SELECT_PROMPT);
+          return;
+        }
         if (card.libraryItemId) {
           await exportScannerEncounter({
             itemId: card.libraryItemId,
@@ -767,6 +781,7 @@ export function ResultsGalleryView({
                 onTime={setPlayheadMs}
                 interactiveFloating={canDragWebcam}
                 onFloatingCameraChange={applyWebcamControls}
+                holdPortraitCrop={needsWebcam}
               />
               <div className="results-gallery-swipe-meta">
                 <strong>{swipeCard.title}</strong>
@@ -829,6 +844,7 @@ export function ResultsGalleryView({
             onTime={setPlayheadMs}
             interactiveFloating={canDragWebcam}
             onFloatingCameraChange={applyWebcamControls}
+            holdPortraitCrop={needsWebcam}
           />
           {needsWebcam ? (
             <div className="notice" data-testid="gallery-webcam-needed">
@@ -946,17 +962,25 @@ export function ResultsGalleryView({
                     Select
                   </label>
                   {activeMomentId === card.momentId ? (
-                    <GalleryPreview
-                      card={card}
-                      aspect={aspect}
-                      playback={playback}
-                      spec={exportSpec}
-                      captionFrame={captionFrame}
-                      videoRef={videoRef}
-                      onTime={setPlayheadMs}
-                      interactiveFloating={canDragWebcam}
-                      onFloatingCameraChange={applyWebcamControls}
-                    />
+                    <>
+                      <GalleryPreview
+                        card={card}
+                        aspect={aspect}
+                        playback={playback}
+                        spec={exportSpec}
+                        captionFrame={captionFrame}
+                        videoRef={videoRef}
+                        onTime={setPlayheadMs}
+                        interactiveFloating={canDragWebcam}
+                        onFloatingCameraChange={applyWebcamControls}
+                        holdPortraitCrop={needsWebcam}
+                      />
+                      {needsWebcam ? (
+                        <div className="notice" data-testid="gallery-webcam-needed">
+                          <p>{WEBCAM_SELECT_PROMPT}</p>
+                        </div>
+                      ) : null}
+                    </>
                   ) : (
                     <button
                       type="button"
@@ -1184,6 +1208,7 @@ function GalleryPreview({
   onTime,
   interactiveFloating = false,
   onFloatingCameraChange,
+  holdPortraitCrop = false,
 }: {
   card: GalleryCard;
   aspect: GalleryAspect;
@@ -1194,6 +1219,7 @@ function GalleryPreview({
   onTime: (ms: number) => void;
   interactiveFloating?: boolean;
   onFloatingCameraChange?: (next: FloatingCameraControls) => void;
+  holdPortraitCrop?: boolean;
 }) {
   if (!playback?.src) {
     return (
@@ -1209,11 +1235,13 @@ function GalleryPreview({
     <div
       className={`results-gallery-preview ${aspect === "vertical" ? "is-vertical" : "is-horizontal"}`}
       data-testid="gallery-active-preview"
-      data-layout={spec.layout}
+      data-layout={holdPortraitCrop ? "source" : spec.layout}
     >
       <div
-        className={`results-gallery-stage ${aspect === "vertical" ? "is-vertical" : "is-horizontal"}`}
-        style={{ aspectRatio: galleryCardAspectRatio(aspect) }}
+        className={`results-gallery-stage ${aspect === "vertical" && !holdPortraitCrop ? "is-vertical" : "is-horizontal"}`}
+        style={{
+          aspectRatio: holdPortraitCrop ? "16 / 9" : galleryCardAspectRatio(aspect),
+        }}
       >
         <ClipRangeVideo
           ref={(node) => {
@@ -1225,9 +1253,13 @@ function GalleryPreview({
           startPlaying
           muted={false}
           hideControls
-          className={aspect === "vertical" ? "results-gallery-source-hidden" : "results-gallery-source"}
+          className={
+            aspect === "vertical" && !holdPortraitCrop
+              ? "results-gallery-source-hidden"
+              : "results-gallery-source"
+          }
         />
-        {aspect === "vertical" ? (
+        {aspect === "vertical" && !holdPortraitCrop ? (
           <CompositionCanvas
             sourceRef={videoRef}
             spec={spec}

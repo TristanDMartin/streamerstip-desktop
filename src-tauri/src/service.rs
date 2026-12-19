@@ -289,10 +289,43 @@ pub fn open_project(state: &AppState, project_id: &str) -> DesktopResult<Project
     if hydrate_webcam_geometry_from_scanner(&mut project, store.root()) {
         dirty = true;
     }
+    drop(store);
+    if hydrate_webcam_geometry_from_library(state, &mut project) {
+        dirty = true;
+    }
     if dirty {
-        store.save_project(&project, true)?;
+        lock(&state.store).save_project(&project, true)?;
     }
     Ok(project)
+}
+
+fn hydrate_webcam_geometry_from_library(
+    state: &AppState,
+    project: &mut crate::project::Project,
+) -> bool {
+    let catalog = lock(&state.library).snapshot();
+    let mut changed = false;
+    for media in &mut project.media {
+        if media.webcam_geometry.is_some() {
+            continue;
+        }
+        let Some(geometry) = catalog.items.iter().find_map(|item| {
+            if item.kind != "original" || item.trashed_at.is_some() {
+                return None;
+            }
+            if item.source_path != media.original_path
+                && item.source_path.replace('\\', "/") != media.original_path.replace('\\', "/")
+            {
+                return None;
+            }
+            item.webcam_geometry.clone()
+        }) else {
+            continue;
+        };
+        media.webcam_geometry = Some(geometry);
+        changed = true;
+    }
+    changed
 }
 
 fn hydrate_webcam_geometry_from_scanner(
@@ -2913,7 +2946,7 @@ pub fn recover_canonical_moments(
                 .into(),
         ));
     }
-    let mut store = lock(&state.store);
+    let store = lock(&state.store);
     let mut project = store.load_project(project_id)?;
     project.moments.retain(|moment| moment.media_id != media_id);
     project.moments.extend(moments);
@@ -2930,7 +2963,12 @@ pub fn recover_canonical_moments(
             job.message = "Recovered intelligence without Director encode".into();
         }
     }
+    let _ = hydrate_webcam_geometry_from_scanner(&mut project, store.root());
     store.save_project(&project, true)?;
+    drop(store);
+    if hydrate_webcam_geometry_from_library(state, &mut project) {
+        lock(&state.store).save_project(&project, true)?;
+    }
     log_line(
         &state.log_path,
         "info",
@@ -3073,7 +3111,8 @@ fn reliable_scanner_webcam(region: &str, geometry: Option<&WebcamGeometry>) -> b
 }
 
 /// Horizontal Full / Fit letterboxes a 16:9 frame into 1080×1920. Vertical export
-/// uses Floating Webcam when geometry is reliable, otherwise Gameplay Only.
+/// keeps Floating or Balanced when requested. Gameplay Only is used only when
+/// that layout was selected. Missing webcam geometry does not become a center crop.
 fn resolve_vertical_scanner_layout(
     layout: &str,
     region: &str,
@@ -3082,10 +3121,10 @@ fn resolve_vertical_scanner_layout(
     let reliable = reliable_scanner_webcam(region, geometry);
     match layout {
         "gameplay" | "gameplay-only" => "gameplay",
-        "balanced" | "balanced-split" if reliable => "balanced",
-        "floating" | "floating-webcam" if reliable => "floating",
+        "balanced" | "balanced-split" => "balanced",
+        "floating" | "floating-webcam" => "floating",
         _ if reliable => "floating",
-        _ => "gameplay",
+        _ => "floating",
     }
 }
 
@@ -5246,7 +5285,7 @@ mod tests {
         assert_eq!(canonical_scanner_layout("floating"), Some("floating"));
         assert_eq!(canonical_scanner_layout("gameplay-only"), Some("gameplay"));
         assert_eq!(canonical_scanner_layout("reaction"), None);
-        assert_eq!(resolve_vertical_scanner_layout("full", "", None), "gameplay");
+        assert_eq!(resolve_vertical_scanner_layout("full", "", None), "floating");
         assert_eq!(
             resolve_vertical_scanner_layout("full", "78,8,18,24", None),
             "floating"
@@ -5257,7 +5296,7 @@ mod tests {
         );
         assert_eq!(
             resolve_vertical_scanner_layout("horizontal-full", "", None),
-            "gameplay"
+            "floating"
         );
         assert!(!is_finished_portrait_clip(1080, 1920, "full"));
         assert!(is_finished_portrait_clip(1080, 1920, "gameplay"));
