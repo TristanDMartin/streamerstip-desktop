@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "expectedEngineSha": "5e9fb55e798d96e21e47ab55cc14406a49ffada2",
+  "expectedEngineSha": "0292bab5f7ae8ae8598ca1216543e140832d04a1",
   "engineRepo": "TristanDMartin/streamerstipReact",
   "enginePr": 131,
-  "status": "phase-33-webcam-region-pin",
-  "note": "Authoritative desktop engine pin. 5e9fb55e expands a confirmed webcam face to the visible overlay. Previous persist pin 05baf90e. Previous freeze pin 53a626b4. Frozen production boundary remains 8be1613d."
+  "status": "phase-33-webcam-boundary-pin",
+  "note": "Authoritative desktop engine pin. 0292bab5 snaps a recovered webcam crop to the outer overlay boundary. Previous overlay pin 5e9fb55e. Previous persist pin 05baf90e. Previous freeze pin 53a626b4. Frozen production boundary remains 8be1613d."
 }

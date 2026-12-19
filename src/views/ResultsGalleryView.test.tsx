@@ -187,20 +187,21 @@ describe("ResultsGalleryView", () => {
         project={galleryProject()}
         previewOrigin=""
         engineIdentity={{
-          expectedSha: "5e9fb55e798d96e21e47ab55cc14406a49ffada2",
+          expectedSha: "0292bab5f7ae8ae8598ca1216543e140832d04a1",
           actualSha: "29340c3be702b5d98c424b8800745e3643491542",
           loadedRoot: "E:\\streamerstipReact-phase33-offline-29340c3",
           canonicalRoot: "E:\\streamerstipReact-phase33-offline-29340c3",
           source: "env",
           matches: false,
           refuseMessage:
-            "Generate refused: loaded engine SHA does not match expected.\nexpected: 5e9fb55e798d96e21e47ab55cc14406a49ffada2\nactual:   29340c3be702b5d98c424b8800745e3643491542\nloaded:   E:\\streamerstipReact-phase33-offline-29340c3",
+            "Generate refused: loaded engine SHA does not match expected.\nexpected: 0292bab5f7ae8ae8598ca1216543e140832d04a1\nactual:   29340c3be702b5d98c424b8800745e3643491542\nloaded:   E:\\streamerstipReact-phase33-offline-29340c3",
         }}
         onExportAssembly={async () => galleryProject()}
       />,
     );
     const notice = screen.getByTestId("gallery-engine-unavailable");
     expect(notice.textContent).toContain("Open Settings");
+    expect(notice.textContent).not.toContain("0292bab5");
     expect(notice.textContent).not.toContain("5e9fb55e");
     expect(notice.textContent).not.toContain("05baf90e");
     expect(notice.textContent).not.toContain("53a626b4");
