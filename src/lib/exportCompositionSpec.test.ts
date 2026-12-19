@@ -39,6 +39,20 @@ describe("exportCompositionSpec", () => {
     expect(spec.horizontal.layout).toBe("full");
   });
 
+  it("keeps Balanced gameplay off the recovered webcam crop", () => {
+    const spec = buildExportCompositionSpec(
+      defaultAssemblyLayout({
+        layout: "balanced",
+        facecam: "71.25,33.0556,26.7188,35.1389",
+      }),
+    );
+    const gameplay = spec.gameplay.split(",").map((part) => Number(part));
+    expect(spec.layout).toBe("balanced");
+    expect(spec.gameplay).not.toBe("0,0,100,100");
+    expect((gameplay[0] ?? 0) + (gameplay[2] ?? 0)).toBeLessThanOrEqual(71.25 + 0.05);
+    expect(spec.facecam).toBe("71.25,33.0556,26.7188,35.1389");
+  });
+
   it("does not invent a generic top-right crop in automatic mode", () => {
     const layout = defaultAssemblyLayout({
       layout: "balanced",

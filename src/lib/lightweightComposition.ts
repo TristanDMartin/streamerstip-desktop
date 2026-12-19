@@ -1,4 +1,5 @@
 import type { ExportCompositionSpec } from "./exportCompositionSpec";
+import { gameplayComplement, parsePercentRect } from "./webcamGeometry";
 
 export const LIGHTWEIGHT_COMPOSITION_MODE =
   "canvas-from-decoded-source" as const;
@@ -144,6 +145,62 @@ export function balancedPanelSharesForCrop(
   };
 }
 
+export function balancedGameplaySource(
+  crop: NormRect | null,
+  source: { width: number; height: number } = DEFAULT_SOURCE_PIXELS,
+  canvas: { width: number; height: number } = VERTICAL_PREVIEW_CANVAS,
+): NormRect {
+  if (!crop) {
+    return { ...FULL_FRAME };
+  }
+  const shares = balancedPanelSharesForCrop(crop, source, canvas);
+  const dest: PixelRect = {
+    x: 0,
+    y: 0,
+    width: canvas.width,
+    height: canvas.height * shares.gameplayPanelShare,
+  };
+  const frame: PixelRect = {
+    x: 0,
+    y: 0,
+    width: source.width,
+    height: source.height,
+  };
+  const webcam: PixelRect = {
+    x: crop.x * source.width,
+    y: crop.y * source.height,
+    width: crop.width * source.width,
+    height: crop.height * source.height,
+  };
+  const centered = coverSampleRect(frame, dest);
+  if (!rectsIntersect(centered, webcam)) {
+    return normalizePixelRect(centered, source);
+  }
+  const shifted = shiftSampleOffWebcam(centered, webcam, frame);
+  if (
+    rectInsideFrame(shifted, frame) &&
+    !rectsIntersect(shifted, webcam)
+  ) {
+    return normalizePixelRect(shifted, source);
+  }
+  const complement = parsePercentRect(gameplayComplement(crop));
+  if (!complement) {
+    return normalizePixelRect(shifted, source);
+  }
+  return normalizePixelRect(
+    coverSampleRect(
+      {
+        x: complement.x * source.width,
+        y: complement.y * source.height,
+        width: complement.width * source.width,
+        height: complement.height * source.height,
+      },
+      dest,
+    ),
+    source,
+  );
+}
+
 export function containRectInPanel(
   aspect: number,
   panel: PixelRect,
@@ -177,7 +234,12 @@ export function planLightweightComposition(
   const layout = spec.layout;
   const gameplaySource = spec.gameplayCrop ?? FULL_FRAME;
   if (layout === "balanced") {
-    return balancedPlan(spec, canvas, gameplaySource, source);
+    return balancedPlan(
+      spec,
+      canvas,
+      resolvedBalancedGameplaySource(spec, gameplaySource, canvas, source),
+      source,
+    );
   }
   if (layout === "gameplay") {
     return {
@@ -279,6 +341,28 @@ function floatingPlan(
     gameplay: { source: gameplaySource, dest },
     webcam: webcamLayer(spec, canvas, "floating", 0, sourcePixels),
   };
+}
+
+function resolvedBalancedGameplaySource(
+  spec: ExportCompositionSpec,
+  gameplaySource: NormRect,
+  canvas: { width: number; height: number },
+  source: { width: number; height: number },
+): NormRect {
+  const crop = spec.webcam?.crop ?? null;
+  if (!crop || !spec.webcam?.hasFacecam) {
+    return gameplaySource;
+  }
+  const computed = balancedGameplaySource(crop, source, canvas);
+  const defaultComputed = balancedGameplaySource(crop);
+  if (
+    rectsClose(gameplaySource, FULL_FRAME) ||
+    rectsClose(gameplaySource, computed) ||
+    rectsClose(gameplaySource, defaultComputed)
+  ) {
+    return computed;
+  }
+  return gameplaySource;
 }
 
 function balancedPlan(
@@ -422,6 +506,62 @@ function drawWebcamExtract(
     webcam.dest.height,
   );
   ctx.restore();
+}
+
+function shiftSampleOffWebcam(
+  sample: PixelRect,
+  webcam: PixelRect,
+  frame: PixelRect,
+): PixelRect {
+  const webcamMidX = webcam.x + webcam.width / 2;
+  const frameMidX = frame.x + frame.width / 2;
+  const nextX =
+    webcamMidX >= frameMidX
+      ? webcam.x - sample.width
+      : webcam.x + webcam.width;
+  return {
+    ...sample,
+    x: clamp(nextX, frame.x, frame.x + frame.width - sample.width),
+  };
+}
+
+function rectsIntersect(a: PixelRect, b: PixelRect): boolean {
+  return !(
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x ||
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y
+  );
+}
+
+function rectInsideFrame(rect: PixelRect, frame: PixelRect): boolean {
+  return (
+    rect.x >= frame.x - 0.5 &&
+    rect.y >= frame.y - 0.5 &&
+    rect.x + rect.width <= frame.x + frame.width + 0.5 &&
+    rect.y + rect.height <= frame.y + frame.height + 0.5
+  );
+}
+
+function normalizePixelRect(
+  rect: PixelRect,
+  source: { width: number; height: number },
+): NormRect {
+  return {
+    x: rect.x / source.width,
+    y: rect.y / source.height,
+    width: rect.width / source.width,
+    height: rect.height / source.height,
+  };
+}
+
+function rectsClose(a: NormRect, b: NormRect): boolean {
+  return (
+    Math.abs(a.x - b.x) < 0.002 &&
+    Math.abs(a.y - b.y) < 0.002 &&
+    Math.abs(a.width - b.width) < 0.002 &&
+    Math.abs(a.height - b.height) < 0.002
+  );
 }
 
 function clamp(value: number, min: number, max: number): number {

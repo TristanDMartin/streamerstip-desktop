@@ -1,12 +1,14 @@
 import type { AssemblyLayout } from "../types";
 import { layoutNeedsFacecam } from "./studioLayout";
 import {
+  formatPercentRect,
   isGenericTopRightFallback,
   parsePercentRect,
   validStoredCrop,
 } from "./webcamGeometry";
 import {
   DEFAULT_SOURCE_PIXELS,
+  balancedGameplaySource,
   balancedPanelSharesForCrop,
 } from "./lightweightComposition";
 
@@ -87,6 +89,12 @@ function resolvedGameplay(layout: AssemblyLayout): string {
   const stored = validStoredCrop(layout.gameplay);
   if (stored && stored !== "0,0,100,70") {
     return stored;
+  }
+  if (layout.layout === "balanced") {
+    const facecam = parsePercentRect(resolvedFacecam(layout));
+    if (facecam) {
+      return formatPercentRect(balancedGameplaySource(facecam));
+    }
   }
   if (layout.layout === "gameplay" || layoutNeedsFacecam(layout.layout)) {
     return "0,0,100,100";

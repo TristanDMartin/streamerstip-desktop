@@ -9,6 +9,7 @@ import { previewAndRenderSpec } from "./generateComposition";
 import {
   LIGHTWEIGHT_COMPOSITION_MODE,
   VERTICAL_PREVIEW_CANVAS,
+  balancedGameplaySource,
   coverSampleRect,
   cssCircleOutlineCountsAsWebcam,
   isAuthoritativeWebcamPreview,
@@ -159,7 +160,10 @@ describe("lightweightComposition", () => {
     expect(balanced.webcam?.dest.width).toBe(VERTICAL_PREVIEW_CANVAS.width);
     expect(balanced.webcam?.source.width).toBeCloseTo(0.15, 4);
     expect(balanced.webcam?.source.height).toBeCloseTo(0.2, 4);
-    expect(balanced.gameplay.source.width).toBe(1);
+    expect(balanced.gameplay.source.x + balanced.gameplay.source.width).toBeLessThanOrEqual(
+      0.825 + 0.001,
+    );
+    expect(balanced.webcam?.source.x).toBeCloseTo(0.825, 4);
     const gameplay = planLightweightComposition(
       buildExportCompositionSpec(
         defaultAssemblyLayout({ layout: "gameplay" }),
@@ -219,6 +223,50 @@ describe("lightweightComposition", () => {
     expect(overlaps(pip, center)).toBe(false);
     expect(overlaps(pip, banner)).toBe(false);
     expect(overlaps(pip, caption)).toBe(false);
+  });
+
+  it("excludes the baked webcam from Balanced gameplay and keeps frame center", () => {
+    const crop = {
+      x: 0.7125,
+      y: 0.330556,
+      width: 0.267188,
+      height: 0.351389,
+    };
+    const spec = buildExportCompositionSpec(
+      defaultAssemblyLayout({
+        layout: "balanced",
+        facecam: "71.25,33.0556,26.7188,35.1389",
+        cameraShape: "rectangular",
+      }),
+    );
+    const plan = planLightweightComposition(spec, VERTICAL_PREVIEW_CANVAS, {
+      width: 1280,
+      height: 720,
+    });
+    const gameplay = plan.gameplay.source;
+    expect(spec.gameplay).not.toBe("0,0,100,100");
+    expect(gameplay.x + gameplay.width).toBeLessThanOrEqual(crop.x + 0.001);
+    expect(gameplay.x).toBeLessThan(0.5);
+    expect(gameplay.x + gameplay.width).toBeGreaterThan(0.5);
+    expect(gameplay.x).toBeLessThanOrEqual(0.36);
+    expect(gameplay.x + gameplay.width).toBeGreaterThanOrEqual(0.65);
+    expect(plan.webcam?.source.x).toBeCloseTo(crop.x, 4);
+    expect(plan.webcam?.source.width).toBeCloseTo(crop.width, 4);
+    expect(plan.webcam?.source.height).toBeCloseTo(crop.height, 4);
+    expect(plan.webcam?.mask).toBe("rectangular");
+    const left = planLightweightComposition(
+      buildExportCompositionSpec(
+        defaultAssemblyLayout({
+          layout: "balanced",
+          facecam: "4,70,22,24",
+        }),
+      ),
+    );
+    expect(left.gameplay.source.x).toBeGreaterThanOrEqual(0.26 - 0.001);
+    expect(
+      balancedGameplaySource(crop, { width: 1280, height: 720 }).x +
+        balancedGameplaySource(crop, { width: 1280, height: 720 }).width,
+    ).toBeLessThanOrEqual(crop.x + 0.001);
   });
 
   it("paints gameplay then circular-clipped webcam pixels", () => {
