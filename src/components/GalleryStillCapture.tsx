@@ -105,7 +105,10 @@ export function GalleryStillCapture({
           paintLightweightComposition(
             ctx,
             video,
-            planLightweightComposition(spec, size),
+            planLightweightComposition(spec, size, {
+              width: video.videoWidth,
+              height: video.videoHeight,
+            }),
           );
         }
       }

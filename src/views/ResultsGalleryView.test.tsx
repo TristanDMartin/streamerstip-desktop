@@ -484,7 +484,7 @@ describe("ResultsGalleryView", () => {
         captions: true,
         cameraSize: 35,
         cameraX: 92,
-        cameraY: 8,
+        cameraY: 80,
       }),
     );
   });

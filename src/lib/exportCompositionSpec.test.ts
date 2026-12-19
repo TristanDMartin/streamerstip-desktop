@@ -30,8 +30,12 @@ describe("exportCompositionSpec", () => {
     expect(spec.safeFallback).toBe(false);
     expect(spec.webcam?.hasFacecam).toBe(true);
     expect(spec.region).toBe("75,0,25,25");
-    expect(spec.vertical.webcamPanelShare).toBe(0.35);
-    expect(spec.vertical.gameplayPanelShare).toBe(0.65);
+    expect(spec.gameplay).toBe("0,0,75,100");
+    expect(spec.vertical.webcamPanelShare).toBeGreaterThan(0.2);
+    expect(spec.vertical.gameplayPanelShare).toBeLessThan(0.8);
+    expect(
+      (spec.vertical.webcamPanelShare ?? 0) + (spec.vertical.gameplayPanelShare ?? 0),
+    ).toBeCloseTo(1, 5);
     expect(spec.horizontal.layout).toBe("full");
   });
 

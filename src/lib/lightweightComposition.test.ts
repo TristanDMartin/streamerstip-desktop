@@ -120,7 +120,7 @@ describe("lightweightComposition", () => {
     expect(sample.width).toBeLessThan(1920);
     const spec = tombFloating();
     const plan = planLightweightComposition(spec);
-    expect(plan.gameplay.source.width).toBeLessThan(1);
+    expect(plan.gameplay.source.width).toBe(1);
     expect(plan.gameplay.dest.height / plan.gameplay.dest.width).toBeCloseTo(
       16 / 9,
       4,
@@ -156,6 +156,10 @@ describe("lightweightComposition", () => {
     expect(balanced.layout).toBe("balanced");
     expect(balanced.gameplay.dest.y).toBeGreaterThan(0);
     expect(balanced.webcam?.dest.y).toBe(0);
+    expect(balanced.webcam?.dest.width).toBe(VERTICAL_PREVIEW_CANVAS.width);
+    expect(balanced.webcam?.source.width).toBeCloseTo(0.15, 4);
+    expect(balanced.webcam?.source.height).toBeCloseTo(0.2, 4);
+    expect(balanced.gameplay.source.width).toBe(1);
     const gameplay = planLightweightComposition(
       buildExportCompositionSpec(
         defaultAssemblyLayout({ layout: "gameplay" }),
@@ -181,6 +185,40 @@ describe("lightweightComposition", () => {
     );
     expect(plan.layout).toBe("floating");
     expect(plan.webcam?.extractsSourcePixels).toBe(true);
+  });
+
+  it("keeps default floating placement off the banner, center, and captions", () => {
+    const spec = buildExportCompositionSpec(
+      defaultAssemblyLayout({
+        layout: "floating",
+        facecam: "78,8,18,24",
+      }),
+    );
+    const plan = planLightweightComposition(spec);
+    const pip = plan.webcam!.dest;
+    const center = {
+      x: VERTICAL_PREVIEW_CANVAS.width * 0.28,
+      y: VERTICAL_PREVIEW_CANVAS.height * 0.28,
+      width: VERTICAL_PREVIEW_CANVAS.width * 0.44,
+      height: VERTICAL_PREVIEW_CANVAS.height * 0.36,
+    };
+    const banner = {
+      x: VERTICAL_PREVIEW_CANVAS.width * 0.12,
+      y: VERTICAL_PREVIEW_CANVAS.height * 0.08,
+      width: VERTICAL_PREVIEW_CANVAS.width * 0.76,
+      height: VERTICAL_PREVIEW_CANVAS.height * 0.12,
+    };
+    const caption = {
+      x: VERTICAL_PREVIEW_CANVAS.width * 0.18,
+      y: VERTICAL_PREVIEW_CANVAS.height * 0.88,
+      width: VERTICAL_PREVIEW_CANVAS.width * 0.64,
+      height: VERTICAL_PREVIEW_CANVAS.height * 0.08,
+    };
+    expect(spec.cameraY).toBe(80);
+    expect(spec.gameplay).toBe("0,0,100,100");
+    expect(overlaps(pip, center)).toBe(false);
+    expect(overlaps(pip, banner)).toBe(false);
+    expect(overlaps(pip, caption)).toBe(false);
   });
 
   it("paints gameplay then circular-clipped webcam pixels", () => {
@@ -253,3 +291,15 @@ describe("lightweightComposition", () => {
     }
   });
 });
+
+function overlaps(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+): boolean {
+  return !(
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x ||
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y
+  );
+}

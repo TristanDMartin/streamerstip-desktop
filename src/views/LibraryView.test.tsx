@@ -202,7 +202,7 @@ describe("LibraryView", () => {
       version: "quick",
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
     fireEvent.change(screen.getByLabelText("Director layout"), { target: { value: "full" } });
@@ -216,7 +216,7 @@ describe("LibraryView", () => {
       version: "quick",
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
     const layout = screen.getByLabelText("Director layout") as HTMLSelectElement;
@@ -259,7 +259,7 @@ describe("LibraryView", () => {
       version: null,
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
   });
@@ -300,7 +300,7 @@ describe("LibraryView", () => {
       version: null,
       cameraSize: 35,
       cameraX: 92,
-      cameraY: 8,
+      cameraY: 80,
       placementMode: "automatic",
     }));
     expect(screen.getByTestId("editor-vertical-preview").getAttribute("data-layout")).toBe(

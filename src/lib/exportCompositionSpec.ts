@@ -1,11 +1,14 @@
 import type { AssemblyLayout } from "../types";
 import { layoutNeedsFacecam } from "./studioLayout";
 import {
-  gameplayComplement,
   isGenericTopRightFallback,
   parsePercentRect,
   validStoredCrop,
 } from "./webcamGeometry";
+import {
+  DEFAULT_SOURCE_PIXELS,
+  balancedPanelSharesForCrop,
+} from "./lightweightComposition";
 
 export const DIRECTOR_COMPOSITION_CONTRACT = "directorCompositionContract.v1";
 
@@ -80,16 +83,12 @@ function resolvedFacecam(layout: AssemblyLayout): string {
   return crop;
 }
 
-function resolvedGameplay(layout: AssemblyLayout, facecam: string): string {
+function resolvedGameplay(layout: AssemblyLayout): string {
   const stored = validStoredCrop(layout.gameplay);
   if (stored && stored !== "0,0,100,70") {
     return stored;
   }
-  const face = parsePercentRect(facecam);
-  if (face && layoutNeedsFacecam(layout.layout)) {
-    return gameplayComplement(face);
-  }
-  if (layout.layout === "gameplay") {
+  if (layout.layout === "gameplay" || layoutNeedsFacecam(layout.layout)) {
     return "0,0,100,100";
   }
   return "";
@@ -102,12 +101,18 @@ function resolveWebcamPlacement(layout: AssemblyLayout): WebcamPlacement {
   return layout.webcamPlacement;
 }
 
-function verticalPanelShares(directorLayout: string): {
+function verticalPanelShares(
+  directorLayout: string,
+  facecam: string,
+): {
   webcamPanelShare?: number;
   gameplayPanelShare?: number;
 } {
   if (directorLayout === "balanced") {
-    return { webcamPanelShare: 0.35, gameplayPanelShare: 0.65 };
+    return balancedPanelSharesForCrop(
+      parsePercentRect(facecam),
+      DEFAULT_SOURCE_PIXELS,
+    );
   }
   if (directorLayout === "reaction") {
     return { webcamPanelShare: 0.45, gameplayPanelShare: 0.55 };
@@ -118,7 +123,7 @@ function verticalPanelShares(directorLayout: string): {
 /** One composition spec for preview and Director render — not preview-only. */
 export function buildExportCompositionSpec(layout: AssemblyLayout): ExportCompositionSpec {
   const facecam = resolvedFacecam(layout);
-  const gameplay = resolvedGameplay(layout, facecam);
+  const gameplay = resolvedGameplay(layout);
   const webcamCrop = parsePercentRect(facecam);
   const gameplayCrop = parsePercentRect(gameplay);
   const hasFacecam = Boolean(webcamCrop) && layoutNeedsFacecam(layout.layout);
@@ -145,7 +150,7 @@ export function buildExportCompositionSpec(layout: AssemblyLayout): ExportCompos
     horizontal: { layout: "full" },
     vertical: {
       layout: directorLayout,
-      ...verticalPanelShares(directorLayout),
+      ...verticalPanelShares(directorLayout, facecam),
     },
     webcam: {
       hasFacecam,
@@ -173,7 +178,7 @@ export function defaultAssemblyLayout(overrides?: Partial<AssemblyLayout>): Asse
     gameplay: "",
     cameraSize: 35,
     cameraX: 92,
-    cameraY: 8,
+    cameraY: 80,
     captionFont: "Arial",
     captionColor: "#ffffff",
     captionPosition: "bottom",

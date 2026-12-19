@@ -119,14 +119,65 @@ export function coverSampleRect(
   };
 }
 
+export function webcamPixelAspect(
+  crop: NormRect,
+  source: { width: number; height: number } = DEFAULT_SOURCE_PIXELS,
+): number {
+  return (crop.width * source.width) / Math.max(crop.height * source.height, 1);
+}
+
+export function balancedPanelSharesForCrop(
+  crop: NormRect | null,
+  source: { width: number; height: number } = DEFAULT_SOURCE_PIXELS,
+  canvas: { width: number; height: number } = VERTICAL_PREVIEW_CANVAS,
+): { webcamPanelShare: number; gameplayPanelShare: number } {
+  if (!crop) {
+    return { webcamPanelShare: 0.35, gameplayPanelShare: 0.65 };
+  }
+  const aspect = webcamPixelAspect(crop, source);
+  const idealHeight = canvas.width / Math.max(aspect, 0.01);
+  const webcamHeight = Math.min(idealHeight, canvas.height * 0.55);
+  const webcamPanelShare = webcamHeight / canvas.height;
+  return {
+    webcamPanelShare,
+    gameplayPanelShare: 1 - webcamPanelShare,
+  };
+}
+
+export function containRectInPanel(
+  aspect: number,
+  panel: PixelRect,
+): PixelRect {
+  const panelAspect = panel.width / Math.max(panel.height, 1);
+  if (aspect >= panelAspect) {
+    const width = panel.width;
+    const height = width / Math.max(aspect, 0.01);
+    return {
+      x: panel.x,
+      y: panel.y + (panel.height - height) / 2,
+      width,
+      height,
+    };
+  }
+  const height = panel.height;
+  const width = height * aspect;
+  return {
+    x: panel.x + (panel.width - width) / 2,
+    y: panel.y,
+    width,
+    height,
+  };
+}
+
 export function planLightweightComposition(
   spec: ExportCompositionSpec,
   canvas: { width: number; height: number } = VERTICAL_PREVIEW_CANVAS,
+  source: { width: number; height: number } = DEFAULT_SOURCE_PIXELS,
 ): LightweightCompositionPlan {
   const layout = spec.layout;
   const gameplaySource = spec.gameplayCrop ?? FULL_FRAME;
   if (layout === "balanced") {
-    return balancedPlan(spec, canvas, gameplaySource);
+    return balancedPlan(spec, canvas, gameplaySource, source);
   }
   if (layout === "gameplay") {
     return {
@@ -142,7 +193,7 @@ export function planLightweightComposition(
       webcam: null,
     };
   }
-  return floatingPlan(spec, canvas, gameplaySource);
+  return floatingPlan(spec, canvas, gameplaySource, source);
 }
 
 export function webcamEvidenceFromPlan(
@@ -211,6 +262,7 @@ function floatingPlan(
   spec: ExportCompositionSpec,
   canvas: { width: number; height: number },
   gameplaySource: NormRect,
+  sourcePixels: { width: number; height: number },
 ): LightweightCompositionPlan {
   const dest = {
     x: 0,
@@ -225,7 +277,7 @@ function floatingPlan(
     layout: spec.layout,
     canvas: { ...canvas },
     gameplay: { source: gameplaySource, dest },
-    webcam: webcamLayer(spec, canvas, "floating"),
+    webcam: webcamLayer(spec, canvas, "floating", 0, sourcePixels),
   };
 }
 
@@ -233,11 +285,16 @@ function balancedPlan(
   spec: ExportCompositionSpec,
   canvas: { width: number; height: number },
   gameplaySource: NormRect,
+  sourcePixels: { width: number; height: number },
 ): LightweightCompositionPlan {
-  const webcamShare = spec.vertical.webcamPanelShare ?? 0.35;
-  const gameplayShare = spec.vertical.gameplayPanelShare ?? 0.65;
-  const webcamHeight = canvas.height * webcamShare;
-  const gameplayHeight = canvas.height * gameplayShare;
+  const shares = spec.webcam?.crop
+    ? balancedPanelSharesForCrop(spec.webcam.crop, sourcePixels, canvas)
+    : {
+        webcamPanelShare: spec.vertical.webcamPanelShare ?? 0.35,
+        gameplayPanelShare: spec.vertical.gameplayPanelShare ?? 0.65,
+      };
+  const webcamHeight = canvas.height * shares.webcamPanelShare;
+  const gameplayHeight = canvas.height * shares.gameplayPanelShare;
   return {
     mode: LIGHTWEIGHT_COMPOSITION_MODE,
     encodes: false,
@@ -253,7 +310,7 @@ function balancedPlan(
         height: gameplayHeight,
       },
     },
-    webcam: webcamLayer(spec, canvas, "balanced", webcamHeight),
+    webcam: webcamLayer(spec, canvas, "balanced", webcamHeight, sourcePixels),
   };
 }
 
@@ -262,15 +319,21 @@ function webcamLayer(
   canvas: { width: number; height: number },
   layout: "floating" | "balanced",
   panelHeight = 0,
+  sourcePixels: { width: number; height: number } = DEFAULT_SOURCE_PIXELS,
 ): LightweightWebcamLayer | null {
   const crop = spec.webcam?.crop;
   if (!crop || !spec.webcam?.hasFacecam) {
     return null;
   }
-  const source = squareExpandContain(crop);
+  const source = layout === "balanced" ? crop : squareExpandContain(crop);
   const dest =
     layout === "balanced"
-      ? centeredSquareInPanel(canvas.width, panelHeight)
+      ? containRectInPanel(webcamPixelAspect(crop, sourcePixels), {
+          x: 0,
+          y: 0,
+          width: canvas.width,
+          height: panelHeight,
+        })
       : clampedFloatingPip(spec, canvas);
   const mask =
     spec.maskShape === "circular" || layout === "floating"
@@ -298,19 +361,6 @@ function clampedFloatingPip(
   const x = clamp(spec.cameraX / 100, 0, 1) * (canvas.width - size);
   const y = clamp(spec.cameraY / 100, 0, 1) * (canvas.height - size);
   return { x, y, width: size, height: size };
-}
-
-function centeredSquareInPanel(
-  panelWidth: number,
-  panelHeight: number,
-): PixelRect {
-  const side = Math.min(panelWidth, panelHeight);
-  return {
-    x: (panelWidth - side) / 2,
-    y: (panelHeight - side) / 2,
-    width: side,
-    height: side,
-  };
 }
 
 function drawCoverLayer(
